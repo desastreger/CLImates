@@ -1,0 +1,66 @@
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+function subscribe(channel, callback) {
+  const listener = (_event, payload) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+contextBridge.exposeInMainWorld('termdeck', {
+  loadWorkspace: () => ipcRenderer.invoke('workspace:load'),
+  saveWorkspace: (partial) => ipcRenderer.invoke('workspace:save', partial),
+  pickDirectory: (defaultPath) => ipcRenderer.invoke('dialog:pick-directory', defaultPath),
+  openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
+
+  // System Theme Adaptation
+  getThemeState: () => ipcRenderer.invoke('theme:get'),
+  setThemePreference: (pref) => ipcRenderer.invoke('theme:set-preference', pref),
+  onThemeUpdate: (cb) => subscribe('theme:updated', cb),
+
+  // External OS Terminal Ingestion & Control
+  scanExternalTerminals: () => ipcRenderer.invoke('external:scan'),
+  getQuotaAllowance: () => ipcRenderer.invoke('quota:get'),
+  refreshQuotaAllowance: () => ipcRenderer.invoke('quota:refresh'),
+  focusExternalWindow: (id) => ipcRenderer.send('external:focus-window', { id }),
+  sendExternalLiveInput: (id, payload) =>
+    ipcRenderer.send('external:live-input', { id, ...payload }),
+  sendExternalInput: (id, opts) => ipcRenderer.invoke('external:send-input', { id, ...opts }),
+  tileExternalWindows: (ids) => ipcRenderer.invoke('external:tile-windows', { ids }),
+  adoptExternalTerminal: (id) => ipcRenderer.invoke('external:adopt', { id }),
+
+  // Window & Left-Dock Widget Controls
+  setWindowMode: (mode) => ipcRenderer.invoke('window:set-mode', mode),
+  updateDockPrefs: (prefs) => ipcRenderer.invoke('window:update-dock-prefs', prefs),
+  getWindowBounds: () => ipcRenderer.invoke('window:get-bounds'),
+  setWindowBounds: (bounds) => ipcRenderer.send('window:set-bounds', bounds),
+  windowControl: (action) => ipcRenderer.send('window:control', action),
+
+  // Native Terminal PTY & Status Controls
+  createTerminal: (opts) => ipcRenderer.invoke('terminals:create', opts),
+  writeTerminal: (id, data) => ipcRenderer.send('terminals:write', { id, data }),
+  resizeTerminal: (id, cols, rows) => ipcRenderer.send('terminals:resize', { id, cols, rows }),
+  signalTerminal: (id, signal) => ipcRenderer.send('terminals:signal', { id, signal }),
+  killTerminal: (id) => ipcRenderer.send('terminals:kill', { id }),
+  setFocusedTerminal: (id) => ipcRenderer.send('terminals:set-focus', { id }),
+  acknowledgeTerminal: (id) => ipcRenderer.send('terminals:acknowledge', { id }),
+  acknowledgeAll: () => ipcRenderer.send('terminals:acknowledge-all'),
+  updateTerminalMeta: (id, meta) => ipcRenderer.send('terminals:update-meta', { id, ...meta }),
+
+  // Sandboxed Clipboard Access via Main Process
+  copyText: (text) => ipcRenderer.send('clipboard:write', String(text || '')),
+  readClipboard: () => ipcRenderer.invoke('clipboard:read'),
+
+  onWindowState: (cb) => subscribe('window:state', cb),
+  onExternalSync: (cb) => subscribe('external:sync', cb),
+  onQuotaUpdate: (cb) => subscribe('quota:update', cb),
+  onSpawned: (cb) => subscribe('terminals:spawned', cb),
+  onData: (cb) => subscribe('terminals:data', cb),
+  onExit: (cb) => subscribe('terminals:exit', cb),
+  onStatusBatch: (cb) => subscribe('terminals:status-batch', cb),
+  onAttentionAlert: (cb) => subscribe('terminals:attention-alert', cb),
+  onFocusRequest: (cb) => subscribe('terminals:focus-request', cb),
+  onJumpAttentionRequest: (cb) => subscribe('terminals:jump-attention-request', cb),
+  onError: (cb) => subscribe('terminals:error', cb),
+});

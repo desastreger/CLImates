@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve symlinks to find the real project root
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+BIN_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+ROOT_DIR="$(cd "$BIN_DIR/.." && pwd)"
+
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
+ELECTRON_BIN="$ROOT_DIR/node_modules/.bin/electron"
+
+if [ "${1:-}" = "--foreground" ]; then
+  shift
+  exec "$ELECTRON_BIN" "$ROOT_DIR" "$@"
+else
+  nohup "$ELECTRON_BIN" "$ROOT_DIR" "$@" </dev/null >/dev/null 2>&1 &
+  disown || true
+  echo "TermDeck launched (PID $!)."
+fi

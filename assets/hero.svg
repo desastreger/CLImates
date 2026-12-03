@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" width="880" height="300" role="img" aria-label="TermDeck — System-Adaptive Terminal Manager">
+  <style>
+    .bg        { fill: #f3f4f6; stroke: #d4d4d8; }
+    .sidebar   { fill: #fafafa; stroke: #e4e4e7; }
+    .card      { fill: #ffffff; stroke: #e4e4e7; }
+    .card-warn { fill: #fffbeb; stroke: #f59e0b; }
+    .card-act  { fill: #eff6ff; stroke: #3b82f6; }
+    .pane      { fill: #ffffff; stroke: #d4d4d8; }
+    .pane-foc  { fill: #ffffff; stroke: #2563eb; }
+    .pane-hdr  { fill: #f4f4f5; }
+    .txt-h     { fill: #18181b; font-family: system-ui, -apple-system, sans-serif; font-weight: 700; }
+    .txt-b     { fill: #3f3f46; font-family: system-ui, -apple-system, sans-serif; font-weight: 500; }
+    .txt-m     { fill: #71717a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .txt-acc   { fill: #1d4ed8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+    .txt-warn  { fill: #b45309; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; }
+    .txt-ok    { fill: #15803d; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+    .accent    { fill: #2563eb; }
+    .warn      { fill: #d97706; }
+    .ok        { fill: #16a34a; }
+    .pill-acc  { fill: #dbeafe; }
+    .pill-warn { fill: #fef3c7; }
+    .pill-sub  { fill: #f4f4f5; }
+    .divider   { stroke: #e4e4e7; }
+
+    @media (prefers-color-scheme: dark) {
+      .bg        { fill: #16171a; stroke: #2e3038; }
+      .sidebar   { fill: #1c1d21; stroke: #2a2c33; }
+      .card      { fill: #24262b; stroke: #32353e; }
+      .card-warn { fill: #2b2418; stroke: #d97706; }
+      .card-act  { fill: #1e2738; stroke: #4f8ff7; }
+      .pane      { fill: #18191d; stroke: #2e3038; }
+      .pane-foc  { fill: #18191d; stroke: #4f8ff7; }
+      .pane-hdr  { fill: #202227; }
+      .txt-h     { fill: #f4f4f5; }
+      .txt-b     { fill: #d4d4d8; }
+      .txt-m     { fill: #a1a1aa; }
+      .txt-acc   { fill: #93c5fd; }
+      .txt-warn  { fill: #fcd34d; }
+      .txt-ok    { fill: #86efac; }
+      .accent    { fill: #4f8ff7; }
+      .warn      { fill: #f59e0b; }
+      .ok        { fill: #22c55e; }
+      .pill-acc  { fill: #1e293b; }
+      .pill-warn { fill: #3b2a14; }
+      .pill-sub  { fill: #272930; }
+      .divider   { stroke: #2c2e36; }
+    }
+  </style>
+
+  <!-- Outer Desktop Window -->
+  <rect x="8" y="8" width="864" height="284" rx="12" class="bg" stroke-width="1.5"/>
+
+  <!-- Left Sidebar -->
+  <path d="M20 8 h236 v284 h-224 a12 12 0 0 1 -12 -12 v-260 a12 12 0 0 1 12 -12 z" class="sidebar"/>
+  <line x1="256" y1="8" x2="256" y2="292" class="divider" stroke-width="1"/>
+
+  <!-- Brand Header -->
+  <rect x="24" y="21" width="22" height="22" rx="5" class="card" stroke-width="1"/>
+  <rect x="28" y="25" width="5.5" height="5.5" rx="1.2" class="txt-m" opacity="0.4"/>
+  <rect x="36.5" y="25" width="5.5" height="5.5" rx="1.2" class="accent"/>
+  <rect x="28" y="33.5" width="5.5" height="5.5" rx="1.2" class="txt-m" opacity="0.4"/>
+  <rect x="36.5" y="33.5" width="5.5" height="5.5" rx="1.2" class="txt-m" opacity="0.4"/>
+  <text x="54" y="36" font-size="14" class="txt-h">TermDeck</text>
+  <rect x="196" y="21" width="48" height="22" rx="5" class="accent"/>
+  <text x="206" y="35.5" font-size="11" fill="#ffffff" font-family="system-ui, sans-serif" font-weight="600">+ New</text>
+  <line x1="8" y1="52" x2="872" y2="52" class="divider" stroke-width="1"/>
+
+  <!-- Topbar Controls -->
+  <rect x="270" y="20" width="76" height="23" rx="5" class="card" stroke-width="1"/>
+  <text x="280" y="35" font-size="11" class="txt-b">◧ Dock Left</text>
+  <rect x="356" y="20" width="132" height="23" rx="5" class="pill-sub"/>
+  <rect x="392" y="22" width="32" height="19" rx="4" class="accent"/>
+  <text x="365" y="35" font-size="10.5" class="txt-m">1×1</text>
+  <text x="398" y="35" font-size="10.5" fill="#ffffff" font-family="ui-monospace, monospace" font-weight="700">1×2</text>
+  <text x="432" y="35" font-size="10.5" class="txt-m">2×2</text>
+  <text x="462" y="35" font-size="10.5" class="txt-m">Auto</text>
+
+  <rect x="708" y="20" width="96" height="23" rx="5" class="card" stroke-width="1"/>
+  <circle cx="720" cy="31.5" r="3.5" class="ok"/>
+  <text x="729" y="35" font-size="10.5" class="txt-m">✦ 84% · 72%</text>
+  <rect x="812" y="20" width="26" height="23" rx="5" class="card" stroke-width="1"/>
+  <text x="820" y="35.5" font-size="12" class="txt-b">◐</text>
+
+  <!-- Sidebar Needs Action Banner -->
+  <rect x="20" y="62" width="224" height="28" rx="6" class="card-warn" stroke-width="1"/>
+  <circle cx="32" cy="76" r="3.5" class="warn"/>
+  <text x="42" y="80" font-size="11" class="txt-warn">1 terminal needs action</text>
+  <rect x="184" y="67" width="53" height="18" rx="4" class="warn"/>
+  <text x="192" y="79.5" font-size="9.5" fill="#ffffff" font-family="system-ui, sans-serif" font-weight="700">Jump ↵</text>
+
+  <!-- Sidebar Terminal Cards -->
+  <rect x="20" y="100" width="224" height="52" rx="7" class="card-warn" stroke-width="1.2"/>
+  <text x="31" y="118" font-size="11.5" class="txt-h">✦ api-service</text>
+  <rect x="122" y="107" width="34" height="14" rx="3" class="pill-acc"/>
+  <text x="127" y="117" font-size="9" class="txt-acc">AGY</text>
+  <text x="31" y="135" font-size="10" class="txt-m">agy · ~/work/api</text>
+  <text x="142" y="135" font-size="9.5" class="txt-warn">⚡ Question waiting</text>
+
+  <rect x="20" y="160" width="224" height="52" rx="7" class="card-act" stroke-width="1.2"/>
+  <text x="31" y="178" font-size="11.5" class="txt-h">✦ web-client</text>
+  <rect x="118" y="167" width="34" height="14" rx="3" class="pill-acc"/>
+  <text x="123" y="177" font-size="9" class="txt-acc">AGY</text>
+  <text x="31" y="195" font-size="10" class="txt-m">agy · ~/work/web</text>
+  <text x="155" y="195" font-size="9.5" class="txt-acc">● AGY: edit_file</text>
+
+  <rect x="20" y="220" width="224" height="52" rx="7" class="card" stroke-width="1"/>
+  <text x="31" y="238" font-size="11.5" class="txt-h">⚡ dev-server</text>
+  <text x="31" y="255" font-size="10" class="txt-m">vite · :5173</text>
+  <text x="168" y="255" font-size="9.5" class="txt-ok">● Serving :5173</text>
+
+  <!-- Focused Left Terminal Pane -->
+  <rect x="268" y="62" width="290" height="218" rx="8" class="pane-foc" stroke-width="1.6"/>
+  <path d="M269 69 a7 7 0 0 1 7 -7 h274 a7 7 0 0 1 7 7 v21 h-288 z" class="pane-hdr"/>
+  <line x1="268" y1="90" x2="558" y2="90" class="divider" stroke-width="1"/>
+  <text x="280" y="80" font-size="11" class="txt-h">✦ api-service</text>
+  <rect x="366" y="69" width="32" height="14" rx="3" class="pill-acc"/>
+  <text x="371" y="79" font-size="8.8" class="txt-acc">AGY</text>
+  <rect x="448" y="68" width="100" height="16" rx="8" class="pill-warn"/>
+  <text x="456" y="79" font-size="9" class="txt-warn">⚡ Question waiting</text>
+
+  <text x="282" y="114" font-size="10.5" class="txt-acc">✦ Antigravity</text>
+  <text x="282" y="132" font-size="10.5" class="txt-m">Updated auth middleware &amp; verified 24 unit tests.</text>
+  <text x="282" y="154" font-size="10.5" class="txt-b">Should we enforce strict CORS on /v2/webhooks?</text>
+  <text x="282" y="174" font-size="10.5" class="txt-acc">❯ 1. (Recommended) Yes, restrict to allowlist</text>
+  <text x="282" y="191" font-size="10.5" class="txt-m">  2. Keep permissive in staging only</text>
+  <rect x="282" y="212" width="7" height="13" class="accent"/>
+
+  <!-- Right Terminal Pane -->
+  <rect x="570" y="62" width="290" height="218" rx="8" class="pane" stroke-width="1"/>
+  <path d="M571 69 a7 7 0 0 1 7 -7 h274 a7 7 0 0 1 7 7 v21 h-288 z" class="pane-hdr"/>
+  <line x1="570" y1="90" x2="860" y2="90" class="divider" stroke-width="1"/>
+  <text x="582" y="80" font-size="11" class="txt-h">✦ web-client</text>
+  <rect x="668" y="69" width="32" height="14" rx="3" class="pill-acc"/>
+  <text x="673" y="79" font-size="8.8" class="txt-acc">AGY</text>
+  <text x="768" y="79" font-size="9.5" class="txt-acc">● AGY: edit_file</text>
+
+  <text x="584" y="114" font-size="10.5" class="txt-m">$ agy</text>
+  <text x="584" y="134" font-size="10.5" class="txt-ok">✓ Read src/renderer/styles.css</text>
+  <text x="584" y="152" font-size="10.5" class="txt-ok">✓ Synced native OS light/dark theme tokens</text>
+  <text x="584" y="170" font-size="10.5" class="txt-acc">● Editing src/system-theme.js...</text>
+  <text x="584" y="198" font-size="10.5" class="txt-m">  Adapting xterm.js &amp; window surfaces to GTK</text>
+</svg>

@@ -1,0 +1,3428 @@
+'use strict';
+
+(() => {
+  const ACCENT_PALETTE = [
+    { id: 'system', hex: '', label: 'System Default' },
+    { id: 'blue', hex: '#3b82f6', label: 'Blue' },
+    { id: 'emerald', hex: '#10b981', label: 'Green' },
+    { id: 'amber', hex: '#d97706', label: 'Amber' },
+    { id: 'rose', hex: '#e11d48', label: 'Red' },
+    { id: 'violet', hex: '#7c3aed', label: 'Purple' },
+    { id: 'cyan', hex: '#0891b2', label: 'Teal' },
+    { id: 'slate', hex: '#71717a', label: 'Neutral' },
+  ];
+
+  function escapeHtml(val) {
+    return String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  const ROLE_DEFS = {
+    '': { icon: '✨', label: 'Auto-detect from CLI' },
+    ai: { icon: '🤖', label: 'AI Coding CLI' },
+    server: { icon: '⚡', label: 'Dev Server' },
+    build: { icon: '🔨', label: 'Build / Test' },
+    ops: { icon: '🛡', label: 'SSH / Ops' },
+    shell: { icon: '🐚', label: 'Interactive Shell' },
+  };
+
+  const ROLE_ICONS = {
+    ai: '🤖',
+    server: '⚡',
+    build: '🔨',
+    ops: '🛡',
+    cli: '▶',
+    shell: '🐚',
+  };
+
+  const LAYOUT_SLOT_COUNTS = {
+    '1x1': 1,
+    '1x2': 2,
+    '2x1': 2,
+    '2x2': 4,
+    '2x3': 6,
+  };
+
+  const FALLBACK_XTERM_LIGHT = {
+    background: '#ffffff',
+    foreground: '#1f2328',
+    cursor: '#2563eb',
+    cursorAccent: '#ffffff',
+    selectionBackground: 'rgba(37, 99, 235, 0.22)',
+    black: '#24292f',
+    red: '#cf222e',
+    green: '#1a7f37',
+    yellow: '#9a6700',
+    blue: '#0969da',
+    magenta: '#8250df',
+    cyan: '#1b7c83',
+    white: '#57606a',
+    brightBlack: '#6e7781',
+    brightRed: '#a40e26',
+    brightGreen: '#116329',
+    brightYellow: '#7d4e00',
+    brightBlue: '#0550ae',
+    brightMagenta: '#6639ba',
+    brightCyan: '#0e6268',
+    brightWhite: '#1f2328',
+  };
+
+  const FALLBACK_XTERM_DARK = {
+    background: '#18191d',
+    foreground: '#e4e4e7',
+    cursor: '#4f8ff7',
+    cursorAccent: '#18191d',
+    selectionBackground: 'rgba(79, 143, 247, 0.30)',
+    black: '#27272a',
+    red: '#f87171',
+    green: '#4ade80',
+    yellow: '#facc15',
+    blue: '#60a5fa',
+    magenta: '#c084fc',
+    cyan: '#22d3ee',
+    white: '#d4d4d8',
+    brightBlack: '#71717a',
+    brightRed: '#fca5a5',
+    brightGreen: '#86efac',
+    brightYellow: '#fde047',
+    brightBlue: '#93c5fd',
+    brightMagenta: '#d8b4fe',
+    brightCyan: '#67e8f9',
+    brightWhite: '#fafafa',
+  };
+
+  // Application State
+  const state = {
+    homeDir: '',
+    launchCwd: '',
+    themePreference: 'system',
+    themeState: null,
+    terminals: new Map(), // id -> native or external record
+    terminalOrder: [],
+    gridSlots: [],
+    layoutMode: '1x2',
+    windowMode: 'window', // 'window' | 'dock' | 'rail'
+    dockWidth: 410,
+    dockReserveSpace: true,
+    dockAlwaysOnTop: true,
+    dockAutoCollapse: false,
+    dockSplitRatio: 0.48,
+    dockConsoleOpen: true,
+    dockStacked: false,
+    isMaximized: false,
+    zoomedTermId: null,
+    focusedTermId: null,
+    sidebarFilter: 'all',
+    searchQuery: '',
+    sidebarCollapsed: false,
+    desktopNotifications: true,
+    soundAlerts: false,
+    presets: [],
+    externalCustomMeta: {}, // cwd -> { customTitle, color, note }
+    quota: null,
+    quotaExpanded: false,
+    quotaRefreshing: false,
+    nextSeq: 1,
+    attentionCursor: 0,
+    popoverTargetId: null,
+    dragPayload: null,
+    isDragging: false,
+    pendingSidebarRender: false,
+    paletteIndex: 0,
+  };
+
+  // DOM References
+  const dom = {
+    app: document.getElementById('app'),
+    edgeRail: document.getElementById('edgeRail'),
+    btnRailExpandDock: document.getElementById('btnRailExpandDock'),
+    btnRailAttentionBadge: document.getElementById('btnRailAttentionBadge'),
+    btnRailQuotaBadge: document.getElementById('btnRailQuotaBadge'),
+    railQuotaVal: document.getElementById('railQuotaVal'),
+    railQuotaFill: document.getElementById('railQuotaFill'),
+    railTermsList: document.getElementById('railTermsList'),
+    btnRailNewTerm: document.getElementById('btnRailNewTerm'),
+    btnRailFullWindow: document.getElementById('btnRailFullWindow'),
+
+    dockHeaderBar: document.getElementById('dockHeaderBar'),
+    btnDockToRail: document.getElementById('btnDockToRail'),
+    btnDockTileOs: document.getElementById('btnDockTileOs'),
+    btnDockReserveSpace: document.getElementById('btnDockReserveSpace'),
+    btnDockAlwaysOnTop: document.getElementById('btnDockAlwaysOnTop'),
+    btnDockAutoCollapse: document.getElementById('btnDockAutoCollapse'),
+    btnUndockWindow: document.getElementById('btnUndockWindow'),
+    btnDockCloseApp: document.getElementById('btnDockCloseApp'),
+
+    dockSplitter: document.getElementById('dockSplitter'),
+    btnDockStackToggle: document.getElementById('btnDockStackToggle'),
+    btnDockToggleConsole: document.getElementById('btnDockToggleConsole'),
+    dockRightResizer: document.getElementById('dockRightResizer'),
+
+    sidebar: document.getElementById('sidebar'),
+    workspaceSummaryText: document.getElementById('workspaceSummaryText'),
+    btnNewTerminalTop: document.getElementById('btnNewTerminalTop'),
+    btnDockNewTermQuick: document.getElementById('btnDockNewTermQuick'),
+    btnRescanExternal: document.getElementById('btnRescanExternal'),
+    attentionBanner: document.getElementById('attentionBanner'),
+    attentionBannerText: document.getElementById('attentionBannerText'),
+    btnJumpAttention: document.getElementById('btnJumpAttention'),
+    btnTileAttention: document.getElementById('btnTileAttention'),
+    quotaHudCard: document.getElementById('quotaHudCard'),
+    quotaHudToggle: document.getElementById('quotaHudToggle'),
+    quotaPlanName: document.getElementById('quotaPlanName'),
+    quotaPrimaryEstPill: document.getElementById('quotaPrimaryEstPill'),
+    btnRefreshQuota: document.getElementById('btnRefreshQuota'),
+    quotaFill5h: document.getElementById('quotaFill5h'),
+    quotaStat5h: document.getElementById('quotaStat5h'),
+    quotaFillWk: document.getElementById('quotaFillWk'),
+    quotaStatWk: document.getElementById('quotaStatWk'),
+    quotaRow5h: document.getElementById('quotaRow5h'),
+    quotaRowWk: document.getElementById('quotaRowWk'),
+    quotaDetailsDrawer: document.getElementById('quotaDetailsDrawer'),
+    sidebarSearchInput: document.getElementById('sidebarSearchInput'),
+    btnClearSearch: document.getElementById('btnClearSearch'),
+    countAll: document.getElementById('countAll'),
+    countAction: document.getElementById('countAction'),
+    countRunning: document.getElementById('countRunning'),
+    needsActionSection: document.getElementById('needsActionSection'),
+    needsActionList: document.getElementById('needsActionList'),
+    btnAckAll: document.getElementById('btnAckAll'),
+    allTerminalsList: document.getElementById('allTerminalsList'),
+    presetsBar: document.getElementById('presetsBar'),
+    btnAddPreset: document.getElementById('btnAddPreset'),
+
+    btnToggleSidebar: document.getElementById('btnToggleSidebar'),
+    btnDockLeft: document.getElementById('btnDockLeft'),
+    layoutSwitcher: document.getElementById('layoutSwitcher'),
+    btnShowActionGrid: document.getElementById('btnShowActionGrid'),
+    btnTopTileOs: document.getElementById('btnTopTileOs'),
+    btnTopQuotaPill: document.getElementById('btnTopQuotaPill'),
+    topQuotaDot: document.getElementById('topQuotaDot'),
+    topQuotaText: document.getElementById('topQuotaText'),
+    btnNewInFolder: document.getElementById('btnNewInFolder'),
+    btnQuickSwitcher: document.getElementById('btnQuickSwitcher'),
+    btnToggleNotif: document.getElementById('btnToggleNotif'),
+    btnToggleSound: document.getElementById('btnToggleSound'),
+    btnCycleTheme: document.getElementById('btnCycleTheme'),
+    btnHelpModal: document.getElementById('btnHelpModal'),
+
+    btnWinMin: document.getElementById('btnWinMin'),
+    btnWinMax: document.getElementById('btnWinMax'),
+    btnWinClose: document.getElementById('btnWinClose'),
+
+    zoomBanner: document.getElementById('zoomBanner'),
+    zoomBannerLabel: document.getElementById('zoomBannerLabel'),
+    btnExitZoom: document.getElementById('btnExitZoom'),
+
+    terminalGrid: document.getElementById('terminalGrid'),
+    xtermParking: document.getElementById('xtermParking'),
+
+    appearancePopover: document.getElementById('appearancePopover'),
+    popoverColors: document.getElementById('popoverColors'),
+    popoverRoles: document.getElementById('popoverRoles'),
+
+    paletteOverlay: document.getElementById('paletteOverlay'),
+    paletteInput: document.getElementById('paletteInput'),
+    paletteResults: document.getElementById('paletteResults'),
+
+    presetModalOverlay: document.getElementById('presetModalOverlay'),
+    presetForm: document.getElementById('presetForm'),
+    presetNameInput: document.getElementById('presetNameInput'),
+    presetCmdInput: document.getElementById('presetCmdInput'),
+    presetCwdInput: document.getElementById('presetCwdInput'),
+    presetRoleInput: document.getElementById('presetRoleInput'),
+    presetColorInput: document.getElementById('presetColorInput'),
+    btnPickPresetDir: document.getElementById('btnPickPresetDir'),
+    btnClosePresetModal: document.getElementById('btnClosePresetModal'),
+    btnCancelPreset: document.getElementById('btnCancelPreset'),
+
+    helpModalOverlay: document.getElementById('helpModalOverlay'),
+    btnCloseHelpModal: document.getElementById('helpModalOverlay')
+      ? document.getElementById('btnCloseHelpModal')
+      : null,
+  };
+
+  function getActiveXtermTheme() {
+    if (state.themeState && state.themeState.xtermTheme) {
+      return state.themeState.xtermTheme;
+    }
+    const prefersDark =
+      window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    return prefersDark ? FALLBACK_XTERM_DARK : FALLBACK_XTERM_LIGHT;
+  }
+
+  function applySystemTheme(themeState) {
+    if (!themeState || typeof themeState !== 'object') return;
+    state.themeState = themeState;
+    state.themePreference = themeState.preference || state.themePreference || 'system';
+
+    const root = document.documentElement;
+    root.dataset.theme = themeState.mode === 'dark' ? 'dark' : 'light';
+    if (themeState.cssVars && typeof themeState.cssVars === 'object') {
+      for (const [k, v] of Object.entries(themeState.cssVars)) {
+        root.style.setProperty(k, v);
+      }
+    }
+
+    if (dom.btnCycleTheme) {
+      const pref = state.themePreference;
+      dom.btnCycleTheme.textContent = pref === 'light' ? '☀' : pref === 'dark' ? '☾' : '◐';
+      dom.btnCycleTheme.classList.toggle('active', pref !== 'system');
+      const label =
+        pref === 'system'
+          ? `System (${themeState.mode})`
+          : pref === 'light'
+            ? 'Light'
+            : 'Dark';
+      dom.btnCycleTheme.title = `Appearance: ${label} — click to cycle (System / Light / Dark)`;
+    }
+
+    const nextXterm = getActiveXtermTheme();
+    for (const rec of state.terminals.values()) {
+      if (rec.xterm) {
+        try {
+          rec.xterm.options.theme = nextXterm;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  let audioCtx = null;
+
+  function playAlertChime() {
+    if (!state.soundAlerts) return;
+    try {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(587.33, now);
+      osc.frequency.setValueAtTime(880, now + 0.08);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  function shortenPath(fullPath) {
+    if (!fullPath) return '~';
+    let p = fullPath;
+    if (state.homeDir && p.startsWith(state.homeDir)) {
+      p = '~' + p.slice(state.homeDir.length);
+      if (p === '') p = '~';
+    }
+    const parts = p.split('/').filter(Boolean);
+    if (parts.length <= 2) return p;
+    const prefix = p.startsWith('~') ? '~/' : '/';
+    return `${prefix}…/${parts.slice(-2).join('/')}`;
+  }
+
+  function basenamePath(fullPath) {
+    if (!fullPath) return '~';
+    if (fullPath === state.homeDir) return '~';
+    const clean = fullPath.replace(/\/+$/, '');
+    const idx = clean.lastIndexOf('/');
+    return idx >= 0 ? clean.slice(idx + 1) || '/' : clean;
+  }
+
+  const CLI_BRAND_ICONS = {
+    antigravity: '✦',
+    codex: '◈',
+    claude: '✳',
+  };
+
+  function getDisplayTitle(rec) {
+    if (rec.customTitle && rec.customTitle.trim()) {
+      return rec.customTitle.trim();
+    }
+    const dirName = basenamePath(rec.summary.cwd);
+    const cmd = rec.summary.fgCommand || 'bash';
+    if (rec.summary.cliBrand) {
+      return dirName;
+    }
+    if (rec.isExternal) {
+      if (!rec.summary.isAtShellPrompt && cmd && cmd !== 'bash') {
+        const shortCmd = cmd.split(/\s+/)[0];
+        return `${dirName} · ${shortCmd}`;
+      }
+      return `${dirName} (${rec.summary.pts || 'OS'})`;
+    }
+    if (!rec.summary.isAtShellPrompt && cmd && cmd !== 'bash') {
+      const shortCmd = cmd.length > 22 ? cmd.slice(0, 22) + '…' : cmd;
+      return `${shortCmd} · ${dirName}`;
+    }
+    return `Term ${rec.seq} · ${dirName}`;
+  }
+
+  function getRoleIcon(rec) {
+    if (rec.summary.cliBrand && CLI_BRAND_ICONS[rec.summary.cliBrand]) {
+      return CLI_BRAND_ICONS[rec.summary.cliBrand];
+    }
+    const cat = rec.roleOverride || rec.summary.category || 'shell';
+    return ROLE_ICONS[cat] || '🐚';
+  }
+
+  function buildCliBrandPill(rec) {
+    const brand = rec.summary.cliBrand;
+    if (!brand) return null;
+    const pill = document.createElement('span');
+    pill.className = `cli-brand-pill cli-brand-${brand}`;
+    const shortTag = rec.summary.cliShort || brand.toUpperCase();
+    pill.textContent = rec.summary.modelShort ? `${shortTag}·${rec.summary.modelShort}` : shortTag;
+    const ctxPart =
+      rec.summary.contextTokens > 0
+        ? ` · Context: ${formatCompactTokens(rec.summary.contextTokens)} tok${
+            typeof rec.summary.contextPct === 'number' ? ` (${rec.summary.contextPct}%)` : ''
+          }`
+        : '';
+    pill.title = `${rec.summary.cliLabel || brand}${
+      rec.summary.modelName ? ' · ' + rec.summary.modelName : ''
+    }${ctxPart}${rec.summary.sessionId ? ' · Session ' + rec.summary.sessionId.slice(0, 8) : ''}`;
+    return pill;
+  }
+
+  function buildCliContextPill(rec) {
+    if (!rec.summary.cliBrand || !rec.summary.contextTokens) return null;
+    const pill = document.createElement('span');
+    const pct = rec.summary.contextPct;
+    pill.className = `cli-ctx-pill${typeof pct === 'number' && pct >= 65 ? ' ctx-warn' : ''}`;
+    pill.textContent =
+      typeof pct === 'number'
+        ? `Ctx ${Math.round(pct)}%`
+        : `${formatCompactTokens(rec.summary.contextTokens)}`;
+    pill.title = `Active conversation context: ${formatCompactTokens(
+      rec.summary.contextTokens
+    )} tokens${typeof pct === 'number' ? ` (${pct}% of context window)` : ''}`;
+    return pill;
+  }
+
+  function formatCompactTokens(num) {
+    const n = Number(num) || 0;
+    if (n >= 1e9) return `${(n / 1e9).toFixed(2).replace(/\.00$/, '')}B`;
+    if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 100e6 ? 0 : 1).replace(/\.0$/, '')}M`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 100e3 ? 0 : 1).replace(/\.0$/, '')}k`;
+    return String(Math.round(n));
+  }
+
+  function formatResetCountdown(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s <= 0) return 'ready';
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.max(1, Math.round((s % 3600) / 60));
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${Math.floor((s % 3600) / 60)}m`;
+    return `${m}m`;
+  }
+
+  function formatRelativeAge(tsMs) {
+    if (!tsMs) return 'pending';
+    const diffSec = Math.max(0, Math.round((Date.now() - tsMs) / 1000));
+    if (diffSec < 15) return 'just now';
+    if (diffSec < 60) return `${diffSec}s ago`;
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return `${mins}m ago`;
+    return `${Math.floor(mins / 60)}h ago`;
+  }
+
+  function renderQuotaHud() {
+    const q = state.quota;
+    if (!q || !q.buckets || !dom.quotaHudCard) return;
+
+    const g5 = q.buckets.gemini5h;
+    const gw = q.buckets.geminiWeekly;
+    const p5 = q.buckets.partner5h;
+    const pw = q.buckets.partnerWeekly;
+    const health = q.overallHealth || 'emerald';
+    const bottleneck = g5.remainingPct <= gw.remainingPct ? g5 : gw;
+
+    dom.quotaHudCard.className = `quota-hud-card health-${health}${
+      state.quotaExpanded ? ' expanded' : ''
+    }`;
+    dom.quotaPlanName.textContent = `✦ ${q.planTier || 'Antigravity Plan'}`;
+
+    if (g5.estRemainingTotalTokens != null) {
+      dom.quotaPrimaryEstPill.textContent = `~${formatCompactTokens(
+        g5.estRemainingTotalTokens
+      )} tok left`;
+      dom.quotaPrimaryEstPill.title = `Estimated 5-hour allowance left: ~${formatCompactTokens(
+        g5.estRemainingTotalTokens
+      )} total tokens (~${formatCompactTokens(g5.estRemainingNetTokens)} uncached in+out)`;
+    } else if (gw.estRemainingTotalTokens != null) {
+      dom.quotaPrimaryEstPill.textContent = `~${formatCompactTokens(
+        gw.estRemainingTotalTokens
+      )} wk left`;
+      dom.quotaPrimaryEstPill.title = `Estimated weekly allowance left: ~${formatCompactTokens(
+        gw.estRemainingTotalTokens
+      )} total tokens`;
+    } else if (q.hasLiveQuota) {
+      dom.quotaPrimaryEstPill.textContent = `${g5.remainingPct}% left`;
+      dom.quotaPrimaryEstPill.title = `${g5.remainingPct}% of 5-hour quota remaining`;
+    } else {
+      dom.quotaPrimaryEstPill.textContent = 'Syncing…';
+    }
+
+    if (dom.btnRefreshQuota) {
+      dom.btnRefreshQuota.classList.toggle('spinning', Boolean(state.quotaRefreshing));
+    }
+
+    // 5-Hour Meter
+    dom.quotaFill5h.className = `quota-meter-fill health-${g5.health}`;
+    dom.quotaFill5h.style.width = `${Math.max(2, g5.remainingPct)}%`;
+    dom.quotaStat5h.textContent = `${g5.remainingPct}%${
+      g5.resetsInSec > 0 ? ` · ⟳${formatResetCountdown(g5.resetsInSec)}` : ''
+    }`;
+    dom.quotaRow5h.title =
+      `Gemini 5-Hour Quota: ${g5.remainingPct}% left (${g5.usedPct}% used)` +
+      (g5.estRemainingTotalTokens != null
+        ? `\nEst. remaining: ~${formatCompactTokens(g5.estRemainingTotalTokens)} total (~${formatCompactTokens(
+            g5.estRemainingNetTokens
+          )} uncached)`
+        : '') +
+      (g5.resetsInSec > 0 ? `\nResets in ${formatResetCountdown(g5.resetsInSec)}` : '');
+
+    // Weekly Meter
+    dom.quotaFillWk.className = `quota-meter-fill health-${gw.health}`;
+    dom.quotaFillWk.style.width = `${Math.max(2, gw.remainingPct)}%`;
+    dom.quotaStatWk.textContent = `${gw.remainingPct}%${
+      gw.estRemainingTotalTokens != null
+        ? ` · ~${formatCompactTokens(gw.estRemainingTotalTokens)}`
+        : gw.resetsInSec > 0
+          ? ` · ⟳${formatResetCountdown(gw.resetsInSec)}`
+          : ''
+    }`;
+    dom.quotaRowWk.title =
+      `Gemini Weekly Quota: ${gw.remainingPct}% left (${gw.usedPct}% used)` +
+      (gw.estRemainingTotalTokens != null
+        ? `\nEst. remaining: ~${formatCompactTokens(gw.estRemainingTotalTokens)} total (~${formatCompactTokens(
+            gw.estRemainingNetTokens
+          )} uncached)`
+        : '') +
+      (gw.resetsInSec > 0 ? `\nResets in ${formatResetCountdown(gw.resetsInSec)}` : '');
+
+    // Expanded Detailed Breakdown
+    dom.quotaDetailsDrawer.classList.toggle('hidden', !state.quotaExpanded);
+    if (state.quotaExpanded) {
+      const renderBucketBlock = (b) => {
+        const safeHealth = escapeHtml(b.health || 'emerald');
+        const estStr =
+          b.estRemainingTotalTokens != null
+            ? `<div class="quota-detail-line">Est. left: <span class="quota-detail-highlight">~${escapeHtml(
+                formatCompactTokens(b.estRemainingTotalTokens)
+              )} total tok</span> (~${escapeHtml(
+                formatCompactTokens(b.estRemainingNetTokens)
+              )} net in+out${
+                b.estRemainingTurns ? ` · ~${escapeHtml(b.estRemainingTurns)} turns` : ''
+              })</div>`
+            : '';
+        const usedStr =
+          b.usage && b.usage.totalTokens > 0
+            ? `<div class="quota-detail-line">Used: ${escapeHtml(
+                formatCompactTokens(b.usage.totalTokens)
+              )} total (${escapeHtml(formatCompactTokens(b.usage.netTokens))} net · ${escapeHtml(
+                formatCompactTokens(b.usage.cacheReadTokens)
+              )} cache · ${escapeHtml(b.usage.turns)} turns)</div>`
+            : `<div class="quota-detail-line">Used: 0 tokens in current window</div>`;
+        const resetStr =
+          b.resetsInSec > 0 ? ` · resets in ${escapeHtml(formatResetCountdown(b.resetsInSec))}` : '';
+        return `
+          <div class="quota-detail-block">
+            <div class="quota-detail-head">
+              <span>${escapeHtml(b.label)}</span>
+              <span class="quota-detail-pct health-${safeHealth}">${escapeHtml(b.remainingPct)}% left</span>
+            </div>
+            ${estStr}
+            ${usedStr}
+            <div class="quota-detail-line">${escapeHtml(b.usedPct)}% consumed${resetStr}</div>
+          </div>
+        `;
+      };
+
+      const partnerBlock = `
+        <div class="quota-detail-block">
+          <div class="quota-detail-head">
+            <span>Partner 3P (Claude / GPT-OSS)</span>
+            <span class="quota-detail-pct health-${escapeHtml(p5.health)}">${escapeHtml(
+        p5.remainingPct
+      )}% · ${escapeHtml(pw.remainingPct)}% wk</span>
+          </div>
+          <div class="quota-detail-line">5h: ${escapeHtml(
+            p5.remainingPct
+          )}% left · Weekly: ${escapeHtml(pw.remainingPct)}% left</div>
+        </div>
+      `;
+
+      const codexBlock = q.codex
+        ? `
+          <div class="quota-detail-block">
+            <div class="quota-detail-head">
+              <span>◈ ${escapeHtml(q.codex.planTier)}</span>
+              <span class="quota-detail-pct health-emerald">${escapeHtml(
+                q.codex.remainingPct
+              )}% wk left</span>
+            </div>
+            <div class="quota-detail-line">${
+              q.codex.creditsBalance != null
+                ? `Credits balance: ${escapeHtml(q.codex.creditsBalance.toLocaleString())}`
+                : 'Weekly quota tracked via Codex rollouts'
+            }</div>
+          </div>
+        `
+        : '';
+
+      dom.quotaDetailsDrawer.innerHTML =
+        renderBucketBlock(g5) +
+        renderBucketBlock(gw) +
+        partnerBlock +
+        codexBlock +
+        `<div class="quota-detail-foot">
+          <span>Live via AGY statusLine + transcripts</span>
+          <span>${escapeHtml(formatRelativeAge(q.updatedAtMs))}</span>
+        </div>`;
+    }
+
+    // Topbar Quota Pill (Full Window mode)
+    if (dom.btnTopQuotaPill) {
+      dom.topQuotaDot.className = `quota-top-dot health-${health}`;
+      const topTok =
+        g5.estRemainingTotalTokens != null
+          ? ` · ~${formatCompactTokens(g5.estRemainingTotalTokens)}`
+          : '';
+      dom.topQuotaText.textContent = `✦ ${g5.remainingPct}% 5h · ${gw.remainingPct}% wk${topTok}`;
+      dom.btnTopQuotaPill.title = `${q.planTier} — 5h: ${g5.remainingPct}% left${
+        g5.estRemainingTotalTokens != null
+          ? ` (~${formatCompactTokens(g5.estRemainingTotalTokens)} tok)`
+          : ''
+      } · Weekly: ${gw.remainingPct}% left${
+        gw.estRemainingTotalTokens != null
+          ? ` (~${formatCompactTokens(gw.estRemainingTotalTokens)} tok)`
+          : ''
+      }\nClick to inspect full breakdown`;
+    }
+
+    // 58px Edge Rail Quota Pill
+    if (dom.btnRailQuotaBadge) {
+      dom.btnRailQuotaBadge.className = `rail-quota-pill health-${health}`;
+      dom.railQuotaVal.textContent = `✦${Math.round(bottleneck.remainingPct)}%`;
+      dom.railQuotaFill.style.width = `${Math.max(4, bottleneck.remainingPct)}%`;
+      dom.btnRailQuotaBadge.title =
+        `${q.planTier}\n` +
+        `5h Quota: ${g5.remainingPct}% left${
+          g5.estRemainingTotalTokens != null
+            ? ` (~${formatCompactTokens(g5.estRemainingTotalTokens)} tok)`
+            : ''
+        }${g5.resetsInSec > 0 ? ` · resets in ${formatResetCountdown(g5.resetsInSec)}` : ''}\n` +
+        `Weekly: ${gw.remainingPct}% left${
+          gw.estRemainingTotalTokens != null
+            ? ` (~${formatCompactTokens(gw.estRemainingTotalTokens)} tok)`
+            : ''
+        }${gw.resetsInSec > 0 ? ` · resets in ${formatResetCountdown(gw.resetsInSec)}` : ''}\n` +
+        `Click to expand allowance details`;
+    }
+  }
+
+  function pickNextAccent() {
+    return 'system';
+  }
+
+  function focusRecordInput(rec) {
+    if (!rec || state.windowMode === 'rail') return;
+    if (rec.isExternal) {
+      const inp = rec.hostEl && rec.hostEl.querySelector('.ext-prompt-input');
+      if (inp) inp.focus();
+    } else if (rec.xterm) {
+      try {
+        rec.xterm.focus();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // ResizeObserver for active native xterm pane bodies
+  const fitTimers = new Map();
+  const paneResizeObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const termId = entry.target.dataset.termId;
+      if (termId) {
+        scheduleFit(termId);
+      }
+    }
+  });
+
+  function scheduleFit(termId) {
+    if (fitTimers.has(termId)) return;
+    const rafId = requestAnimationFrame(() => {
+      fitTimers.delete(termId);
+      if (state.windowMode === 'rail') return;
+      const rec = state.terminals.get(termId);
+      if (!rec || rec.isExternal || !rec.hostEl || !rec.fitAddon) return;
+      if (rec.hostEl.closest('#xtermParking')) return;
+      if (rec.hostEl.clientWidth < 30 || rec.hostEl.clientHeight < 20) return;
+      try {
+        rec.fitAddon.fit();
+      } catch {
+        // Ignore transient layout error
+      }
+    });
+    fitTimers.set(termId, rafId);
+  }
+
+  function fitAllVisible() {
+    if (state.windowMode === 'rail') return;
+    for (const id of getVisibleSlotIds()) {
+      if (id) scheduleFit(id);
+    }
+  }
+
+  function getEffectiveLayoutMode() {
+    if (state.windowMode === 'dock') {
+      return state.dockStacked ? '2x1' : '1x1';
+    }
+    return state.layoutMode;
+  }
+
+  function normalizeGridSlots() {
+    state.gridSlots = state.gridSlots.map((id) => (id && state.terminals.has(id) ? id : null));
+
+    const seen = new Set();
+    state.gridSlots = state.gridSlots.map((id) => {
+      if (!id) return null;
+      if (seen.has(id)) return null;
+      seen.add(id);
+      return id;
+    });
+
+    const effLayout = getEffectiveLayoutMode();
+    if (effLayout === 'auto') {
+      state.gridSlots = state.gridSlots.filter(Boolean);
+      if (state.gridSlots.length === 0 && state.terminalOrder.length > 0) {
+        state.gridSlots.push(state.terminalOrder[0]);
+      }
+    } else {
+      const targetLen = LAYOUT_SLOT_COUNTS[effLayout] || 2;
+      while (state.gridSlots.length < targetLen) {
+        const nextUnplaced = state.terminalOrder.find((id) => !state.gridSlots.includes(id));
+        state.gridSlots.push(nextUnplaced || null);
+      }
+      // Also fill null visible slots if unplaced terminals exist
+      for (let i = 0; i < targetLen; i++) {
+        if (!state.gridSlots[i]) {
+          const nextUnplaced = state.terminalOrder.find((id) => !state.gridSlots.includes(id));
+          if (nextUnplaced) state.gridSlots[i] = nextUnplaced;
+        }
+      }
+    }
+  }
+
+  function getVisibleSlotIds() {
+    if (state.windowMode === 'rail') {
+      return [];
+    }
+    if (state.windowMode === 'dock' && !state.dockConsoleOpen) {
+      return [];
+    }
+    if (state.zoomedTermId && state.terminals.has(state.zoomedTermId)) {
+      return [state.zoomedTermId];
+    }
+    normalizeGridSlots();
+    const effLayout = getEffectiveLayoutMode();
+    if (effLayout === 'auto') {
+      return state.gridSlots.slice(0, 9);
+    }
+    const count = LAYOUT_SLOT_COUNTS[effLayout] || 2;
+    return state.gridSlots.slice(0, count);
+  }
+
+  function computeGridCssClass(slotCount) {
+    if (state.zoomedTermId) return 'layout-1x1';
+    const effLayout = getEffectiveLayoutMode();
+    if (effLayout !== 'auto') {
+      return `layout-${effLayout}`;
+    }
+    if (slotCount <= 1) return 'layout-1x1';
+    if (slotCount === 2) return 'layout-1x2';
+    if (slotCount <= 4) return 'layout-2x2';
+    if (slotCount <= 6) return 'layout-2x3';
+    return 'layout-3x3';
+  }
+
+  function syncWindowModeUi() {
+    if (state.windowMode === 'rail') {
+      dom.edgeRail.classList.remove('hidden');
+      dom.app.classList.add('hidden');
+      for (const rec of state.terminals.values()) {
+        if (rec.hostEl.parentElement !== dom.xtermParking) {
+          dom.xtermParking.appendChild(rec.hostEl);
+        }
+        stopExternalVideoStream(rec);
+      }
+      lastRenderedSignature = 'rail';
+      renderEdgeRail();
+      return;
+    }
+
+    dom.edgeRail.classList.add('hidden');
+    dom.app.classList.remove('hidden');
+
+    const isDock = state.windowMode === 'dock';
+    dom.app.classList.toggle('mode-dock', isDock);
+    dom.app.classList.toggle('mode-window', !isDock);
+    dom.app.classList.toggle('is-maximized', Boolean(state.isMaximized && !isDock));
+    dom.app.classList.toggle('dock-console-closed', Boolean(isDock && !state.dockConsoleOpen));
+
+    dom.dockHeaderBar.classList.toggle('hidden', !isDock);
+    dom.dockSplitter.classList.toggle('hidden', !isDock);
+    dom.dockRightResizer.classList.toggle('hidden', !isDock);
+
+    if (isDock) {
+      dom.sidebar.classList.remove('collapsed');
+      if (state.dockConsoleOpen) {
+        dom.sidebar.style.height = `${Math.round(state.dockSplitRatio * 100)}%`;
+      } else {
+        dom.sidebar.style.height = '';
+      }
+      dom.btnDockReserveSpace.classList.toggle('active', state.dockReserveSpace);
+      dom.btnDockReserveSpace.textContent = state.dockReserveSpace ? '🧱 Push' : '☁ Float';
+      dom.btnDockAlwaysOnTop.classList.toggle('active', state.dockAlwaysOnTop);
+      dom.btnDockAutoCollapse.classList.toggle('active', state.dockAutoCollapse);
+      dom.btnDockStackToggle.textContent = state.dockStacked ? '2 Stack' : '1 Pane';
+      dom.btnDockStackToggle.classList.toggle('hidden', !state.dockConsoleOpen);
+      dom.btnDockToggleConsole.textContent = state.dockConsoleOpen ? '▾ Hide' : '▴ Console';
+    } else {
+      dom.sidebar.style.height = '';
+      dom.sidebar.classList.toggle('collapsed', state.sidebarCollapsed);
+      dom.btnWinMax.textContent = state.isMaximized ? '❐' : '□';
+    }
+
+    renderGridStructureIfNeeded();
+    scheduleSidebarRender();
+    setTimeout(fitAllVisible, 60);
+  }
+
+  function renderEdgeRail() {
+    if (state.windowMode !== 'rail') return;
+    const allRecs = state.terminalOrder.map((id) => state.terminals.get(id)).filter(Boolean);
+    const actionRecs = allRecs.filter((r) => r.summary.needsAttention);
+
+    if (actionRecs.length > 0) {
+      dom.btnRailAttentionBadge.className = 'rail-attention-pill has-action';
+      dom.btnRailAttentionBadge.textContent = `⚡${actionRecs.length}`;
+      dom.btnRailAttentionBadge.title = `${actionRecs.length} terminal(s) need action — click to open`;
+    } else {
+      dom.btnRailAttentionBadge.className = 'rail-attention-pill is-clear';
+      dom.btnRailAttentionBadge.textContent = '✓';
+      dom.btnRailAttentionBadge.title = 'All terminals clear';
+    }
+
+    dom.railTermsList.innerHTML = '';
+    allRecs.forEach((rec, idx) => {
+      const btn = document.createElement('button');
+      btn.className = `rail-term-btn status-${rec.summary.status}${
+        state.focusedTermId === rec.id ? ' is-focused' : ''
+      }`;
+      btn.dataset.accent = rec.color;
+      btn.title = `${getDisplayTitle(rec)}${rec.isExternal ? ' [OS Window]' : ''} — ${
+        rec.summary.statusReason
+      }${rec.summary.lastLine ? '\n' + rec.summary.lastLine : ''}`;
+
+      const railSub =
+        rec.summary.cliBrand === 'antigravity'
+          ? 'AGY'
+          : rec.summary.cliBrand === 'codex'
+            ? 'CDX'
+            : rec.summary.cliBrand === 'claude'
+              ? 'CLD'
+              : `#${idx + 1}`;
+
+      const iconSpan = document.createElement('span');
+      iconSpan.className = 'rail-role-icon';
+      iconSpan.textContent = getRoleIcon(rec);
+      const seqSpan = document.createElement('span');
+      seqSpan.className = 'rail-seq-num rail-cli-tag';
+      seqSpan.textContent = railSub;
+      const dotSpan = document.createElement('span');
+      dotSpan.className = `rail-status-dot rail-dot-${rec.summary.status}`;
+      btn.append(iconSpan, seqSpan, dotSpan);
+
+      btn.addEventListener('click', async () => {
+        if (rec.isExternal && rec.summary.xid) {
+          // On the 58px left rail, focus the OS terminal window directly beside the rail!
+          focusTerminal(rec.id, { ensureVisible: false, activateOsWindow: true });
+          return;
+        }
+        if (!state.dockConsoleOpen) {
+          state.dockConsoleOpen = true;
+          window.termdeck.updateDockPrefs({ dockConsoleOpen: true });
+        }
+        await window.termdeck.setWindowMode('dock');
+        focusTerminal(rec.id, { ensureVisible: true, activateOsWindow: false });
+      });
+
+      dom.railTermsList.appendChild(btn);
+    });
+  }
+
+  // Persistence debounce
+  let saveTimer = null;
+  function scheduleSaveWorkspace() {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      // Only persist native embedded PTY sessions in savedTerminals;
+      // external OS sessions are discovered live and store custom metadata in externalCustomMeta!
+      const savedTerminals = state.terminalOrder
+        .map((id) => state.terminals.get(id))
+        .filter((rec) => rec && !rec.isExternal)
+        .map((rec) => ({
+          customTitle: rec.customTitle || '',
+          color: rec.color,
+          note: rec.note || '',
+          roleOverride: rec.roleOverride || '',
+          cwd: rec.summary.cwd || state.homeDir,
+          inGrid: state.gridSlots.includes(rec.id),
+        }));
+
+      for (const rec of state.terminals.values()) {
+        if (rec.isExternal && rec.summary.cwd) {
+          state.externalCustomMeta[rec.summary.cwd] = {
+            customTitle: rec.customTitle || '',
+            color: rec.color,
+            note: rec.note || '',
+          };
+        }
+      }
+
+      window.termdeck.saveWorkspace({
+        layoutMode: state.layoutMode,
+        desktopNotifications: state.desktopNotifications,
+        soundAlerts: state.soundAlerts,
+        presets: state.presets,
+        savedTerminals,
+        externalCustomMeta: state.externalCustomMeta,
+      });
+    }, 350);
+  }
+
+  // ================= EXTERNAL OS TERMINAL INGESTION & VIEW =================
+
+  function stopExternalVideoStream(rec) {
+    if (!rec || !rec.mediaStream) return;
+    try {
+      for (const track of rec.mediaStream.getTracks()) {
+        track.stop();
+      }
+    } catch {
+      // ignore
+    }
+    rec.mediaStream = null;
+    const vid = rec.hostEl && rec.hostEl.querySelector('video');
+    if (vid) vid.srcObject = null;
+  }
+
+  async function ensureExternalVideoStream(rec) {
+    if (!rec || !rec.isExternal || rec.extViewMode !== 'mirror') {
+      stopExternalVideoStream(rec);
+      return;
+    }
+    if (!rec.hostEl || rec.hostEl.closest('#xtermParking')) {
+      stopExternalVideoStream(rec);
+      return;
+    }
+    if (rec.mediaStream || !rec.summary.mediaSourceId) return;
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          mandatory: {
+            chromeMediaSource: 'desktop',
+            chromeMediaSourceId: rec.summary.mediaSourceId,
+            maxFrameRate: 20,
+          },
+        },
+      });
+      // Re-check still visible in mirror mode
+      if (rec.extViewMode !== 'mirror' || rec.hostEl.closest('#xtermParking')) {
+        for (const t of stream.getTracks()) t.stop();
+        return;
+      }
+      rec.mediaStream = stream;
+      const vid = rec.hostEl.querySelector('video');
+      if (vid) {
+        vid.srcObject = stream;
+        vid.play().catch(() => {});
+      }
+    } catch {
+      // Window may be minimized/unmapped; fallback gracefully to feed view
+    }
+  }
+
+  function syncAllExternalVideoStreams() {
+    const visibleSet = new Set(getVisibleSlotIds().filter(Boolean));
+    for (const rec of state.terminals.values()) {
+      if (!rec.isExternal) continue;
+      if (visibleSet.has(rec.id) && rec.extViewMode === 'mirror') {
+        ensureExternalVideoStream(rec);
+      } else {
+        stopExternalVideoStream(rec);
+      }
+    }
+  }
+
+  function buildExternalHostElement(rec) {
+    const host = document.createElement('div');
+    host.className = 'ext-pane-host';
+    host.id = `xhost-${rec.id}`;
+
+    host.innerHTML = `
+      <div class="ext-subbar">
+        <div class="ext-view-tabs">
+          <button class="ext-tab-btn tab-mirror" type="button">📺 Live Window</button>
+          <button class="ext-tab-btn tab-feed" type="button">💬 Transcript</button>
+        </div>
+        <div class="ext-action-btns">
+          <button class="ext-btn btn-ext-focus" type="button" title="Bring this OS terminal window to the front">
+            ↗ Focus Window
+          </button>
+          <button class="ext-btn ext-btn-adopt btn-ext-adopt" type="button" title="Close external OS window and resume natively inside TermDeck">
+            ⬇ Pull Into TermDeck
+          </button>
+        </div>
+      </div>
+      <div class="ext-content-area">
+        <div class="ext-video-wrap">
+          <video autoplay muted playsinline></video>
+          <div class="ext-video-hint">Click to type live below · Double-click to focus OS window</div>
+        </div>
+        <div class="ext-feed-scroll hidden"></div>
+      </div>
+      <form class="ext-send-bar">
+        <span class="live-sync-badge" title="Every keystroke replicates live into the terminal">● LIVE</span>
+        <input class="ext-prompt-input" type="text" placeholder="Type here — replicates live into terminal (Enter submits)..." autocomplete="off" />
+        <button type="submit" class="btn-primary-sm" title="Send Enter">↵</button>
+        <button type="button" class="ext-quick-key" data-send-text="y" title="Send y + Enter">y</button>
+        <button type="button" class="ext-quick-key" data-send-text="n" title="Send n + Enter">n</button>
+        <button type="button" class="ext-quick-key" data-send-key="Escape" title="Send Escape">Esc</button>
+        <button type="button" class="ext-quick-key" data-send-key="ctrl+c" title="Send Ctrl+C">^C</button>
+      </form>
+    `;
+
+    const tabFeed = host.querySelector('.tab-feed');
+    const tabMirror = host.querySelector('.tab-mirror');
+    const feedScroll = host.querySelector('.ext-feed-scroll');
+    const videoWrap = host.querySelector('.ext-video-wrap');
+    const videoEl = host.querySelector('video');
+    const form = host.querySelector('.ext-send-bar');
+    const input = host.querySelector('.ext-prompt-input');
+
+    const applyTab = (mode) => {
+      rec.extViewMode = mode;
+      tabFeed.classList.toggle('active', mode === 'feed');
+      tabMirror.classList.toggle('active', mode === 'mirror');
+      feedScroll.classList.toggle('hidden', mode !== 'feed');
+      videoWrap.classList.toggle('hidden', mode !== 'mirror');
+      if (mode === 'mirror') {
+        ensureExternalVideoStream(rec);
+      } else {
+        stopExternalVideoStream(rec);
+      }
+    };
+
+    tabFeed.addEventListener('click', () => applyTab('feed'));
+    tabMirror.addEventListener('click', () => applyTab('mirror'));
+
+    videoEl.addEventListener('click', () => {
+      input.focus();
+    });
+
+    videoEl.addEventListener('dblclick', () => {
+      window.termdeck.focusExternalWindow(rec.id);
+    });
+
+    host.querySelector('.btn-ext-focus').addEventListener('click', () => {
+      window.termdeck.focusExternalWindow(rec.id);
+    });
+
+    host.querySelector('.btn-ext-adopt').addEventListener('click', () => {
+      adoptExternalTerminalIntoTermDeck(rec.id);
+    });
+
+    // Real-time printable character & paste replication
+    input.addEventListener('beforeinput', (e) => {
+      if (e.inputType === 'insertText' && e.data) {
+        window.termdeck.sendExternalLiveInput(rec.id, { type: 'text', text: e.data });
+      }
+    });
+
+    input.addEventListener('paste', (e) => {
+      const pasted = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+      if (!pasted) return;
+      if (pasted.length > 100 || pasted.includes('\n')) {
+        window.termdeck.sendExternalInput(rec.id, { text: pasted, submit: false });
+      } else {
+        window.termdeck.sendExternalLiveInput(rec.id, { type: 'text', text: pasted });
+      }
+    });
+
+    const SPECIAL_KEY_MAP = {
+      ArrowUp: 'Up',
+      ArrowDown: 'Down',
+      ArrowLeft: 'Left',
+      ArrowRight: 'Right',
+      Escape: 'Escape',
+      Tab: 'Tab',
+      Home: 'Home',
+      End: 'End',
+      PageUp: 'Prior',
+      PageDown: 'Next',
+      Delete: 'Delete',
+    };
+
+    input.addEventListener('keydown', (e) => {
+      // Allow global TermDeck shortcuts to bubble untouched
+      if (
+        (e.altKey && !e.ctrlKey) ||
+        (e.ctrlKey && e.shiftKey) ||
+        e.code === 'F2'
+      ) {
+        return;
+      }
+
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        input.value = '';
+        window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
+        return;
+      }
+
+      if (e.key === 'Backspace') {
+        const selLen = Math.max(
+          1,
+          Math.abs((input.selectionEnd || 0) - (input.selectionStart || 0))
+        );
+        for (let i = 0; i < selLen; i++) {
+          window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: 'BackSpace' });
+        }
+        return;
+      }
+
+      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) {
+        const lk = e.key.toLowerCase();
+        // Let Ctrl+V (paste) and Ctrl+A/C when text is selected work naturally if desired,
+        // except Ctrl+C with no selection sends SIGINT (^C) just like a terminal!
+        if (lk === 'v') return;
+        if (lk === 'c') {
+          const hasSel = (input.selectionEnd || 0) > (input.selectionStart || 0);
+          if (hasSel) return;
+          e.preventDefault();
+          input.value = '';
+          window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: 'ctrl+c' });
+          return;
+        }
+        if (['u', 'w', 'd', 'z', 'l', 'r', 'e'].includes(lk)) {
+          e.preventDefault();
+          if (lk === 'u') input.value = '';
+          window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: `ctrl+${lk}` });
+          return;
+        }
+      }
+
+      if (SPECIAL_KEY_MAP[e.key]) {
+        if (['ArrowUp', 'ArrowDown', 'Tab', 'Escape', 'PageUp', 'PageDown'].includes(e.key)) {
+          e.preventDefault();
+        }
+        window.termdeck.sendExternalLiveInput(rec.id, {
+          type: 'key',
+          key: SPECIAL_KEY_MAP[e.key],
+        });
+      }
+    });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      input.value = '';
+      window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
+    });
+
+    for (const qBtn of host.querySelectorAll('.ext-quick-key')) {
+      qBtn.addEventListener('click', () => {
+        const key = qBtn.dataset.sendKey || '';
+        const txt = qBtn.dataset.sendText || '';
+        if (key === 'ctrl+c') input.value = '';
+        if (txt) {
+          window.termdeck.sendExternalLiveInput(rec.id, { type: 'text', text: txt });
+          window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
+        } else if (key) {
+          window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key });
+        }
+        input.focus();
+      });
+    }
+
+    host.addEventListener('mousedown', () => {
+      focusTerminal(rec.id, { ensureVisible: false, activateOsWindow: false });
+    });
+
+    applyTab(rec.extViewMode);
+    updateExternalHostContent(rec, host);
+    return host;
+  }
+
+  function updateExternalHostContent(rec, explicitHost = null) {
+    const host = explicitHost || rec.hostEl;
+    if (!host) return;
+    const feedScroll = host.querySelector('.ext-feed-scroll');
+    const tabMirror = host.querySelector('.tab-mirror');
+    if (tabMirror) {
+      tabMirror.disabled = !rec.summary.mediaSourceId;
+    }
+    if (!feedScroll) return;
+
+    const wasNearBottom =
+      feedScroll.scrollHeight - feedScroll.scrollTop - feedScroll.clientHeight < 60;
+
+    const feedSig = JSON.stringify({
+      cwd: rec.summary.cwd,
+      cmd: rec.summary.fgCommand,
+      status: rec.summary.status,
+      reason: rec.summary.statusReason,
+      pts: rec.summary.pts,
+      feed: rec.summary.feed || [],
+      lastLine: rec.summary.lastLine,
+    });
+    if (rec._lastFeedSig === feedSig) return;
+    rec._lastFeedSig = feedSig;
+
+    feedScroll.innerHTML = '';
+
+    const meta = document.createElement('div');
+    meta.className = 'ext-meta-banner';
+    meta.textContent = `OS Session: ${rec.summary.pts || 'tty'}  ·  CLI: ${
+      rec.summary.fgCommand
+    }  ·  Dir: ${shortenPath(rec.summary.cwd)}`;
+    feedScroll.appendChild(meta);
+
+    const feedItems = Array.isArray(rec.summary.feed) ? rec.summary.feed : [];
+    if (feedItems.length > 0) {
+      for (const item of feedItems) {
+        const card = document.createElement('div');
+        card.className = `ext-feed-item ext-feed-${item.kind || 'assistant'}`;
+        const role = document.createElement('div');
+        role.className = 'ext-feed-role';
+        role.textContent = item.label || item.kind;
+        const body = document.createElement('div');
+        body.textContent = item.text || '';
+        card.append(role, body);
+        feedScroll.appendChild(card);
+      }
+    } else {
+      const info = document.createElement('div');
+      info.className = 'ext-feed-item ext-feed-assistant';
+      info.innerHTML = `<div class="ext-feed-role">Live OS Terminal</div><div class="ext-fallback-text"></div>`;
+      info.querySelector('.ext-fallback-text').textContent =
+        rec.summary.lastLine ||
+        `Switch to "📺 Live Window" above to view the real-time terminal screen, or click "↗ Focus Window".`;
+      feedScroll.appendChild(info);
+    }
+
+    if (wasNearBottom) {
+      requestAnimationFrame(() => {
+        feedScroll.scrollTop = feedScroll.scrollHeight;
+      });
+    }
+  }
+
+  async function adoptExternalTerminalIntoTermDeck(extId) {
+    const rec = state.terminals.get(extId);
+    if (!rec || !rec.isExternal) return;
+
+    if (rec.summary.isMidTurn) {
+      const ok = window.confirm(
+        `"${getDisplayTitle(rec)}" is currently active (${rec.summary.statusReason}).\nInterrupt its current step and resume the session inside TermDeck?`
+      );
+      if (!ok) return;
+    }
+
+    const slotIdx = state.gridSlots.indexOf(extId);
+    const orderIdx = state.terminalOrder.indexOf(extId);
+    const savedColor = rec.color;
+    const savedTitle = rec.customTitle;
+    const savedNote = rec.note;
+
+    const launchParams = await window.termdeck.adoptExternalTerminal(extId);
+    if (!launchParams) return;
+
+    removeTerminalCleanup(extId, false);
+
+    const created = await createNewTerminal({
+      customTitle: savedTitle,
+      color: savedColor,
+      note: savedNote,
+      cwd: launchParams.cwd,
+      roleOverride: launchParams.roleOverride,
+      initialCommand: launchParams.initialCommand,
+      targetSlotIndex: slotIdx >= 0 ? slotIdx : undefined,
+      autoFocus: true,
+    });
+
+    if (created && orderIdx >= 0) {
+      const curIdx = state.terminalOrder.indexOf(created.id);
+      if (curIdx >= 0) {
+        state.terminalOrder.splice(curIdx, 1);
+        state.terminalOrder.splice(Math.min(orderIdx, state.terminalOrder.length), 0, created.id);
+        scheduleSidebarRender();
+      }
+    }
+  }
+
+  function upsertExternalTerminals(changedList = [], removedIds = []) {
+    let structureChanged = false;
+
+    for (const remId of removedIds) {
+      if (state.terminals.has(remId)) {
+        removeTerminalCleanup(remId, false);
+        structureChanged = true;
+      }
+    }
+
+    for (const ext of changedList) {
+      const existing = state.terminals.get(ext.id);
+      if (existing) {
+        const hadFeed = existing.summary.feed && existing.summary.feed.length > 0;
+        existing.summary = { ...existing.summary, ...ext };
+        if (!hadFeed && ext.feed && ext.feed.length > 0 && existing.extViewMode === 'mirror') {
+          // Keep user's selected tab if already chosen
+        }
+        updateExternalHostContent(existing);
+        if (state.windowMode !== 'rail') {
+          updatePaneHeaderInPlace(ext.id);
+        }
+      } else {
+        const savedMeta = (ext.cwd && state.externalCustomMeta[ext.cwd]) || {};
+        const seq = state.nextSeq++;
+        // Live Window view is always the default visualizer when an OS window is available
+        const defaultMode = ext.mediaSourceId ? 'mirror' : 'feed';
+
+        const rec = {
+          id: ext.id,
+          seq,
+          isExternal: true,
+          extViewMode: defaultMode,
+          mediaStream: null,
+          customTitle: savedMeta.customTitle || '',
+          color: savedMeta.color || pickNextAccent(),
+          note: savedMeta.note || '',
+          roleOverride: '',
+          searchOpen: false,
+          xterm: null,
+          fitAddon: null,
+          searchAddon: null,
+          hostEl: null,
+          summary: ext,
+        };
+
+        rec.hostEl = buildExternalHostElement(rec);
+        dom.xtermParking.appendChild(rec.hostEl);
+
+        state.terminals.set(rec.id, rec);
+        state.terminalOrder.push(rec.id);
+
+        if (!state.focusedTermId) {
+          state.focusedTermId = rec.id;
+          window.termdeck.setFocusedTerminal(rec.id);
+        }
+        structureChanged = true;
+      }
+    }
+
+    if (structureChanged) {
+      renderGridStructureIfNeeded();
+    }
+    scheduleSidebarRender();
+  }
+
+  // ================= NATIVE XTERM TERMINAL CREATION =================
+
+  async function createNewTerminal(opts = {}) {
+    const id = `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const seq = state.nextSeq++;
+    const focusedRec = state.focusedTermId ? state.terminals.get(state.focusedTermId) : null;
+
+    const cwd =
+      opts.cwd ||
+      (focusedRec && focusedRec.summary.cwd) ||
+      state.launchCwd ||
+      state.homeDir;
+    const color = opts.color || pickNextAccent();
+    const customTitle = opts.customTitle || '';
+    const note = opts.note || '';
+    const roleOverride = opts.roleOverride || '';
+    const initialCommand = opts.initialCommand || '';
+
+    const hostEl = document.createElement('div');
+    hostEl.className = 'xterm-host';
+    hostEl.id = `xhost-${id}`;
+    dom.xtermParking.appendChild(hostEl);
+
+    const xterm = new window.Terminal({
+      cursorBlink: true,
+      cursorStyle: 'block',
+      fontSize: 13,
+      lineHeight: 1.22,
+      fontFamily: "'JetBrains Mono', 'Fira Code', 'Ubuntu Mono', 'DejaVu Sans Mono', monospace",
+      scrollback: 6000,
+      allowProposedApi: true,
+      theme: getActiveXtermTheme(),
+    });
+
+    const fitAddon = new window.FitAddon.FitAddon();
+    const searchAddon = new window.SearchAddon.SearchAddon();
+    const webLinksAddon = new window.WebLinksAddon.WebLinksAddon((_event, uri) => {
+      window.termdeck.openExternal(uri);
+    });
+
+    xterm.loadAddon(fitAddon);
+    xterm.loadAddon(searchAddon);
+    xterm.loadAddon(webLinksAddon);
+    xterm.open(hostEl);
+
+    if (xterm.parser && typeof xterm.parser.registerOscHandler === 'function') {
+      xterm.parser.registerOscHandler(777, () => true);
+    }
+
+    xterm.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true;
+
+      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') {
+        const sel = xterm.getSelection();
+        if (sel) window.termdeck.copyText(sel);
+        return false;
+      }
+      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyV') {
+        const clip = window.termdeck.readClipboard();
+        if (clip) xterm.paste(clip);
+        return false;
+      }
+
+      if (
+        (ev.altKey && !ev.ctrlKey && (ev.code === 'KeyN' || /^Digit[1-9]$/.test(ev.code))) ||
+        (ev.altKey &&
+          ev.shiftKey &&
+          (ev.code === 'KeyA' || ev.code === 'ArrowLeft' || ev.code === 'ArrowRight')) ||
+        (ev.ctrlKey &&
+          ev.shiftKey &&
+          ['KeyT', 'KeyD', 'KeyP', 'KeyF', 'KeyB', 'KeyL', 'BracketLeft', 'Enter'].includes(
+            ev.code
+          )) ||
+        ev.code === 'F2'
+      ) {
+        return false;
+      }
+
+      return true;
+    });
+
+    xterm.onData((data) => {
+      window.termdeck.writeTerminal(id, data);
+    });
+
+    xterm.onResize(({ cols, rows }) => {
+      window.termdeck.resizeTerminal(id, cols, rows);
+    });
+
+    hostEl.addEventListener('mousedown', () => {
+      focusTerminal(id, { ensureVisible: false });
+    });
+
+    const rec = {
+      id,
+      seq,
+      isExternal: false,
+      customTitle,
+      color,
+      note,
+      roleOverride,
+      searchOpen: false,
+      xterm,
+      fitAddon,
+      searchAddon,
+      hostEl,
+      summary: {
+        id,
+        cwd,
+        oscTitle: '',
+        status: 'idle',
+        statusReason: 'Starting...',
+        needsAttention: false,
+        fgCommand: 'bash',
+        fgComm: 'bash',
+        isAtShellPrompt: true,
+        category: roleOverride || 'shell',
+        roleOverride,
+        localUrl: '',
+        lastLine: '',
+        lastExitCode: 0,
+      },
+    };
+
+    state.terminals.set(id, rec);
+    state.terminalOrder.push(id);
+
+    if (opts.placeInGrid !== false) {
+      placeTerminalIntoGrid(id, opts.targetSlotIndex);
+    }
+
+    const summary = await window.termdeck.createTerminal({
+      id,
+      title: getDisplayTitle(rec),
+      cols: xterm.cols || 90,
+      rows: xterm.rows || 28,
+      cwd,
+      roleOverride,
+      initialCommand,
+    });
+
+    if (summary) {
+      rec.summary = { ...rec.summary, ...summary };
+    }
+
+    if (opts.autoFocus !== false) {
+      focusTerminal(id, { ensureVisible: opts.placeInGrid !== false });
+    } else {
+      renderGridStructureIfNeeded();
+      scheduleSidebarRender();
+    }
+
+    scheduleSaveWorkspace();
+    return rec;
+  }
+
+  function placeTerminalIntoGrid(termId, preferredSlot = undefined) {
+    const effLayout = getEffectiveLayoutMode();
+    if (effLayout === 'auto') {
+      if (!state.gridSlots.includes(termId)) {
+        if (typeof preferredSlot === 'number' && preferredSlot >= 0) {
+          state.gridSlots.splice(preferredSlot, 0, termId);
+        } else {
+          state.gridSlots.push(termId);
+        }
+      }
+      return;
+    }
+
+    const visibleCount = LAYOUT_SLOT_COUNTS[effLayout] || 2;
+    normalizeGridSlots();
+
+    const existingIdx = state.gridSlots.indexOf(termId);
+    if (existingIdx >= 0 && existingIdx < visibleCount) {
+      return;
+    }
+    if (existingIdx >= visibleCount) {
+      state.gridSlots.splice(existingIdx, 1);
+    }
+
+    if (typeof preferredSlot === 'number' && preferredSlot >= 0 && preferredSlot < visibleCount) {
+      state.gridSlots[preferredSlot] = termId;
+      return;
+    }
+
+    for (let i = 0; i < visibleCount; i++) {
+      if (!state.gridSlots[i]) {
+        state.gridSlots[i] = termId;
+        return;
+      }
+    }
+
+    if (visibleCount === 1) {
+      const prevZero = state.gridSlots[0];
+      state.gridSlots[0] = termId;
+      if (prevZero && prevZero !== termId && !state.gridSlots.slice(1).includes(prevZero)) {
+        state.gridSlots.splice(1, 0, prevZero);
+      }
+      return;
+    }
+
+    const focusedIdx = state.focusedTermId ? state.gridSlots.indexOf(state.focusedTermId) : -1;
+    const replaceIdx = focusedIdx >= 0 && focusedIdx < visibleCount ? focusedIdx : visibleCount - 1;
+    state.gridSlots[replaceIdx] = termId;
+  }
+
+  function focusTerminal(termId, { ensureVisible = true, activateOsWindow = false } = {}) {
+    const rec = state.terminals.get(termId);
+    if (!rec) return;
+
+    if (ensureVisible) {
+      if (state.windowMode === 'dock' && !state.dockConsoleOpen) {
+        state.dockConsoleOpen = true;
+        window.termdeck.updateDockPrefs({ dockConsoleOpen: true });
+        syncWindowModeUi();
+      }
+      if (state.zoomedTermId && state.zoomedTermId !== termId) {
+        state.zoomedTermId = termId;
+      } else {
+        placeTerminalIntoGrid(termId);
+      }
+    }
+
+    const prevFocused = state.focusedTermId;
+    state.focusedTermId = termId;
+    window.termdeck.setFocusedTerminal(termId);
+
+    if (rec.summary.needsAttention && rec.summary.status === 'completed') {
+      window.termdeck.acknowledgeTerminal(termId);
+    }
+
+    renderGridStructureIfNeeded();
+    updateFocusHighlights(prevFocused, termId);
+    scheduleSidebarRender();
+
+    const isDockedLeft = state.windowMode === 'dock' || state.windowMode === 'rail';
+    if (activateOsWindow && isDockedLeft && rec.isExternal && rec.summary.xid) {
+      window.termdeck.focusExternalWindow(rec.id);
+      return;
+    }
+
+    // In Full Window mode (or native panes), keep TermDeck in front and show Live View + focus input inside the app!
+    if (!isDockedLeft && rec.isExternal && rec.summary.mediaSourceId && rec.extViewMode !== 'mirror') {
+      const tabMirror = rec.hostEl && rec.hostEl.querySelector('.tab-mirror');
+      if (tabMirror) tabMirror.click();
+    }
+
+    requestAnimationFrame(() => {
+      focusRecordInput(rec);
+    });
+  }
+
+  let lastRenderedSignature = '';
+
+  function computeGridSignature() {
+    if (state.windowMode === 'rail') return 'rail';
+    if (state.windowMode === 'dock' && !state.dockConsoleOpen) return 'dock-closed';
+    const visibleSlots = getVisibleSlotIds();
+    const cssClass = computeGridCssClass(visibleSlots.length);
+    const searchFlags = visibleSlots
+      .map((id) => {
+        const r = id ? state.terminals.get(id) : null;
+        return r && r.searchOpen ? 'S' : '0';
+      })
+      .join('');
+    return `${state.windowMode}|${cssClass}|${state.zoomedTermId || ''}|${visibleSlots
+      .map((x) => x || '_')
+      .join(',')}|${searchFlags}`;
+  }
+
+  function renderGridStructureIfNeeded() {
+    const sig = computeGridSignature();
+    if (sig !== lastRenderedSignature) {
+      renderGridStructure();
+    }
+  }
+
+  function renderGridStructure() {
+    if (state.windowMode === 'rail') {
+      lastRenderedSignature = 'rail';
+      return;
+    }
+
+    paneResizeObserver.disconnect();
+
+    const visibleSlots = getVisibleSlotIds();
+    const cssClass = computeGridCssClass(visibleSlots.length);
+    lastRenderedSignature = computeGridSignature();
+
+    for (const btn of dom.layoutSwitcher.querySelectorAll('.layout-btn')) {
+      btn.classList.toggle('active', btn.dataset.layout === state.layoutMode);
+    }
+
+    if (state.zoomedTermId && state.terminals.has(state.zoomedTermId)) {
+      const zRec = state.terminals.get(state.zoomedTermId);
+      dom.zoomBanner.classList.remove('hidden');
+      dom.zoomBannerLabel.textContent = `⤢ Maximized: ${getDisplayTitle(zRec)}`;
+    } else {
+      state.zoomedTermId = null;
+      dom.zoomBanner.classList.add('hidden');
+    }
+
+    const visibleSet = new Set(visibleSlots.filter(Boolean));
+    for (const [id, rec] of state.terminals.entries()) {
+      if (!visibleSet.has(id) && rec.hostEl.parentElement !== dom.xtermParking) {
+        dom.xtermParking.appendChild(rec.hostEl);
+      }
+    }
+
+    dom.terminalGrid.className = `terminal-grid ${cssClass}`;
+    dom.terminalGrid.innerHTML = '';
+
+    visibleSlots.forEach((termId, slotIndex) => {
+      const rec = termId ? state.terminals.get(termId) : null;
+      if (!rec) {
+        const emptyEl = buildEmptySlotElement(slotIndex);
+        dom.terminalGrid.appendChild(emptyEl);
+        return;
+      }
+
+      const paneEl = buildPaneElement(rec, slotIndex, visibleSlots.length);
+      dom.terminalGrid.appendChild(paneEl);
+
+      const bodyEl = paneEl.querySelector('.pane-body');
+      bodyEl.appendChild(rec.hostEl);
+
+      if (!rec.isExternal) {
+        paneResizeObserver.observe(bodyEl);
+        requestAnimationFrame(() => {
+          try {
+            rec.fitAddon.fit();
+            rec.xterm.refresh(0, rec.xterm.rows - 1);
+          } catch {
+            // Ignore
+          }
+        });
+      }
+    });
+
+    syncAllExternalVideoStreams();
+  }
+
+  function buildEmptySlotElement(slotIndex) {
+    const el = document.createElement('div');
+    el.className = 'empty-slot';
+    el.dataset.slotIndex = String(slotIndex);
+    el.innerHTML = `
+      <div class="empty-slot-title">Empty Slot #${Number(slotIndex) + 1}</div>
+      <div class="empty-slot-sub">Click any terminal card or drag one here</div>
+      <button class="btn-primary-sm empty-slot-new-btn">+ New Terminal</button>
+    `;
+    el.querySelector('.empty-slot-new-btn').addEventListener('click', () => {
+      createNewTerminal({ targetSlotIndex: slotIndex });
+    });
+    attachSlotDropEvents(el, slotIndex);
+    return el;
+  }
+
+  function buildPaneElement(rec, slotIndex, totalVisible) {
+    const pane = document.createElement('div');
+    pane.className = `term-pane status-${rec.summary.status}${
+      state.focusedTermId === rec.id ? ' is-focused' : ''
+    }`;
+    pane.dataset.termId = rec.id;
+    pane.dataset.slotIndex = String(slotIndex);
+    pane.dataset.accent = rec.color;
+
+    const header = document.createElement('div');
+    header.className = 'pane-header';
+
+    const left = document.createElement('div');
+    left.className = 'pane-header-left';
+
+    const dragHandle = document.createElement('span');
+    dragHandle.className = 'drag-handle';
+    dragHandle.textContent = '⠿';
+    dragHandle.title = 'Drag to swap with another pane';
+    dragHandle.draggable = true;
+    dragHandle.addEventListener('dragstart', (e) => {
+      state.isDragging = true;
+      state.dragPayload = { source: 'pane', termId: rec.id, slotIndex };
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', rec.id);
+    });
+    dragHandle.addEventListener('dragend', () => {
+      state.isDragging = false;
+      state.dragPayload = null;
+      clearDragHighlights();
+      if (state.pendingSidebarRender) scheduleSidebarRender();
+    });
+
+    const colorBtn = document.createElement('button');
+    colorBtn.className = 'pane-color-btn';
+    colorBtn.title = 'Change color accent & terminal role';
+    colorBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openAppearancePopover(rec.id, colorBtn);
+    });
+
+    const slotNum = document.createElement('span');
+    slotNum.className = 'pane-slot-num';
+    slotNum.textContent = `#${slotIndex + 1}`;
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'pane-title';
+    titleEl.title = 'Double-click or press F2 to rename';
+    titleEl.textContent = `${getRoleIcon(rec)} ${getDisplayTitle(rec)}`;
+    titleEl.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      startInlineRename(rec.id, titleEl);
+    });
+
+    left.append(dragHandle, colorBtn, slotNum, titleEl);
+
+    const brandHolder = document.createElement('span');
+    brandHolder.className = 'pane-brand-holder';
+    const bPill = buildCliBrandPill(rec);
+    if (bPill) brandHolder.appendChild(bPill);
+    const ctxPill = buildCliContextPill(rec);
+    if (ctxPill) brandHolder.appendChild(ctxPill);
+    left.appendChild(brandHolder);
+
+    if (rec.isExternal) {
+      const extPill = document.createElement('span');
+      extPill.className = 'ext-badge';
+      extPill.textContent = 'OS';
+      extPill.title = `Ingested existing OS terminal (${rec.summary.pts || 'external'})`;
+      left.appendChild(extPill);
+    }
+
+    const noteEl = document.createElement('span');
+    noteEl.className = `pane-note-pill${rec.note ? '' : ' is-empty'}`;
+    noteEl.textContent = rec.note ? `📝 ${rec.note}` : '+ note';
+    noteEl.title = 'Click to set a quick reminder note on this terminal';
+    noteEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      startInlineNoteEdit(rec.id, noteEl);
+    });
+
+    const contextEl = document.createElement('span');
+    contextEl.className = 'pane-context-pill';
+    contextEl.textContent = formatPaneContextText(rec);
+    contextEl.title = `${rec.summary.fgCommand} — ${rec.summary.cwd}\n(Click to copy directory path)`;
+    contextEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      window.termdeck.copyText(rec.summary.cwd || '');
+      const prev = contextEl.textContent;
+      contextEl.textContent = '✓ Copied';
+      setTimeout(() => {
+        contextEl.textContent = prev;
+      }, 900);
+    });
+
+    const urlEl = document.createElement('span');
+    urlEl.className = `pane-url-pill${rec.summary.localUrl ? '' : ' hidden'}`;
+    urlEl.textContent = rec.summary.localUrl
+      ? `🌐 ${rec.summary.localUrl.replace(/^https?:\/\//, '')}`
+      : '';
+    urlEl.title = 'Open local server in browser';
+    urlEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (rec.summary.localUrl) window.termdeck.openExternal(rec.summary.localUrl);
+    });
+
+    left.append(noteEl, contextEl, urlEl);
+
+    const right = document.createElement('div');
+    right.className = 'pane-header-right';
+
+    const statusWrap = document.createElement('span');
+    statusWrap.className = 'pane-status-wrap';
+    renderPaneStatusChip(statusWrap, rec);
+
+    right.appendChild(statusWrap);
+
+    if (totalVisible > 1 && !state.zoomedTermId) {
+      const btnLeft = document.createElement('button');
+      btnLeft.className = 'pane-btn';
+      btnLeft.textContent = state.windowMode === 'dock' ? '↑' : '←';
+      btnLeft.title = 'Move pane earlier';
+      btnLeft.disabled = slotIndex === 0;
+      btnLeft.addEventListener('click', (e) => {
+        e.stopPropagation();
+        shuffleSlotDelta(slotIndex, -1);
+      });
+
+      const btnRight = document.createElement('button');
+      btnRight.className = 'pane-btn';
+      btnRight.textContent = state.windowMode === 'dock' ? '↓' : '→';
+      btnRight.title = 'Move pane later';
+      btnRight.disabled = slotIndex >= totalVisible - 1;
+      btnRight.addEventListener('click', (e) => {
+        e.stopPropagation();
+        shuffleSlotDelta(slotIndex, 1);
+      });
+
+      right.append(btnLeft, btnRight);
+    }
+
+    if (!rec.isExternal) {
+      const btnSearch = document.createElement('button');
+      btnSearch.className = 'pane-btn';
+      btnSearch.textContent = '⌕';
+      btnSearch.title = 'Find in terminal (Ctrl+Shift+F)';
+      btnSearch.addEventListener('click', (e) => {
+        e.stopPropagation();
+        togglePaneSearch(rec.id);
+      });
+      right.appendChild(btnSearch);
+    }
+
+    if (state.windowMode === 'window') {
+      const btnZoom = document.createElement('button');
+      btnZoom.className = 'pane-btn';
+      btnZoom.textContent = state.zoomedTermId === rec.id ? '❐' : '⤢';
+      btnZoom.title = 'Maximize / Restore pane (Ctrl+Shift+Enter)';
+      btnZoom.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleZoomTerminal(rec.id);
+      });
+
+      const btnHide = document.createElement('button');
+      btnHide.className = 'pane-btn';
+      btnHide.textContent = '—';
+      btnHide.title = 'Park to sidebar';
+      btnHide.addEventListener('click', (e) => {
+        e.stopPropagation();
+        hideTerminalFromGrid(rec.id);
+      });
+
+      right.append(btnZoom, btnHide);
+    }
+
+    if (!rec.isExternal) {
+      const btnClose = document.createElement('button');
+      btnClose.className = 'pane-btn pane-btn-danger';
+      btnClose.textContent = '✕';
+      btnClose.title = 'Terminate & close terminal';
+      btnClose.addEventListener('click', (e) => {
+        e.stopPropagation();
+        confirmAndCloseTerminal(rec.id);
+      });
+      right.appendChild(btnClose);
+    }
+
+    header.append(left, right);
+    header.addEventListener('mousedown', () => {
+      focusTerminal(rec.id, { ensureVisible: false });
+    });
+
+    pane.appendChild(header);
+
+    if (!rec.isExternal && rec.searchOpen) {
+      const searchBar = document.createElement('div');
+      searchBar.className = 'pane-search-bar';
+      searchBar.innerHTML = `
+        <input type="text" placeholder="Search scrollback... (Enter next, Esc close)" />
+        <button class="pane-btn search-prev" title="Previous">↑</button>
+        <button class="pane-btn search-next" title="Next">↓</button>
+        <button class="pane-btn search-close" title="Close">✕</button>
+      `;
+      const input = searchBar.querySelector('input');
+      input.addEventListener('input', () => {
+        rec.searchAddon.findNext(input.value);
+      });
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          if (ev.shiftKey) rec.searchAddon.findPrevious(input.value);
+          else rec.searchAddon.findNext(input.value);
+        } else if (ev.key === 'Escape') {
+          togglePaneSearch(rec.id, false);
+        }
+      });
+      searchBar.querySelector('.search-prev').addEventListener('click', () => {
+        rec.searchAddon.findPrevious(input.value);
+      });
+      searchBar.querySelector('.search-next').addEventListener('click', () => {
+        rec.searchAddon.findNext(input.value);
+      });
+      searchBar.querySelector('.search-close').addEventListener('click', () => {
+        togglePaneSearch(rec.id, false);
+      });
+      pane.appendChild(searchBar);
+      requestAnimationFrame(() => input.focus());
+    }
+
+    const body = document.createElement('div');
+    body.className = 'pane-body';
+    body.dataset.termId = rec.id;
+    pane.appendChild(body);
+
+    attachSlotDropEvents(pane, slotIndex);
+    return pane;
+  }
+
+  function formatPaneContextText(rec) {
+    const dir = shortenPath(rec.summary.cwd);
+    const cmd = rec.summary.fgCommand || 'bash';
+    if (!rec.summary.isAtShellPrompt && cmd && cmd !== 'bash') {
+      const c = cmd.length > 18 ? cmd.slice(0, 18) + '…' : cmd;
+      return `${c} · ${dir}`;
+    }
+    return dir;
+  }
+
+  function renderPaneStatusChip(container, rec) {
+    container.innerHTML = '';
+    const chip = document.createElement('span');
+    chip.className = `status-chip chip-${rec.summary.status}`;
+    const dot =
+      rec.summary.status === 'needs_action'
+        ? '⚡'
+        : rec.summary.status === 'error'
+          ? '✕'
+          : rec.summary.status === 'completed'
+            ? '✓'
+            : rec.summary.status === 'running'
+              ? '●'
+              : '○';
+    chip.textContent = `${dot} ${rec.summary.statusReason}`;
+
+    if (rec.summary.needsAttention) {
+      const ackBtn = document.createElement('button');
+      ackBtn.className = 'card-ack-btn';
+      ackBtn.textContent = '✓';
+      ackBtn.title = 'Acknowledge / dismiss alert';
+      ackBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        window.termdeck.acknowledgeTerminal(rec.id);
+      });
+      chip.appendChild(ackBtn);
+    }
+    container.appendChild(chip);
+  }
+
+  function updatePaneHeaderInPlace(termId) {
+    const rec = state.terminals.get(termId);
+    if (!rec) return;
+    const pane = dom.terminalGrid.querySelector(`.term-pane[data-term-id="${termId}"]`);
+    if (!pane) return;
+
+    pane.dataset.accent = rec.color;
+    pane.className = `term-pane status-${rec.summary.status}${
+      state.focusedTermId === rec.id ? ' is-focused' : ''
+    }`;
+
+    const titleEl = pane.querySelector('.pane-title');
+    if (titleEl && !titleEl.querySelector('input')) {
+      titleEl.textContent = `${getRoleIcon(rec)} ${getDisplayTitle(rec)}`;
+    }
+
+    const brandHolder = pane.querySelector('.pane-brand-holder');
+    if (brandHolder) {
+      brandHolder.innerHTML = '';
+      const bPill = buildCliBrandPill(rec);
+      if (bPill) brandHolder.appendChild(bPill);
+      const ctxPill = buildCliContextPill(rec);
+      if (ctxPill) brandHolder.appendChild(ctxPill);
+    }
+
+    const noteEl = pane.querySelector('.pane-note-pill');
+    if (noteEl && !noteEl.querySelector('input')) {
+      noteEl.className = `pane-note-pill${rec.note ? '' : ' is-empty'}`;
+      noteEl.textContent = rec.note ? `📝 ${rec.note}` : '+ note';
+    }
+
+    const contextEl = pane.querySelector('.pane-context-pill');
+    if (contextEl) {
+      contextEl.textContent = formatPaneContextText(rec);
+      contextEl.title = `${rec.summary.fgCommand} — ${rec.summary.cwd}\n(Click to copy directory path)`;
+    }
+
+    const urlEl = pane.querySelector('.pane-url-pill');
+    if (urlEl) {
+      if (rec.summary.localUrl) {
+        urlEl.classList.remove('hidden');
+        urlEl.textContent = `🌐 ${rec.summary.localUrl.replace(/^https?:\/\//, '')}`;
+      } else {
+        urlEl.classList.add('hidden');
+      }
+    }
+
+    const statusWrap = pane.querySelector('.pane-status-wrap');
+    if (statusWrap) {
+      renderPaneStatusChip(statusWrap, rec);
+    }
+  }
+
+  function updateFocusHighlights(prevId, nextId) {
+    if (prevId) {
+      const prevPane = dom.terminalGrid.querySelector(`.term-pane[data-term-id="${prevId}"]`);
+      if (prevPane) prevPane.classList.remove('is-focused');
+    }
+    if (nextId) {
+      const nextPane = dom.terminalGrid.querySelector(`.term-pane[data-term-id="${nextId}"]`);
+      if (nextPane) nextPane.classList.add('is-focused');
+    }
+  }
+
+  function startInlineRename(termId, anchorEl) {
+    const rec = state.terminals.get(termId);
+    if (!rec) return;
+    const targetSpan =
+      anchorEl ||
+      dom.terminalGrid.querySelector(`.term-pane[data-term-id="${termId}"] .pane-title`);
+    if (!targetSpan) {
+      const nextName = window.prompt('Rename terminal:', rec.customTitle || getDisplayTitle(rec));
+      if (nextName !== null) {
+        rec.customTitle = nextName.trim();
+        if (!rec.isExternal) {
+          window.termdeck.updateTerminalMeta(termId, { title: getDisplayTitle(rec) });
+        }
+        updatePaneHeaderInPlace(termId);
+        scheduleSidebarRender();
+        scheduleSaveWorkspace();
+      }
+      return;
+    }
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'pane-inline-input';
+    input.value = rec.customTitle || '';
+    input.placeholder = 'Custom name (blank = auto)';
+
+    targetSpan.textContent = '';
+    targetSpan.appendChild(input);
+    input.focus();
+    input.select();
+
+    let committed = false;
+    const commit = (save) => {
+      if (committed) return;
+      committed = true;
+      if (save) {
+        rec.customTitle = input.value.trim();
+        if (!rec.isExternal) {
+          window.termdeck.updateTerminalMeta(termId, { title: getDisplayTitle(rec) });
+        }
+        scheduleSaveWorkspace();
+      }
+      updatePaneHeaderInPlace(termId);
+      scheduleSidebarRender();
+      focusRecordInput(rec);
+    };
+
+    input.addEventListener('keydown', (ev) => {
+      ev.stopPropagation();
+      if (ev.key === 'Enter') commit(true);
+      else if (ev.key === 'Escape') commit(false);
+    });
+    input.addEventListener('blur', () => commit(true));
+  }
+
+  function startInlineNoteEdit(termId, noteSpan) {
+    const rec = state.terminals.get(termId);
+    if (!rec || !noteSpan) return;
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'pane-inline-input';
+    input.value = rec.note || '';
+    input.placeholder = 'Context note (e.g. PR #42)...';
+
+    noteSpan.textContent = '';
+    noteSpan.appendChild(input);
+    input.focus();
+    input.select();
+
+    let committed = false;
+    const commit = (save) => {
+      if (committed) return;
+      committed = true;
+      if (save) {
+        rec.note = input.value.trim();
+        scheduleSaveWorkspace();
+      }
+      updatePaneHeaderInPlace(termId);
+      scheduleSidebarRender();
+      focusRecordInput(rec);
+    };
+
+    input.addEventListener('keydown', (ev) => {
+      ev.stopPropagation();
+      if (ev.key === 'Enter') commit(true);
+      else if (ev.key === 'Escape') commit(false);
+    });
+    input.addEventListener('blur', () => commit(true));
+  }
+
+  function clearDragHighlights() {
+    for (const el of document.querySelectorAll('.drag-over-pane, .drag-over-card')) {
+      el.classList.remove('drag-over-pane', 'drag-over-card');
+    }
+  }
+
+  function attachSlotDropEvents(slotEl, targetSlotIndex) {
+    slotEl.addEventListener('dragover', (e) => {
+      if (!state.dragPayload) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      slotEl.classList.add('drag-over-pane');
+    });
+
+    slotEl.addEventListener('dragleave', (e) => {
+      if (!slotEl.contains(e.relatedTarget)) {
+        slotEl.classList.remove('drag-over-pane');
+      }
+    });
+
+    slotEl.addEventListener('drop', (e) => {
+      e.preventDefault();
+      slotEl.classList.remove('drag-over-pane');
+      const payload = state.dragPayload;
+      state.dragPayload = null;
+      state.isDragging = false;
+      if (!payload || !payload.termId) return;
+
+      if (state.zoomedTermId) {
+        state.zoomedTermId = payload.termId;
+        focusTerminal(payload.termId);
+        return;
+      }
+
+      normalizeGridSlots();
+      const draggedId = payload.termId;
+      const existingSlotIdx = state.gridSlots.indexOf(draggedId);
+
+      if (existingSlotIdx === targetSlotIndex) return;
+
+      const occupantId = state.gridSlots[targetSlotIndex] || null;
+      if (existingSlotIdx >= 0) {
+        state.gridSlots[existingSlotIdx] = occupantId;
+        state.gridSlots[targetSlotIndex] = draggedId;
+      } else {
+        state.gridSlots[targetSlotIndex] = draggedId;
+      }
+
+      renderGridStructure();
+      focusTerminal(draggedId, { ensureVisible: false });
+      scheduleSidebarRender();
+      scheduleSaveWorkspace();
+    });
+  }
+
+  function shuffleSlotDelta(slotIndex, delta) {
+    if (state.zoomedTermId) return;
+    const visible = getVisibleSlotIds();
+    const nextIdx = slotIndex + delta;
+    if (nextIdx < 0 || nextIdx >= visible.length) return;
+
+    normalizeGridSlots();
+    const tmp = state.gridSlots[slotIndex];
+    state.gridSlots[slotIndex] = state.gridSlots[nextIdx];
+    state.gridSlots[nextIdx] = tmp;
+
+    renderGridStructure();
+    if (tmp) focusTerminal(tmp, { ensureVisible: false });
+    scheduleSidebarRender();
+    scheduleSaveWorkspace();
+  }
+
+  function toggleZoomTerminal(termId) {
+    if (state.zoomedTermId === termId) {
+      state.zoomedTermId = null;
+    } else {
+      state.zoomedTermId = termId;
+    }
+    renderGridStructure();
+    focusTerminal(termId, { ensureVisible: false });
+  }
+
+  function togglePaneSearch(termId, forceState = undefined) {
+    const rec = state.terminals.get(termId);
+    if (!rec || rec.isExternal) return;
+    rec.searchOpen = typeof forceState === 'boolean' ? forceState : !rec.searchOpen;
+    renderGridStructure();
+    if (!rec.searchOpen) {
+      focusRecordInput(rec);
+    }
+  }
+
+  function hideTerminalFromGrid(termId) {
+    if (state.zoomedTermId === termId) {
+      state.zoomedTermId = null;
+    }
+    const idx = state.gridSlots.indexOf(termId);
+    if (idx >= 0) {
+      if (state.layoutMode === 'auto') {
+        state.gridSlots.splice(idx, 1);
+      } else {
+        const replacement = state.terminalOrder.find(
+          (id) => id !== termId && !state.gridSlots.includes(id)
+        );
+        state.gridSlots[idx] = replacement || null;
+      }
+    }
+    renderGridStructure();
+    scheduleSidebarRender();
+    scheduleSaveWorkspace();
+  }
+
+  function confirmAndCloseTerminal(termId) {
+    const rec = state.terminals.get(termId);
+    if (!rec || rec.isExternal) return;
+
+    if (!rec.summary.isAtShellPrompt) {
+      const ok = window.confirm(
+        `"${getDisplayTitle(rec)}" is still running "${rec.summary.fgCommand}".\nTerminate and close this terminal?`
+      );
+      if (!ok) return;
+    }
+
+    removeTerminalCleanup(termId, true);
+  }
+
+  function removeTerminalCleanup(termId, killBackend = false) {
+    const rec = state.terminals.get(termId);
+    if (!rec) return;
+
+    if (killBackend && !rec.isExternal) {
+      window.termdeck.killTerminal(termId);
+    }
+
+    stopExternalVideoStream(rec);
+
+    if (rec.xterm) {
+      try {
+        rec.xterm.dispose();
+      } catch {
+        // Ignore
+      }
+    }
+    if (rec.hostEl && rec.hostEl.parentElement) {
+      rec.hostEl.parentElement.removeChild(rec.hostEl);
+    }
+
+    state.terminals.delete(termId);
+    state.terminalOrder = state.terminalOrder.filter((id) => id !== termId);
+    state.gridSlots = state.gridSlots.map((id) => (id === termId ? null : id));
+
+    if (state.zoomedTermId === termId) {
+      state.zoomedTermId = null;
+    }
+
+    if (state.focusedTermId === termId) {
+      const visible = getVisibleSlotIds().filter(Boolean);
+      state.focusedTermId = visible[0] || state.terminalOrder[0] || null;
+      window.termdeck.setFocusedTerminal(state.focusedTermId);
+    }
+
+    renderGridStructureIfNeeded();
+    scheduleSidebarRender();
+    scheduleSaveWorkspace();
+
+    if (state.focusedTermId && state.windowMode !== 'rail') {
+      const nextRec = state.terminals.get(state.focusedTermId);
+      focusRecordInput(nextRec);
+    }
+  }
+
+  // Attention Navigation & Tiling
+  function getAttentionTerminalIds() {
+    return state.terminalOrder.filter((id) => {
+      const rec = state.terminals.get(id);
+      return rec && rec.summary.needsAttention;
+    });
+  }
+
+  function jumpToNextAttention() {
+    const list = getAttentionTerminalIds();
+    if (list.length === 0) return;
+    const idx = state.attentionCursor % list.length;
+    state.attentionCursor = (idx + 1) % list.length;
+    const targetId = list[idx];
+    focusTerminal(targetId, { ensureVisible: true, activateOsWindow: true });
+  }
+
+  function tileAllAttentionTerminals() {
+    const actionIds = getAttentionTerminalIds();
+    if (actionIds.length === 0) return;
+
+    state.zoomedTermId = null;
+    if (state.windowMode === 'dock') {
+      state.dockConsoleOpen = true;
+      if (actionIds.length >= 2) state.dockStacked = true;
+      const rest = state.gridSlots.filter((id) => id && !actionIds.includes(id));
+      state.gridSlots = [...actionIds, ...rest];
+      syncWindowModeUi();
+      renderGridStructure();
+      focusTerminal(actionIds[0], { ensureVisible: false });
+      return;
+    }
+
+    if (actionIds.length === 1) {
+      placeTerminalIntoGrid(actionIds[0], 0);
+    } else {
+      if (actionIds.length === 2) state.layoutMode = '1x2';
+      else if (actionIds.length <= 4) state.layoutMode = '2x2';
+      else if (actionIds.length <= 6) state.layoutMode = '2x3';
+      else state.layoutMode = 'auto';
+
+      const rest = state.gridSlots.filter((id) => id && !actionIds.includes(id));
+      state.gridSlots = [...actionIds, ...rest];
+    }
+
+    renderGridStructure();
+    focusTerminal(actionIds[0], { ensureVisible: false });
+    scheduleSidebarRender();
+    scheduleSaveWorkspace();
+  }
+
+  // Sidebar & Rail Rendering
+  let sidebarRaf = null;
+  function scheduleSidebarRender() {
+    if (state.isDragging) {
+      state.pendingSidebarRender = true;
+      return;
+    }
+    state.pendingSidebarRender = false;
+    if (sidebarRaf) return;
+    sidebarRaf = requestAnimationFrame(() => {
+      sidebarRaf = null;
+      if (state.windowMode === 'rail') {
+        renderEdgeRail();
+      } else {
+        renderSidebarNow();
+      }
+    });
+  }
+
+  function matchesFilterAndSearch(rec) {
+    if (state.sidebarFilter === 'action' && !rec.summary.needsAttention) return false;
+    if (state.sidebarFilter === 'running' && rec.summary.isAtShellPrompt) return false;
+
+    const q = state.searchQuery.trim().toLowerCase();
+    if (!q) return true;
+
+    const hay = [
+      getDisplayTitle(rec),
+      rec.customTitle,
+      rec.note,
+      rec.summary.fgCommand,
+      rec.summary.cliBrand,
+      rec.summary.cliLabel,
+      rec.summary.cwd,
+      rec.summary.statusReason,
+      rec.summary.lastLine,
+      rec.isExternal ? 'ext os cosmic' : 'local',
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+
+    return hay.includes(q);
+  }
+
+  function renderSidebarNow() {
+    const allRecs = state.terminalOrder.map((id) => state.terminals.get(id)).filter(Boolean);
+    const actionRecs = allRecs.filter((r) => r.summary.needsAttention);
+    const runningRecs = allRecs.filter((r) => !r.summary.isAtShellPrompt);
+    const extRecs = allRecs.filter((r) => r.isExternal && r.summary.xid);
+
+    dom.countAll.textContent = String(allRecs.length);
+    dom.countAction.textContent = String(actionRecs.length);
+    dom.countRunning.textContent = String(runningRecs.length);
+    dom.workspaceSummaryText.textContent = `${allRecs.length} terminal${
+      allRecs.length === 1 ? '' : 's'
+    }${extRecs.length > 0 ? ` (${extRecs.length} OS)` : ''}`;
+
+    // Show OS Window Tiling buttons whenever external X11 terminal windows exist
+    dom.btnDockTileOs.classList.toggle('hidden', extRecs.length === 0);
+    dom.btnTopTileOs.classList.toggle('hidden', extRecs.length === 0);
+
+    if (actionRecs.length > 0) {
+      dom.attentionBanner.className = 'attention-banner has-action';
+      dom.attentionBannerText.textContent = `${actionRecs.length} terminal${
+        actionRecs.length === 1 ? ' needs' : 's need'
+      } action`;
+      dom.btnJumpAttention.classList.remove('hidden');
+      dom.btnTileAttention.classList.toggle('hidden', actionRecs.length < 2);
+      dom.btnShowActionGrid.classList.remove('hidden');
+      dom.btnShowActionGrid.textContent = `⚡ Show Action (${actionRecs.length})`;
+    } else {
+      dom.attentionBanner.className = 'attention-banner is-clear';
+      dom.attentionBannerText.textContent = 'All clear — nothing waiting';
+      dom.btnJumpAttention.classList.add('hidden');
+      dom.btnTileAttention.classList.add('hidden');
+      dom.btnShowActionGrid.classList.add('hidden');
+    }
+
+    if (actionRecs.length > 0 && state.sidebarFilter !== 'running') {
+      dom.needsActionSection.classList.remove('hidden');
+      dom.needsActionList.innerHTML = '';
+      for (const rec of actionRecs) {
+        if (state.searchQuery && !matchesFilterAndSearch(rec)) continue;
+        dom.needsActionList.appendChild(buildSidebarCard(rec, { allowReorder: false }));
+      }
+    } else {
+      dom.needsActionSection.classList.add('hidden');
+      dom.needsActionList.innerHTML = '';
+    }
+
+    const visibleSlots = getVisibleSlotIds();
+    dom.allTerminalsList.innerHTML = '';
+    for (const rec of allRecs) {
+      if (!matchesFilterAndSearch(rec)) continue;
+      dom.allTerminalsList.appendChild(
+        buildSidebarCard(rec, { allowReorder: true, visibleSlots })
+      );
+    }
+  }
+
+  function buildSidebarCard(rec, { allowReorder = true, visibleSlots = getVisibleSlotIds() } = {}) {
+    const card = document.createElement('div');
+    card.className = `term-card status-${rec.summary.status}${
+      state.focusedTermId === rec.id ? ' is-focused' : ''
+    }${rec.isExternal ? ' is-external' : ''}${
+      rec.summary.isOsWindowFocused ? ' is-os-focused' : ''
+    }`;
+    card.dataset.termId = rec.id;
+    card.dataset.accent = rec.color;
+    card.draggable = true;
+
+    const slotIdx = visibleSlots.indexOf(rec.id);
+    const slotText =
+      slotIdx >= 0
+        ? state.windowMode === 'dock' && !state.dockStacked
+          ? 'Live'
+          : `#${slotIdx + 1}`
+        : 'Parked';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'card-top-row';
+
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'card-title-group';
+    const roleIconEl = document.createElement('span');
+    roleIconEl.className = 'card-role-icon';
+    roleIconEl.textContent = getRoleIcon(rec);
+    const cardTitleEl = document.createElement('span');
+    cardTitleEl.className = 'card-title';
+    cardTitleEl.textContent = getDisplayTitle(rec);
+    titleGroup.append(roleIconEl, cardTitleEl);
+    const cardBrandPill = buildCliBrandPill(rec);
+    if (cardBrandPill) titleGroup.appendChild(cardBrandPill);
+
+    const rightBadges = document.createElement('div');
+    rightBadges.style.display = 'flex';
+    rightBadges.style.alignItems = 'center';
+    rightBadges.style.gap = '4px';
+
+    if (rec.isExternal) {
+      if (rec.summary.xid) {
+        const popBtn = document.createElement('button');
+        popBtn.className = 'card-focus-win-btn';
+        popBtn.textContent = '↗ OS';
+        popBtn.title = 'Bring external OS terminal window to front';
+        popBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          window.termdeck.focusExternalWindow(rec.id);
+        });
+        rightBadges.appendChild(popBtn);
+      } else {
+        const extBadge = document.createElement('span');
+        extBadge.className = 'ext-badge';
+        extBadge.textContent = 'OS';
+        rightBadges.appendChild(extBadge);
+      }
+    }
+
+    const slotPill = document.createElement('span');
+    slotPill.className = `card-slot-pill${slotIdx >= 0 ? ' in-grid' : ''}`;
+    slotPill.textContent = slotText;
+    rightBadges.appendChild(slotPill);
+
+    topRow.append(titleGroup, rightBadges);
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'card-meta-row';
+
+    const cmdCwd = document.createElement('span');
+    cmdCwd.className = 'card-cmd-cwd';
+    cmdCwd.textContent = formatPaneContextText(rec);
+
+    const chipWrap = document.createElement('span');
+    renderPaneStatusChip(chipWrap, rec);
+
+    metaRow.append(cmdCwd, chipWrap);
+    card.append(topRow, metaRow);
+
+    if (rec.note) {
+      const noteLine = document.createElement('div');
+      noteLine.className = 'card-note-line';
+      noteLine.textContent = `📝 ${rec.note}`;
+      card.appendChild(noteLine);
+    }
+
+    if (rec.summary.lastLine) {
+      const preview = document.createElement('div');
+      preview.className = 'card-preview-line';
+      preview.textContent = rec.summary.lastLine;
+      card.appendChild(preview);
+    }
+
+    card.addEventListener('click', () => {
+      focusTerminal(rec.id, { ensureVisible: true, activateOsWindow: true });
+    });
+
+    card.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      startInlineRename(rec.id, null);
+    });
+
+    card.addEventListener('dragstart', (e) => {
+      state.isDragging = true;
+      state.dragPayload = { source: 'sidebar', termId: rec.id };
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', rec.id);
+    });
+
+    card.addEventListener('dragend', () => {
+      state.isDragging = false;
+      state.dragPayload = null;
+      clearDragHighlights();
+      if (state.pendingSidebarRender) scheduleSidebarRender();
+    });
+
+    if (allowReorder) {
+      card.addEventListener('dragover', (e) => {
+        if (!state.dragPayload || state.dragPayload.termId === rec.id) return;
+        e.preventDefault();
+        card.classList.add('drag-over-card');
+      });
+      card.addEventListener('dragleave', () => {
+        card.classList.remove('drag-over-card');
+      });
+      card.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        card.classList.remove('drag-over-card');
+        const payload = state.dragPayload;
+        state.dragPayload = null;
+        state.isDragging = false;
+        if (!payload || !payload.termId || payload.termId === rec.id) return;
+
+        const fromIdx = state.terminalOrder.indexOf(payload.termId);
+        const toIdx = state.terminalOrder.indexOf(rec.id);
+        if (fromIdx >= 0 && toIdx >= 0) {
+          state.terminalOrder.splice(fromIdx, 1);
+          state.terminalOrder.splice(toIdx, 0, payload.termId);
+          scheduleSidebarRender();
+          scheduleSaveWorkspace();
+        }
+      });
+    }
+
+    return card;
+  }
+
+  function renderPresetsBar() {
+    dom.presetsBar.innerHTML = '';
+    for (const p of state.presets) {
+      const chip = document.createElement('button');
+      chip.className = 'preset-chip';
+      chip.title = p.command
+        ? `Launch "${p.command}"${p.cwd ? ' in ' + p.cwd : ''}`
+        : `Open shell${p.cwd ? ' in ' + p.cwd : ''}`;
+      const iconSpan = document.createElement('span');
+      iconSpan.textContent = p.icon || ROLE_ICONS[p.role] || '▶';
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'preset-label';
+      labelSpan.textContent = p.name;
+      chip.append(iconSpan, labelSpan);
+
+      if (String(p.id).startsWith('custom-')) {
+        const del = document.createElement('span');
+        del.className = 'preset-delete';
+        del.textContent = '✕';
+        del.title = 'Delete preset';
+        del.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.presets = state.presets.filter((item) => item.id !== p.id);
+          renderPresetsBar();
+          scheduleSaveWorkspace();
+        });
+        chip.appendChild(del);
+      }
+
+      chip.addEventListener('click', () => {
+        createNewTerminal({
+          customTitle: p.command ? p.name : '',
+          color: p.color || pickNextAccent(),
+          roleOverride: p.role || '',
+          cwd: p.cwd || undefined,
+          initialCommand: p.command || '',
+        });
+      });
+
+      dom.presetsBar.appendChild(chip);
+    }
+  }
+
+  function openAppearancePopover(termId, anchorBtn) {
+    const rec = state.terminals.get(termId);
+    if (!rec) return;
+    state.popoverTargetId = termId;
+
+    dom.popoverColors.innerHTML = '';
+    for (const c of ACCENT_PALETTE) {
+      const sw = document.createElement('button');
+      sw.className = `swatch-btn${(rec.color || 'system') === c.id ? ' active' : ''}`;
+      if (c.id === 'system') {
+        sw.style.background = 'var(--bg-subtle)';
+        sw.textContent = 'Auto';
+      } else {
+        sw.style.background = c.hex;
+      }
+      sw.title = c.label;
+      sw.addEventListener('click', () => {
+        rec.color = c.id;
+        updatePaneHeaderInPlace(termId);
+        scheduleSidebarRender();
+        scheduleSaveWorkspace();
+        closeAppearancePopover();
+      });
+      dom.popoverColors.appendChild(sw);
+    }
+
+    dom.popoverRoles.innerHTML = '';
+    for (const [roleKey, def] of Object.entries(ROLE_DEFS)) {
+      const opt = document.createElement('button');
+      opt.className = `role-opt-btn${rec.roleOverride === roleKey ? ' active' : ''}`;
+      opt.textContent = `${def.icon} ${def.label}`;
+      opt.addEventListener('click', () => {
+        rec.roleOverride = roleKey;
+        if (!rec.isExternal) {
+          window.termdeck.updateTerminalMeta(termId, { roleOverride: roleKey });
+        }
+        updatePaneHeaderInPlace(termId);
+        scheduleSidebarRender();
+        scheduleSaveWorkspace();
+        closeAppearancePopover();
+      });
+      dom.popoverRoles.appendChild(opt);
+    }
+
+    const rect = anchorBtn.getBoundingClientRect();
+    dom.appearancePopover.style.left = `${Math.max(6, Math.min(window.innerWidth - 222, rect.left))}px`;
+    dom.appearancePopover.style.top = `${Math.min(window.innerHeight - 250, rect.bottom + 6)}px`;
+    dom.appearancePopover.classList.remove('hidden');
+  }
+
+  function closeAppearancePopover() {
+    dom.appearancePopover.classList.add('hidden');
+    state.popoverTargetId = null;
+  }
+
+  function openPalette() {
+    dom.paletteOverlay.classList.remove('hidden');
+    dom.paletteInput.value = '';
+    state.paletteIndex = 0;
+    renderPaletteResults();
+    dom.paletteInput.focus();
+  }
+
+  function closePalette() {
+    dom.paletteOverlay.classList.add('hidden');
+    if (state.focusedTermId && state.windowMode !== 'rail') {
+      const rec = state.terminals.get(state.focusedTermId);
+      focusRecordInput(rec);
+    }
+  }
+
+  function getPaletteMatches() {
+    const q = dom.paletteInput.value.trim().toLowerCase();
+    const all = state.terminalOrder.map((id) => state.terminals.get(id)).filter(Boolean);
+    all.sort((a, b) => Number(b.summary.needsAttention) - Number(a.summary.needsAttention));
+
+    if (!q) return all;
+    return all.filter((rec) => {
+      const hay = [
+        getDisplayTitle(rec),
+        rec.note,
+        rec.summary.fgCommand,
+        rec.summary.cwd,
+        rec.summary.statusReason,
+        rec.isExternal ? 'os external' : 'local',
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  function renderPaletteResults() {
+    const matches = getPaletteMatches();
+    dom.paletteResults.innerHTML = '';
+    if (state.paletteIndex >= matches.length) state.paletteIndex = 0;
+
+    matches.forEach((rec, idx) => {
+      const item = document.createElement('div');
+      item.className = `palette-item${idx === state.paletteIndex ? ' selected' : ''}`;
+      item.innerHTML = `
+        <div class="palette-item-main">
+          <div class="palette-item-title"><span class="p-icon"></span> <span class="p-title"></span></div>
+          <div class="palette-item-sub"></div>
+        </div>
+        <span class="status-chip chip-${escapeHtml(rec.summary.status)}"></span>
+      `;
+      item.querySelector('.p-icon').textContent = getRoleIcon(rec);
+      item.querySelector('.p-title').textContent =
+        getDisplayTitle(rec) +
+        (rec.isExternal ? ' [OS]' : '') +
+        (rec.note ? ` — 📝 ${rec.note}` : '');
+      item.querySelector('.palette-item-sub').textContent =
+        `${rec.summary.fgCommand} · ${shortenPath(rec.summary.cwd)}`;
+      item.querySelector('.status-chip').textContent = rec.summary.statusReason;
+
+      item.addEventListener('click', () => {
+        closePalette();
+        focusTerminal(rec.id, { ensureVisible: true, activateOsWindow: true });
+      });
+
+      dom.paletteResults.appendChild(item);
+    });
+  }
+
+  function wireInteractiveResizers() {
+    dom.dockRightResizer.addEventListener('mousedown', (e) => {
+      if (state.windowMode !== 'dock') return;
+      e.preventDefault();
+      const startX = e.screenX;
+      const startWidth = state.dockWidth || window.innerWidth;
+      dom.dockRightResizer.classList.add('dragging');
+
+      let latestWidth = startWidth;
+      const onMove = (ev) => {
+        latestWidth = Math.min(720, Math.max(310, startWidth + (ev.screenX - startX)));
+        state.dockWidth = latestWidth;
+        window.termdeck.updateDockPrefs({ dockWidth: latestWidth, commitStrut: false });
+      };
+      const onUp = () => {
+        dom.dockRightResizer.classList.remove('dragging');
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        window.termdeck.updateDockPrefs({ dockWidth: latestWidth, commitStrut: true });
+        fitAllVisible();
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    dom.dockSplitter.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button')) return;
+      if (state.windowMode !== 'dock' || !state.dockConsoleOpen) return;
+      e.preventDefault();
+      const totalH = window.innerHeight;
+
+      const onMove = (ev) => {
+        const ratio = Math.min(
+          0.76,
+          Math.max(0.22, (ev.clientY - 38) / Math.max(200, totalH - 38))
+        );
+        state.dockSplitRatio = ratio;
+        dom.sidebar.style.height = `${Math.round(ratio * 100)}%`;
+        fitAllVisible();
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        window.termdeck.updateDockPrefs({ dockSplitRatio: state.dockSplitRatio });
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    for (const handle of document.querySelectorAll('.win-resize-handle')) {
+      handle.addEventListener('mousedown', async (e) => {
+        if (state.windowMode !== 'window' || state.isMaximized) return;
+        e.preventDefault();
+        const edge = handle.dataset.edge;
+        const startX = e.screenX;
+        const startY = e.screenY;
+        const initial = await window.termdeck.getWindowBounds();
+        if (!initial) return;
+
+        const onMove = (ev) => {
+          const dx = ev.screenX - startX;
+          const dy = ev.screenY - startY;
+          let { x, y, width, height } = initial;
+
+          if (edge.includes('e')) width = Math.max(760, initial.width + dx);
+          if (edge.includes('s')) height = Math.max(480, initial.height + dy);
+          if (edge.includes('w')) {
+            const nextW = Math.max(760, initial.width - dx);
+            x = initial.x + (initial.width - nextW);
+            width = nextW;
+          }
+          if (edge.includes('n')) {
+            const nextH = Math.max(480, initial.height - dy);
+            y = initial.y + (initial.height - nextH);
+            height = nextH;
+          }
+
+          window.termdeck.setWindowBounds({ x, y, width, height });
+        };
+
+        const onUp = () => {
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          fitAllVisible();
+          scheduleSaveWorkspace();
+        };
+
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+    }
+  }
+
+  function tileExternalOsWindowsOrdered() {
+    const orderedExtIds = state.terminalOrder.filter((id) => {
+      const r = state.terminals.get(id);
+      return r && r.isExternal && r.summary.xid;
+    });
+    window.termdeck.tileExternalWindows(orderedExtIds);
+  }
+
+  function wireUiEvents() {
+    dom.btnNewTerminalTop.addEventListener('click', () => createNewTerminal());
+    dom.btnDockNewTermQuick.addEventListener('click', () => createNewTerminal());
+    dom.btnJumpAttention.addEventListener('click', () => jumpToNextAttention());
+    dom.btnTileAttention.addEventListener('click', () => tileAllAttentionTerminals());
+    dom.btnShowActionGrid.addEventListener('click', () => tileAllAttentionTerminals());
+
+    dom.btnRescanExternal.addEventListener('click', async () => {
+      const list = await window.termdeck.scanExternalTerminals();
+      upsertExternalTerminals(list, []);
+    });
+
+    if (dom.quotaHudToggle) {
+      dom.quotaHudToggle.addEventListener('click', (e) => {
+        if (e.target.closest('#btnRefreshQuota')) return;
+        state.quotaExpanded = !state.quotaExpanded;
+        renderQuotaHud();
+      });
+    }
+
+    if (dom.btnRefreshQuota) {
+      dom.btnRefreshQuota.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (state.quotaRefreshing) return;
+        state.quotaRefreshing = true;
+        renderQuotaHud();
+        try {
+          const fresh = await window.termdeck.refreshQuotaAllowance();
+          if (fresh) state.quota = fresh;
+        } finally {
+          state.quotaRefreshing = false;
+          renderQuotaHud();
+        }
+      });
+    }
+
+    if (dom.btnTopQuotaPill) {
+      dom.btnTopQuotaPill.addEventListener('click', () => {
+        if (state.sidebarCollapsed) {
+          state.sidebarCollapsed = false;
+          dom.sidebar.classList.remove('collapsed');
+          setTimeout(fitAllVisible, 200);
+        }
+        state.quotaExpanded = !state.quotaExpanded;
+        renderQuotaHud();
+      });
+    }
+
+    if (dom.btnRailQuotaBadge) {
+      dom.btnRailQuotaBadge.addEventListener('click', async () => {
+        state.quotaExpanded = true;
+        await window.termdeck.setWindowMode('dock');
+        renderQuotaHud();
+      });
+    }
+
+    dom.btnDockTileOs.addEventListener('click', tileExternalOsWindowsOrdered);
+    dom.btnTopTileOs.addEventListener('click', tileExternalOsWindowsOrdered);
+
+    dom.btnAckAll.addEventListener('click', () => {
+      window.termdeck.acknowledgeAll();
+    });
+
+    dom.btnDockLeft.addEventListener('click', () => {
+      window.termdeck.setWindowMode('dock');
+    });
+    dom.btnUndockWindow.addEventListener('click', () => {
+      window.termdeck.setWindowMode('window');
+    });
+    dom.btnDockToRail.addEventListener('click', () => {
+      window.termdeck.setWindowMode('rail');
+    });
+    dom.btnDockCloseApp.addEventListener('click', () => {
+      window.termdeck.windowControl('close');
+    });
+
+    dom.btnDockReserveSpace.addEventListener('click', () => {
+      window.termdeck.updateDockPrefs({ dockReserveSpace: !state.dockReserveSpace });
+    });
+    dom.btnDockAlwaysOnTop.addEventListener('click', () => {
+      window.termdeck.updateDockPrefs({ dockAlwaysOnTop: !state.dockAlwaysOnTop });
+    });
+    dom.btnDockAutoCollapse.addEventListener('click', () => {
+      window.termdeck.updateDockPrefs({ dockAutoCollapse: !state.dockAutoCollapse });
+    });
+
+    dom.btnDockStackToggle.addEventListener('click', () => {
+      state.dockStacked = !state.dockStacked;
+      syncWindowModeUi();
+      renderGridStructure();
+    });
+
+    dom.btnDockToggleConsole.addEventListener('click', () => {
+      state.dockConsoleOpen = !state.dockConsoleOpen;
+      window.termdeck.updateDockPrefs({ dockConsoleOpen: state.dockConsoleOpen });
+      syncWindowModeUi();
+      renderGridStructure();
+    });
+
+    dom.btnRailExpandDock.addEventListener('click', () => {
+      window.termdeck.setWindowMode('dock');
+    });
+    dom.btnRailAttentionBadge.addEventListener('click', async () => {
+      await window.termdeck.setWindowMode('dock');
+      jumpToNextAttention();
+    });
+    dom.btnRailNewTerm.addEventListener('click', async () => {
+      await window.termdeck.setWindowMode('dock');
+      createNewTerminal();
+    });
+    dom.btnRailFullWindow.addEventListener('click', () => {
+      window.termdeck.setWindowMode('window');
+    });
+
+    dom.btnWinMin.addEventListener('click', () => window.termdeck.windowControl('minimize'));
+    dom.btnWinMax.addEventListener('click', () => window.termdeck.windowControl('maximize'));
+    dom.btnWinClose.addEventListener('click', () => window.termdeck.windowControl('close'));
+
+    for (const pill of document.querySelectorAll('.filter-pill')) {
+      pill.addEventListener('click', () => {
+        for (const p of document.querySelectorAll('.filter-pill')) p.classList.remove('active');
+        pill.classList.add('active');
+        state.sidebarFilter = pill.dataset.filter;
+        scheduleSidebarRender();
+      });
+    }
+
+    dom.sidebarSearchInput.addEventListener('input', () => {
+      state.searchQuery = dom.sidebarSearchInput.value;
+      dom.btnClearSearch.classList.toggle('hidden', !state.searchQuery);
+      scheduleSidebarRender();
+    });
+
+    dom.btnClearSearch.addEventListener('click', () => {
+      state.searchQuery = '';
+      dom.sidebarSearchInput.value = '';
+      dom.btnClearSearch.classList.add('hidden');
+      scheduleSidebarRender();
+    });
+
+    dom.layoutSwitcher.addEventListener('click', (e) => {
+      const btn = e.target.closest('.layout-btn');
+      if (!btn) return;
+      state.layoutMode = btn.dataset.layout;
+      state.zoomedTermId = null;
+      renderGridStructure();
+      scheduleSidebarRender();
+      scheduleSaveWorkspace();
+    });
+
+    dom.btnToggleSidebar.addEventListener('click', () => {
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      dom.sidebar.classList.toggle('collapsed', state.sidebarCollapsed);
+      setTimeout(fitAllVisible, 200);
+    });
+
+    dom.btnExitZoom.addEventListener('click', () => {
+      state.zoomedTermId = null;
+      renderGridStructure();
+    });
+
+    dom.btnNewInFolder.addEventListener('click', async () => {
+      const focused = state.focusedTermId ? state.terminals.get(state.focusedTermId) : null;
+      const chosen = await window.termdeck.pickDirectory(
+        (focused && focused.summary.cwd) || state.homeDir
+      );
+      if (chosen) {
+        createNewTerminal({ cwd: chosen });
+      }
+    });
+
+    dom.btnQuickSwitcher.addEventListener('click', () => openPalette());
+
+    dom.btnToggleNotif.addEventListener('click', () => {
+      state.desktopNotifications = !state.desktopNotifications;
+      dom.btnToggleNotif.classList.toggle('active', state.desktopNotifications);
+      dom.btnToggleNotif.textContent = state.desktopNotifications ? '🔔' : '🔕';
+      scheduleSaveWorkspace();
+    });
+
+    dom.btnToggleSound.addEventListener('click', () => {
+      state.soundAlerts = !state.soundAlerts;
+      dom.btnToggleSound.classList.toggle('active', state.soundAlerts);
+      dom.btnToggleSound.textContent = state.soundAlerts ? '🔊' : '🔈';
+      if (state.soundAlerts) playAlertChime();
+      scheduleSaveWorkspace();
+    });
+
+    if (dom.btnCycleTheme) {
+      dom.btnCycleTheme.addEventListener('click', async () => {
+        const order = ['system', 'light', 'dark'];
+        const nextPref = order[(order.indexOf(state.themePreference) + 1) % order.length];
+        state.themePreference = nextPref;
+        const updated = await window.termdeck.setThemePreference(nextPref);
+        if (updated) applySystemTheme(updated);
+      });
+    }
+
+    dom.btnHelpModal.addEventListener('click', () => {
+      dom.helpModalOverlay.classList.remove('hidden');
+    });
+    if (dom.btnCloseHelpModal) {
+      dom.btnCloseHelpModal.addEventListener('click', () => {
+        dom.helpModalOverlay.classList.add('hidden');
+      });
+    }
+    dom.helpModalOverlay.addEventListener('click', (e) => {
+      if (e.target === dom.helpModalOverlay) dom.helpModalOverlay.classList.add('hidden');
+    });
+
+    dom.btnAddPreset.addEventListener('click', () => {
+      dom.presetForm.reset();
+      dom.presetModalOverlay.classList.remove('hidden');
+      dom.presetNameInput.focus();
+    });
+    const closePreset = () => dom.presetModalOverlay.classList.add('hidden');
+    dom.btnClosePresetModal.addEventListener('click', closePreset);
+    dom.btnCancelPreset.addEventListener('click', closePreset);
+    dom.presetModalOverlay.addEventListener('click', (e) => {
+      if (e.target === dom.presetModalOverlay) closePreset();
+    });
+    dom.btnPickPresetDir.addEventListener('click', async () => {
+      const dir = await window.termdeck.pickDirectory(state.homeDir);
+      if (dir) dom.presetCwdInput.value = dir;
+    });
+    dom.presetForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = dom.presetNameInput.value.trim();
+      if (!name) return;
+      const role = dom.presetRoleInput.value;
+      const newPreset = {
+        id: `custom-${Date.now()}`,
+        name,
+        icon: ROLE_ICONS[role] || '🚀',
+        command: dom.presetCmdInput.value.trim(),
+        cwd: dom.presetCwdInput.value.trim(),
+        role,
+        color: dom.presetColorInput.value || 'system',
+      };
+      state.presets.push(newPreset);
+      renderPresetsBar();
+      scheduleSaveWorkspace();
+      closePreset();
+    });
+
+    dom.paletteInput.addEventListener('input', () => {
+      state.paletteIndex = 0;
+      renderPaletteResults();
+    });
+    dom.paletteInput.addEventListener('keydown', (e) => {
+      const matches = getPaletteMatches();
+      if (e.key === 'Escape') {
+        closePalette();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (matches.length) state.paletteIndex = (state.paletteIndex + 1) % matches.length;
+        renderPaletteResults();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (matches.length) {
+          state.paletteIndex = (state.paletteIndex - 1 + matches.length) % matches.length;
+        }
+        renderPaletteResults();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const chosen = matches[state.paletteIndex];
+        closePalette();
+        if (chosen) focusTerminal(chosen.id, { ensureVisible: true, activateOsWindow: true });
+      }
+    });
+    dom.paletteOverlay.addEventListener('click', (e) => {
+      if (e.target === dom.paletteOverlay) closePalette();
+    });
+
+    document.addEventListener('mousedown', (e) => {
+      if (
+        !dom.appearancePopover.classList.contains('hidden') &&
+        !dom.appearancePopover.contains(e.target) &&
+        !e.target.closest('.pane-color-btn')
+      ) {
+        closeAppearancePopover();
+      }
+    });
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyL') {
+        ev.preventDefault();
+        window.termdeck.setWindowMode(state.windowMode === 'window' ? 'dock' : 'window');
+        return;
+      }
+      if (ev.ctrlKey && ev.shiftKey && ev.code === 'BracketLeft') {
+        ev.preventDefault();
+        window.termdeck.setWindowMode(state.windowMode === 'rail' ? 'dock' : 'rail');
+        return;
+      }
+      if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && ev.code === 'KeyN') {
+        ev.preventDefault();
+        if (state.windowMode === 'rail') {
+          window.termdeck.setWindowMode('dock').then(() => jumpToNextAttention());
+        } else {
+          jumpToNextAttention();
+        }
+        return;
+      }
+      if (ev.altKey && ev.shiftKey && ev.code === 'KeyA') {
+        ev.preventDefault();
+        tileAllAttentionTerminals();
+        return;
+      }
+      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyP') {
+        ev.preventDefault();
+        if (state.windowMode === 'rail') {
+          window.termdeck.setWindowMode('dock').then(() => openPalette());
+          return;
+        }
+        if (dom.paletteOverlay.classList.contains('hidden')) openPalette();
+        else closePalette();
+        return;
+      }
+      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyT') {
+        ev.preventDefault();
+        createNewTerminal();
+        return;
+      }
+      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyD') {
+        ev.preventDefault();
+        const cur = state.focusedTermId ? state.terminals.get(state.focusedTermId) : null;
+        createNewTerminal({
+          cwd: cur ? cur.summary.cwd : undefined,
+          color: cur ? cur.color : undefined,
+          roleOverride: cur ? cur.roleOverride : '',
+        });
+        return;
+      }
+      if (ev.ctrlKey && ev.shiftKey && ev.code === 'Enter') {
+        ev.preventDefault();
+        if (state.focusedTermId && state.windowMode === 'window') {
+          toggleZoomTerminal(state.focusedTermId);
+        }
+        return;
+      }
+      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyF') {
+        ev.preventDefault();
+        if (state.focusedTermId) togglePaneSearch(state.focusedTermId);
+        return;
+      }
+      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyB') {
+        ev.preventDefault();
+        if (state.windowMode === 'window') dom.btnToggleSidebar.click();
+        return;
+      }
+      if (ev.code === 'F2' && state.focusedTermId) {
+        ev.preventDefault();
+        startInlineRename(state.focusedTermId, null);
+        return;
+      }
+      if (ev.altKey && ev.shiftKey && (ev.code === 'ArrowLeft' || ev.code === 'ArrowRight')) {
+        ev.preventDefault();
+        if (!state.focusedTermId) return;
+        const visible = getVisibleSlotIds();
+        const idx = visible.indexOf(state.focusedTermId);
+        if (idx >= 0) {
+          shuffleSlotDelta(idx, ev.code === 'ArrowLeft' ? -1 : 1);
+        }
+        return;
+      }
+      if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && /^Digit([1-9])$/.test(ev.code)) {
+        ev.preventDefault();
+        const n = Number(ev.code.slice(5)) - 1;
+        const visible = getVisibleSlotIds();
+        const id = visible[n] || state.terminalOrder[n];
+        if (id) focusTerminal(id, { ensureVisible: true, activateOsWindow: true });
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      fitAllVisible();
+    });
+  }
+
+  function wireBackendSubscriptions() {
+    window.termdeck.onWindowState((ws) => {
+      state.windowMode = ws.windowMode || state.windowMode;
+      state.dockWidth = ws.dockWidth || state.dockWidth;
+      state.dockReserveSpace = ws.dockReserveSpace !== false;
+      state.dockAlwaysOnTop = ws.dockAlwaysOnTop !== false;
+      state.dockAutoCollapse = Boolean(ws.dockAutoCollapse);
+      if (typeof ws.dockSplitRatio === 'number') state.dockSplitRatio = ws.dockSplitRatio;
+      if (typeof ws.dockConsoleOpen === 'boolean') state.dockConsoleOpen = ws.dockConsoleOpen;
+      state.isMaximized = Boolean(ws.isMaximized);
+      syncWindowModeUi();
+    });
+
+    window.termdeck.onThemeUpdate((themeState) => {
+      applySystemTheme(themeState);
+    });
+
+    window.termdeck.onExternalSync(({ changed = [], removedIds = [] }) => {
+      upsertExternalTerminals(changed, removedIds);
+    });
+
+    window.termdeck.onQuotaUpdate((snap) => {
+      if (snap) {
+        state.quota = snap;
+        renderQuotaHud();
+      }
+    });
+
+    window.termdeck.onData(({ id, data }) => {
+      const rec = state.terminals.get(id);
+      if (rec && rec.xterm) {
+        rec.xterm.write(data);
+      }
+    });
+
+    window.termdeck.onStatusBatch((summaries) => {
+      for (const s of summaries) {
+        const rec = state.terminals.get(s.id);
+        if (!rec) continue;
+        rec.summary = { ...rec.summary, ...s };
+        if (state.windowMode !== 'rail') {
+          updatePaneHeaderInPlace(s.id);
+        }
+      }
+      scheduleSidebarRender();
+    });
+
+    window.termdeck.onAttentionAlert(() => {
+      playAlertChime();
+    });
+
+    window.termdeck.onFocusRequest(({ id }) => {
+      if (id && state.terminals.has(id)) {
+        focusTerminal(id, { ensureVisible: true, activateOsWindow: true });
+      }
+    });
+
+    window.termdeck.onJumpAttentionRequest(() => {
+      jumpToNextAttention();
+    });
+
+    window.termdeck.onExit(({ id }) => {
+      removeTerminalCleanup(id, false);
+    });
+  }
+
+  async function boot() {
+    wireUiEvents();
+    wireInteractiveResizers();
+    wireBackendSubscriptions();
+
+    const [cfg, initialTheme] = await Promise.all([
+      window.termdeck.loadWorkspace(),
+      window.termdeck.getThemeState(),
+    ]);
+    if (initialTheme) {
+      applySystemTheme(initialTheme);
+    }
+    state.homeDir = cfg.homeDir || '';
+    state.launchCwd = cfg.launchCwd || state.homeDir;
+    state.layoutMode = cfg.layoutMode || '1x2';
+    state.themePreference = cfg.themePreference || state.themePreference || 'system';
+    state.windowMode = cfg.windowMode || 'window';
+    state.dockWidth = cfg.dockWidth || 410;
+    state.dockReserveSpace = cfg.dockReserveSpace !== false;
+    state.dockAlwaysOnTop = cfg.dockAlwaysOnTop !== false;
+    state.dockAutoCollapse = Boolean(cfg.dockAutoCollapse);
+    state.dockSplitRatio = Number(cfg.dockSplitRatio) || 0.48;
+    state.dockConsoleOpen = cfg.dockConsoleOpen !== false;
+    state.isMaximized = Boolean(cfg.isMaximized);
+    state.desktopNotifications = cfg.desktopNotifications !== false;
+    state.soundAlerts = Boolean(cfg.soundAlerts);
+    state.presets = Array.isArray(cfg.presets) ? cfg.presets : [];
+    state.externalCustomMeta =
+      cfg.externalCustomMeta && typeof cfg.externalCustomMeta === 'object'
+        ? cfg.externalCustomMeta
+        : {};
+
+    dom.btnToggleNotif.classList.toggle('active', state.desktopNotifications);
+    dom.btnToggleNotif.textContent = state.desktopNotifications ? '🔔' : '🔕';
+    dom.btnToggleSound.classList.toggle('active', state.soundAlerts);
+    dom.btnToggleSound.textContent = state.soundAlerts ? '🔊' : '🔈';
+
+    renderPresetsBar();
+    syncWindowModeUi();
+
+    // Load initial Plan Quota & Token Allowance HUD immediately
+    window.termdeck.getQuotaAllowance().then((snap) => {
+      if (snap) {
+        state.quota = snap;
+        renderQuotaHud();
+      }
+    });
+
+    // 1. Ingest all existing open OS terminals immediately!
+    const existingExternals = await window.termdeck.scanExternalTerminals();
+    if (Array.isArray(existingExternals) && existingExternals.length > 0) {
+      upsertExternalTerminals(existingExternals, []);
+    }
+
+    // 2. Restore saved native terminals (or if 0 terminals exist at all, spawn 2 clean shells)
+    const saved = Array.isArray(cfg.savedTerminals) ? cfg.savedTerminals : [];
+    if (saved.length > 0) {
+      for (let i = 0; i < saved.length; i++) {
+        const item = saved[i];
+        await createNewTerminal({
+          customTitle: item.customTitle || '',
+          color: item.color || undefined,
+          note: item.note || '',
+          roleOverride: item.roleOverride || '',
+          cwd: item.cwd || state.homeDir,
+          placeInGrid: item.inGrid !== false,
+          autoFocus: state.terminals.size === 0 && i === 0,
+        });
+      }
+    } else if (state.terminals.size === 0) {
+      await createNewTerminal({
+        color: 'system',
+        cwd: state.homeDir,
+        targetSlotIndex: 0,
+        autoFocus: true,
+      });
+      await createNewTerminal({
+        color: 'system',
+        cwd: state.homeDir,
+        targetSlotIndex: 1,
+        autoFocus: false,
+      });
+    }
+
+    syncWindowModeUi();
+    renderGridStructure();
+    scheduleSidebarRender();
+  }
+
+  boot();
+})();

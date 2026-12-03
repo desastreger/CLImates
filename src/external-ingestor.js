@@ -1,0 +1,732 @@
+'use strict';
+
+const { execFile, execFileSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const { inspectTerminalProcess, SHELL_BINARIES } = require('./proc-inspector');
+const { inspectMainCliForShell } = require('./cli-intelligence');
+
+const TERMINAL_WM_RE =
+  /cosmic-term|cosmic terminal|x-terminal-emulator|xfce4-terminal|gnome-terminal|kitty|alacritty|wezterm|tilix|terminator|konsole|ghostty|xterm|urxvt|foot|lxterminal|mate-terminal|sakura/i;
+
+const NON_TERMINAL_PARENTS = new Set([
+  'agy',
+  'antigravity',
+  'claude',
+  'gemini',
+  'codex',
+  'aider',
+  'node',
+  'nodejs',
+  'python',
+  'python3',
+  'npm',
+  'pnpm',
+  'yarn',
+  'bun',
+  'cargo',
+  'make',
+  'electron',
+]);
+
+const x11WinCache = new Map(); // xid -> { wmPid, wmClass, wmName, isTerm, lastTitleCheck }
+const externalState = new Map(); // extId -> { ackedStep, ackedAt }
+
+const SAFE_X11_KEYS = new Set([
+  'Return',
+  'BackSpace',
+  'Escape',
+  'Tab',
+  'Up',
+  'Down',
+  'Left',
+  'Right',
+  'Home',
+  'End',
+  'Prior',
+  'Next',
+  'Delete',
+  'space',
+  'ctrl+c',
+  'ctrl+shift+v',
+  'ctrl+u',
+  'ctrl+w',
+  'ctrl+d',
+  'ctrl+z',
+  'ctrl+l',
+  'ctrl+r',
+  'ctrl+e',
+  'ctrl+a',
+  'ctrl+k',
+]);
+
+function isValidXid(xid) {
+  const n = Number(xid);
+  return Number.isInteger(n) && n > 0 && n <= 0xffffffff;
+}
+
+function execFileAsync(cmd, args, timeout = 1000) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { encoding: 'utf8', timeout }, (err, stdout) => {
+      if (err) resolve('');
+      else resolve(stdout || '');
+    });
+  });
+}
+
+/**
+ * Query X11 top-level windows and active window in <10ms.
+ */
+async function scanX11TerminalWindows(excludePid) {
+  const rootOut = await execFileAsync('xprop', ['-root', '_NET_CLIENT_LIST', '_NET_ACTIVE_WINDOW']);
+  if (!rootOut) return { windows: [], activeXid: 0 };
+
+  let activeXid = 0;
+  const activeMatch = rootOut.match(
+    /_NET_ACTIVE_WINDOW\(WINDOW\):\s*window id #\s*(0x[0-9a-fA-F]+)/
+  );
+  if (activeMatch) {
+    activeXid = parseInt(activeMatch[1], 16) || 0;
+  }
+
+  const listLine = rootOut.split('\n').find((l) => l.startsWith('_NET_CLIENT_LIST'));
+  if (!listLine) return { windows: [], activeXid };
+
+  const hexIds = listLine.match(/0x[0-9a-fA-F]+/g) || [];
+  const xids = hexIds.map((h) => parseInt(h, 16)).filter((n) => n > 0);
+  const activeSet = new Set(xids);
+
+  for (const cachedId of Array.from(x11WinCache.keys())) {
+    if (!activeSet.has(cachedId)) x11WinCache.delete(cachedId);
+  }
+
+  const now = Date.now();
+  const toQuery = xids.filter((xid) => {
+    const c = x11WinCache.get(xid);
+    if (!c) return true;
+    return c.isTerm && now - c.lastTitleCheck > 2500;
+  });
+
+  await Promise.all(
+    toQuery.map(async (xid) => {
+      const out = await execFileAsync('xprop', [
+        '-id',
+        String(xid),
+        '_NET_WM_PID',
+        'WM_CLASS',
+        '_NET_WM_NAME',
+        'WM_NAME',
+      ]);
+      if (!out) return;
+      const pidMatch = out.match(/_NET_WM_PID\(CARDINAL\)\s*=\s*(\d+)/);
+      const classLine = out.split('\n').find((l) => l.startsWith('WM_CLASS')) || '';
+      const utfNameMatch = out.match(/_NET_WM_NAME\(UTF8_STRING\)\s*=\s*"(.*)"/);
+      const fallbackNameMatch = out.match(/WM_NAME\([^)]+\)\s*=\s*"(.*)"/);
+
+      const wmPid = pidMatch ? Number(pidMatch[1]) : 0;
+      const wmName = (
+        utfNameMatch ? utfNameMatch[1] : fallbackNameMatch ? fallbackNameMatch[1] : ''
+      ).trim();
+      const isSelf = wmPid === excludePid || /termdeck/i.test(classLine);
+      const isTerm = !isSelf && (TERMINAL_WM_RE.test(classLine) || TERMINAL_WM_RE.test(wmName));
+
+      x11WinCache.set(xid, {
+        xid,
+        wmPid,
+        wmClass: classLine,
+        wmName,
+        isTerm,
+        lastTitleCheck: now,
+      });
+    })
+  );
+
+  const windows = [];
+  for (const xid of xids) {
+    const info = x11WinCache.get(xid);
+    if (info && info.isTerm) {
+      windows.push(info);
+    }
+  }
+
+  return { windows, activeXid };
+}
+
+function scanUserProcGraph(excludePids) {
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : -1;
+  const procs = new Map();
+  const childrenMap = new Map();
+
+  let entries = [];
+  try {
+    entries = fs.readdirSync('/proc');
+  } catch {
+    return { procs, childrenMap, excludedAll: new Set() };
+  }
+
+  for (const name of entries) {
+    const pid = Number(name);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+
+    try {
+      if (myUid >= 0) {
+        const st = fs.statSync(`/proc/${pid}`);
+        if (st.uid !== myUid) continue;
+      }
+      const statRaw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const openIdx = statRaw.indexOf('(');
+      const closeIdx = statRaw.lastIndexOf(')');
+      if (openIdx === -1 || closeIdx === -1) continue;
+
+      const comm = statRaw.slice(openIdx + 1, closeIdx);
+      const rest = statRaw.slice(closeIdx + 2).trim().split(/\s+/);
+      const ppid = Number(rest[1]);
+      const pgrp = Number(rest[2]);
+      const sid = Number(rest[3]);
+      const ttyNr = Number(rest[4]);
+
+      const major = (ttyNr >> 8) & 0xfff;
+      const minor = (ttyNr & 0xff) | ((ttyNr >> 12) & 0xfff00);
+      const ptsNum = major >= 136 && major <= 143 ? minor : null;
+
+      procs.set(pid, { pid, ppid, pgrp, sid, ttyNr, ptsNum, comm });
+      if (!childrenMap.has(ppid)) childrenMap.set(ppid, []);
+      childrenMap.get(ppid).push(pid);
+    } catch {
+      // process exited
+    }
+  }
+
+  const excludedAll = new Set();
+  const queue = Array.from(excludePids).filter(Boolean);
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    if (excludedAll.has(cur)) continue;
+    excludedAll.add(cur);
+    for (const k of childrenMap.get(cur) || []) queue.push(k);
+  }
+
+  return { procs, childrenMap, excludedAll };
+}
+
+function findInteractiveShellsUnder(rootPid, procs, childrenMap, excludedAll) {
+  const shells = [];
+  const queue = [...(childrenMap.get(rootPid) || [])];
+  const visited = new Set();
+
+  while (queue.length > 0) {
+    const pid = queue.shift();
+    if (visited.has(pid) || excludedAll.has(pid)) continue;
+    visited.add(pid);
+    const p = procs.get(pid);
+    if (!p) continue;
+    const baseComm = p.comm.replace(/^-/, '');
+    if (SHELL_BINARIES.has(baseComm) && p.ptsNum !== null) {
+      shells.push(p);
+      continue;
+    }
+    for (const child of childrenMap.get(pid) || []) {
+      queue.push(child);
+    }
+  }
+  return shells;
+}
+
+function collectDescendants(rootPid, childrenMap) {
+  const out = [];
+  const q = [...(childrenMap.get(rootPid) || [])];
+  const seen = new Set();
+  while (q.length > 0) {
+    const cur = q.shift();
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    out.push(cur);
+    for (const k of childrenMap.get(cur) || []) q.push(k);
+  }
+  return out;
+}
+
+/**
+ * Discover and inspect all existing external OS terminals (with deep X-ray for Antigravity, Codex, and Claude Code).
+ */
+async function pollExternalTerminals({ excludePids = [] } = {}) {
+  if (process.platform !== 'linux') return [];
+
+  const [{ windows, activeXid }, { procs, childrenMap, excludedAll }] = await Promise.all([
+    scanX11TerminalWindows(process.pid),
+    Promise.resolve(scanUserProcGraph(excludePids)),
+  ]);
+
+  const discovered = new Map();
+
+  const windowsByPid = new Map();
+  for (const w of windows) {
+    if (!w.wmPid) continue;
+    if (!windowsByPid.has(w.wmPid)) windowsByPid.set(w.wmPid, []);
+    windowsByPid.get(w.wmPid).push(w);
+  }
+
+  for (const [wmPid, winList] of windowsByPid.entries()) {
+    const shells = findInteractiveShellsUnder(wmPid, procs, childrenMap, excludedAll);
+    if (shells.length === 1 && winList.length === 1) {
+      discovered.set(shells[0].pid, {
+        shellProc: shells[0],
+        xid: winList[0].xid,
+        wmName: winList[0].wmName,
+      });
+    } else if (shells.length > 0) {
+      const unusedWins = [...winList];
+      for (const sh of shells) {
+        let shCwd = '';
+        try {
+          shCwd = fs.readlinkSync(`/proc/${sh.pid}/cwd`);
+        } catch {
+          // ignore
+        }
+        const shortDir = shCwd.replace(os.homedir(), '~');
+        let matchedIdx = unusedWins.findIndex(
+          (w) => shortDir && w.wmName && w.wmName.includes(shortDir)
+        );
+        if (matchedIdx === -1 && unusedWins.length > 0) matchedIdx = 0;
+        const win = matchedIdx >= 0 ? unusedWins.splice(matchedIdx, 1)[0] : winList[0];
+        discovered.set(sh.pid, {
+          shellProc: sh,
+          xid: win ? win.xid : 0,
+          wmName: win ? win.wmName : '',
+        });
+      }
+    }
+  }
+
+  // Headless tmux/screen shells
+  for (const p of procs.values()) {
+    if (excludedAll.has(p.pid) || discovered.has(p.pid)) continue;
+    if (p.ptsNum === null || p.sid !== p.pid) continue;
+    const baseComm = p.comm.replace(/^-/, '');
+    if (!SHELL_BINARIES.has(baseComm)) continue;
+
+    const parent = procs.get(p.ppid);
+    const parentComm = parent ? parent.comm.replace(/^-/, '').toLowerCase() : '';
+    if (NON_TERMINAL_PARENTS.has(parentComm)) continue;
+    if (/^(tmux|screen)/.test(parentComm)) {
+      discovered.set(p.pid, {
+        shellProc: p,
+        xid: 0,
+        wmName: `${parentComm} (pts/${p.ptsNum})`,
+      });
+    }
+  }
+
+  const results = [];
+  const now = Date.now();
+  const activeExtIds = new Set();
+
+  for (const { shellProc, xid, wmName } of discovered.values()) {
+    const extId = `ext-pts-${shellProc.ptsNum}-${shellProc.pid}`;
+    activeExtIds.add(extId);
+
+    if (!externalState.has(extId)) {
+      externalState.set(extId, {
+        ackedStep: -1,
+        ackedAt: 0,
+      });
+    }
+    const st = externalState.get(extId);
+
+    const snap = inspectTerminalProcess(shellProc.pid);
+    if (!snap) continue;
+
+    let ptsMtimeMs = 0;
+    try {
+      ptsMtimeMs = fs.statSync(`/dev/pts/${shellProc.ptsNum}`).mtimeMs;
+    } catch {
+      // ignore
+    }
+
+    // Unified Intelligence for Antigravity, Codex, and Claude Code!
+    const cliInfo = inspectMainCliForShell(shellProc.pid, {
+      cwd: snap.cwd,
+      procs,
+      childrenMap,
+    });
+
+    const descendants = collectDescendants(shellProc.pid, childrenMap);
+    const bgTasks = [];
+    for (const dPid of descendants) {
+      const dp = procs.get(dPid);
+      if (
+        dp &&
+        dp.ptsNum !== null &&
+        dp.ptsNum !== shellProc.ptsNum &&
+        !SHELL_BINARIES.has(dp.comm) &&
+        dp.comm !== 'ps' &&
+        dp.comm !== 'grep'
+      ) {
+        bgTasks.push(dp.comm);
+      }
+    }
+
+    const isOsWindowFocused = xid > 0 && xid === activeXid;
+    let status = 'idle';
+    let statusReason = 'Idle';
+    let needsAttention = false;
+    let lastLine = '';
+    let lastUserPrompt = '';
+    let feed = [];
+    let isMidTurn = false;
+    let effectiveCwd = (cliInfo && cliInfo.cwd) || snap.cwd;
+
+    if (cliInfo) {
+      lastUserPrompt = cliInfo.lastUserPrompt || '';
+      lastLine = cliInfo.previewLine || '';
+      feed = cliInfo.feed || [];
+
+      if (isOsWindowFocused && cliInfo.phase === 'turn_done' && cliInfo.stepCursor > 0) {
+        st.ackedStep = cliInfo.stepCursor;
+      }
+
+      if (cliInfo.phase === 'question' || cliInfo.phase === 'approval') {
+        status = 'needs_action';
+        statusReason = cliInfo.reason;
+        needsAttention = true;
+      } else if (cliInfo.phase === 'error') {
+        if (st.ackedStep >= cliInfo.stepCursor && cliInfo.stepCursor > 0) {
+          status = 'idle';
+          statusReason = `${cliInfo.cliShort}: Ready`;
+        } else {
+          status = 'error';
+          statusReason = cliInfo.reason;
+          needsAttention = true;
+        }
+      } else if (cliInfo.phase === 'tool_running' || cliInfo.phase === 'thinking') {
+        status = 'running';
+        statusReason = cliInfo.reason;
+        needsAttention = false;
+        isMidTurn = true;
+      } else if (cliInfo.phase === 'turn_done') {
+        if ((st.ackedStep >= cliInfo.stepCursor && cliInfo.stepCursor > 0) || isOsWindowFocused) {
+          status = 'idle';
+          statusReason = `${cliInfo.cliShort}: Ready`;
+          needsAttention = false;
+        } else {
+          status = 'needs_action';
+          statusReason = cliInfo.reason;
+          needsAttention = true;
+        }
+      } else {
+        // idle_start or aborted
+        const quietMs = ptsMtimeMs ? now - ptsMtimeMs : 5000;
+        if (quietMs < 2200) {
+          status = 'running';
+          statusReason = `${cliInfo.cliShort}: Working...`;
+          isMidTurn = true;
+        } else {
+          status = 'idle';
+          statusReason = cliInfo.reason;
+        }
+      }
+    } else if (!snap.isAtShellPrompt) {
+      const quietMs = ptsMtimeMs ? now - ptsMtimeMs : 5000;
+      const inTtyWait = snap.wchan === 'n_tty_read' || snap.wchan === 'wait_woken';
+      if (
+        inTtyWait &&
+        !snap.isPassiveViewer &&
+        snap.category !== 'server' &&
+        quietMs >= 1500 &&
+        now - st.ackedAt >= 2000 &&
+        !isOsWindowFocused
+      ) {
+        status = 'needs_action';
+        statusReason = 'Waiting for input';
+        needsAttention = true;
+      } else {
+        status = 'running';
+        statusReason =
+          snap.category === 'server' ? 'Server running' : `Running ${snap.fgComm || 'CLI'}`;
+        isMidTurn = true;
+      }
+      lastLine = wmName || snap.fgCommand;
+    } else {
+      status = 'idle';
+      statusReason = 'Idle';
+      lastLine = wmName ? wmName.replace(/\s*[—-]\s*COSMIC Terminal$/i, '') : effectiveCwd;
+    }
+
+    if (bgTasks.length > 0 && !lastLine.includes('bg:')) {
+      const uniqBg = Array.from(new Set(bgTasks)).slice(0, 2).join(', ');
+      lastLine = lastLine ? `${lastLine}  [+bg: ${uniqBg}]` : `Background: ${uniqBg}`;
+    }
+
+    results.push({
+      id: extId,
+      isExternal: true,
+      pts: `pts/${shellProc.ptsNum}`,
+      shellPid: shellProc.pid,
+      fgPid: snap.fgPid,
+      cliPid: cliInfo ? cliInfo.cliPid : 0,
+      cliBrand: cliInfo ? cliInfo.cliBrand : '',
+      cliShort: cliInfo ? cliInfo.cliShort : '',
+      cliLabel: cliInfo ? cliInfo.cliLabel : '',
+      sessionId: cliInfo ? cliInfo.sessionId : '',
+      modelName: cliInfo ? cliInfo.modelName || '' : '',
+      modelShort: cliInfo ? cliInfo.modelShort || '' : '',
+      contextTokens: cliInfo ? cliInfo.contextTokens || 0 : 0,
+      contextPct: cliInfo && typeof cliInfo.contextPct === 'number' ? cliInfo.contextPct : null,
+      sessionTitle: cliInfo ? cliInfo.sessionTitle || '' : '',
+      resumeCommand: cliInfo ? cliInfo.resumeCommand || '' : '',
+      stepCursor: cliInfo ? cliInfo.stepCursor : 0,
+      xid,
+      mediaSourceId: xid > 0 ? `window:${xid}:0` : '',
+      wmName,
+      isOsWindowFocused,
+      cwd: effectiveCwd,
+      oscTitle: wmName,
+      status,
+      statusReason,
+      needsAttention,
+      fgCommand: cliInfo
+        ? cliInfo.cliBrand === 'antigravity'
+          ? 'agy'
+          : cliInfo.cliBrand
+        : snap.fgCommand || 'bash',
+      fgComm: cliInfo ? cliInfo.cliBrand : snap.fgComm || 'bash',
+      isAtShellPrompt: Boolean(snap.isAtShellPrompt && !cliInfo),
+      category: cliInfo ? 'ai' : snap.category,
+      roleOverride: '',
+      localUrl: '',
+      lastLine,
+      lastUserPrompt,
+      feed,
+      isMidTurn,
+      lastOutputAt: ptsMtimeMs || now,
+    });
+  }
+
+  for (const oldId of Array.from(externalState.keys())) {
+    if (!activeExtIds.has(oldId)) externalState.delete(oldId);
+  }
+
+  results.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  return results;
+}
+
+function acknowledgeExternalTerminal(extId, currentStepCursor = 999999999) {
+  const st = externalState.get(extId) || { ackedStep: -1, ackedAt: 0 };
+  st.ackedStep = currentStepCursor;
+  st.ackedAt = Date.now();
+  externalState.set(extId, st);
+}
+
+function focusExternalWindow(xid, { safeBounds = null } = {}) {
+  if (!isValidXid(xid)) return false;
+  const safeXid = String(Number(xid));
+  if (safeBounds && safeBounds.x > 0) {
+    execFile('xdotool', ['getwindowgeometry', '--shell', safeXid], (_err, stdout) => {
+      const xMatch = (stdout || '').match(/^X=(-?\d+)/m);
+      const yMatch = (stdout || '').match(/^Y=(-?\d+)/m);
+      const wMatch = (stdout || '').match(/^WIDTH=(\d+)/m);
+      const hMatch = (stdout || '').match(/^HEIGHT=(\d+)/m);
+      const curX = xMatch ? Number(xMatch[1]) : safeBounds.x;
+      const curY = yMatch ? Number(yMatch[1]) : safeBounds.y;
+      const curW = wMatch ? Number(wMatch[1]) : 900;
+      const curH = hMatch ? Number(hMatch[1]) : 700;
+
+      const args = [];
+      if (curX < safeBounds.x) {
+        const nextX = safeBounds.x + 4;
+        const nextY = Math.max(safeBounds.y, curY);
+        args.push('windowmove', safeXid, String(nextX), String(nextY));
+        if (nextX + curW > safeBounds.x + safeBounds.width) {
+          const clampedW = Math.max(400, safeBounds.width - 12);
+          const clampedH = Math.min(curH, safeBounds.height - 16);
+          args.push('windowsize', safeXid, String(clampedW), String(clampedH));
+        }
+      }
+      args.push('windowactivate', safeXid);
+      execFile('xdotool', args, () => {});
+    });
+    return true;
+  }
+  execFile('xdotool', ['windowactivate', safeXid], () => {});
+  return true;
+}
+
+function sendInputToExternalWindow(xid, { text = '', key = '', submit = true }, clipboard) {
+  if (!isValidXid(xid)) return false;
+  const safeXid = String(Number(xid));
+
+  if (key) {
+    if (!SAFE_X11_KEYS.has(key)) return false;
+    execFile(
+      'xdotool',
+      ['windowactivate', '--sync', safeXid, 'key', '--clearmodifiers', key],
+      () => {}
+    );
+    return true;
+  }
+
+  if (!text && submit) {
+    execFile(
+      'xdotool',
+      ['windowactivate', '--sync', safeXid, 'key', '--clearmodifiers', 'Return'],
+      () => {}
+    );
+    return true;
+  }
+
+  const prevClip = clipboard ? clipboard.readText() : '';
+  if (clipboard) {
+    clipboard.writeText(String(text).slice(0, 32768));
+  }
+
+  const args = ['windowactivate', '--sync', safeXid, 'key', '--clearmodifiers', 'ctrl+shift+v'];
+  if (submit) {
+    args.push('key', '--clearmodifiers', 'Return');
+  }
+
+  execFile('xdotool', args, () => {
+    if (clipboard) {
+      setTimeout(() => {
+        try {
+          clipboard.writeText(prevClip);
+        } catch {
+          // ignore
+        }
+      }, 220);
+    }
+  });
+  return true;
+}
+
+function tileExternalWindowsOnScreen(xids, targetBounds) {
+  const valid = (xids || []).map((n) => Number(n)).filter((n) => isValidXid(n));
+  if (valid.length === 0 || !targetBounds) return false;
+
+  const pyUnmax = `
+import ctypes, sys
+x11 = ctypes.cdll.LoadLibrary('libX11.so.6')
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XInternAtom.restype = ctypes.c_ulong
+d = x11.XOpenDisplay(None)
+if d:
+    root = x11.XDefaultRootWindow(d)
+    wm_state = x11.XInternAtom(d, b'_NET_WM_STATE', False)
+    max_v = x11.XInternAtom(d, b'_NET_WM_STATE_MAXIMIZED_VERT', False)
+    max_h = x11.XInternAtom(d, b'_NET_WM_STATE_MAXIMIZED_HORZ', False)
+    class XClientMessageEvent(ctypes.Structure):
+        _fields_ = [('type', ctypes.c_int), ('serial', ctypes.c_ulong), ('send_event', ctypes.c_int),
+                    ('display', ctypes.c_void_p), ('window', ctypes.c_ulong), ('message_type', ctypes.c_ulong),
+                    ('format', ctypes.c_int), ('l', ctypes.c_long * 5), ('pad', ctypes.c_long * 12)]
+    for xid_s in sys.argv[1:]:
+        w = int(xid_s)
+        ev = XClientMessageEvent()
+        ev.type = 33
+        ev.send_event = 1
+        ev.display = d
+        ev.window = w
+        ev.message_type = wm_state
+        ev.format = 32
+        ev.l[0] = 0
+        ev.l[1] = max_v
+        ev.l[2] = max_h
+        ev.l[3] = 1
+        x11.XSendEvent(d, root, False, 0x180000, ctypes.byref(ev))
+    x11.XFlush(d)
+    x11.XCloseDisplay(d)
+`;
+  try {
+    execFileSync('python3', ['-c', pyUnmax, ...valid.map(String)], { timeout: 1500 });
+  } catch {
+    // fallback
+  }
+
+  const count = valid.length;
+  const cols = count === 1 ? 1 : count <= 4 ? 2 : 3;
+  const rows = Math.ceil(count / cols);
+  const gap = 8;
+  const cellW = Math.floor((targetBounds.width - gap * (cols + 1)) / cols);
+  const cellH = Math.floor((targetBounds.height - gap * (rows + 1)) / rows);
+
+  valid.forEach((xid, idx) => {
+    const c = idx % cols;
+    const r = Math.floor(idx / cols);
+    const x = targetBounds.x + gap + c * (cellW + gap);
+    const y = targetBounds.y + gap + r * (cellH + gap);
+    try {
+      execFileSync(
+        'xdotool',
+        [
+          'windowsize',
+          String(xid),
+          String(Math.max(300, cellW)),
+          String(Math.max(200, cellH - 28)),
+          'windowmove',
+          String(xid),
+          String(x),
+          String(y),
+          'windowactivate',
+          String(xid),
+        ],
+        { timeout: 1500 }
+      );
+    } catch {
+      // ignore
+    }
+  });
+
+  return true;
+}
+
+/**
+ * Gracefully close an external terminal session (Antigravity, Codex, Claude Code, or shell)
+ * and return the exact command & directory to resume it natively inside TermDeck.
+ */
+async function releaseExternalForAdoption(extSummary) {
+  // Only auto-execute deterministic, shell-quoted AI session resume commands.
+  // Never blindly re-execute raw unquoted /proc/<pid>/cmdline strings in a shell.
+  const initialCommand =
+    typeof extSummary.resumeCommand === 'string' ? extSummary.resumeCommand : '';
+
+  if (extSummary.cliPid) {
+    try {
+      process.kill(extSummary.cliPid, 'SIGTERM');
+    } catch {
+      // ignore
+    }
+    for (let i = 0; i < 12; i++) {
+      await new Promise((r) => setTimeout(r, 80));
+      try {
+        process.kill(extSummary.cliPid, 0);
+      } catch {
+        break;
+      }
+    }
+  }
+
+  if (isValidXid(extSummary.xid)) {
+    await execFileAsync('xdotool', ['windowclose', String(Number(extSummary.xid))], 1000);
+  }
+  if (extSummary.shellPid) {
+    try {
+      process.kill(extSummary.shellPid, 'SIGHUP');
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    cwd: extSummary.cwd,
+    roleOverride: extSummary.category === 'ai' ? 'ai' : '',
+    initialCommand,
+  };
+}
+
+module.exports = {
+  pollExternalTerminals,
+  acknowledgeExternalTerminal,
+  focusExternalWindow,
+  sendInputToExternalWindow,
+  tileExternalWindowsOnScreen,
+  releaseExternalForAdoption,
+  SAFE_X11_KEYS,
+};

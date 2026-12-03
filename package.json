@@ -1,0 +1,52 @@
+{
+  "name": "termdeck",
+  "version": "1.0.0",
+  "description": "System-adaptive Linux desktop terminal manager and left-docked widget with live AI CLI status tracking (built for Antigravity/agy, extensible to Codex/Claude), Needs-Action queue, and multi-pane grid.",
+  "main": "src/main.js",
+  "bin": {
+    "termdeck": "./bin/termdeck"
+  },
+  "scripts": {
+    "start": "electron .",
+    "start:dock": "electron . --dock-left",
+    "start:rail": "electron . --rail",
+    "test": "node test/verify.js",
+    "install-desktop": "node scripts/install-desktop.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/desastreger/termdeck.git"
+  },
+  "homepage": "https://github.com/desastreger/termdeck#readme",
+  "bugs": {
+    "url": "https://github.com/desastreger/termdeck/issues"
+  },
+  "author": "desastreger",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "terminal",
+    "terminal-manager",
+    "multiplexer",
+    "linux",
+    "x11",
+    "antigravity",
+    "agy",
+    "ai-agents",
+    "cli",
+    "electron",
+    "xterm"
+  ],
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-search": "^0.15.0",
+    "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/xterm": "^5.5.0",
+    "node-pty": "^1.0.0"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0"
+  }
+}

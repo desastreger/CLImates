@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self' mediastream: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';"
+  />
+  <title>TermDeck — Terminal Manager</title>
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Slim Collapsed Left Edge Rail (58px wide mode) -->
+  <nav id="edgeRail" class="edge-rail hidden" aria-label="Docked Terminal Rail">
+    <div class="rail-top">
+      <button
+        id="btnRailExpandDock"
+        class="rail-ctrl-btn rail-expand-btn"
+        title="Expand Left Dock Widget (Ctrl+Alt+Space)"
+      >
+        ▶
+      </button>
+      <button
+        id="btnRailAttentionBadge"
+        class="rail-attention-pill is-clear"
+        title="All terminals clear"
+      >
+        ✓
+      </button>
+      <button
+        id="btnRailQuotaBadge"
+        class="rail-quota-pill health-emerald"
+        title="Plan Quota &amp; Remaining Token Allowance"
+      >
+        <span class="rail-quota-val" id="railQuotaVal">✦ --%</span>
+        <span class="rail-quota-bar"><span id="railQuotaFill" style="width: 100%"></span></span>
+      </button>
+    </div>
+
+    <div id="railTermsList" class="rail-terms-list"></div>
+
+    <div class="rail-bottom">
+      <button
+        id="btnRailNewTerm"
+        class="rail-ctrl-btn"
+        title="New Terminal in Dock"
+      >
+        ＋
+      </button>
+      <button
+        id="btnRailFullWindow"
+        class="rail-ctrl-btn"
+        title="Expand to Full Desktop Window (Ctrl+Shift+L)"
+      >
+        ⤢
+      </button>
+    </div>
+  </nav>
+
+  <!-- Main App Shell (switches seamlessly between .mode-window and .mode-dock) -->
+  <div id="app" class="app-shell mode-window">
+    <!-- Compact Header Bar shown ONLY when Docked on Left -->
+    <header id="dockHeaderBar" class="dock-header hidden">
+      <div class="dock-header-left">
+        <button
+          id="btnDockToRail"
+          class="dock-tool-btn"
+          title="Collapse to Slim Left Edge Rail (Ctrl+Shift+[)"
+        >
+          ◀ Rail
+        </button>
+        <span class="dock-brand-label">TermDeck</span>
+      </div>
+      <div class="dock-header-actions">
+        <button
+          id="btnDockTileOs"
+          class="dock-tool-btn hidden"
+          title="Tile external OS terminal windows neatly beside this dock"
+        >
+          ⊞ Tile
+        </button>
+        <button
+          id="btnDockReserveSpace"
+          class="dock-tool-btn active"
+          title="Push Windows: Reserve left screen space so maximized apps tile beside TermDeck"
+        >
+          🧱 Push
+        </button>
+        <button
+          id="btnDockAlwaysOnTop"
+          class="dock-tool-btn active"
+          title="Keep Docked Widget Always on Top"
+        >
+          📌
+        </button>
+        <button
+          id="btnDockAutoCollapse"
+          class="dock-tool-btn"
+          title="Auto-collapse to Edge Rail when clicking outside TermDeck"
+        >
+          ⚡ Auto
+        </button>
+        <button
+          id="btnUndockWindow"
+          class="dock-tool-btn dock-btn-expand"
+          title="Undock to Full Multi-Pane Desktop App (Ctrl+Shift+L)"
+        >
+          ⤢ Full
+        </button>
+        <button
+          id="btnDockCloseApp"
+          class="dock-tool-btn dock-btn-close"
+          title="Quit TermDeck"
+        >
+          ✕
+        </button>
+      </div>
+    </header>
+
+    <!-- Left Sidebar (or Upper Roster Deck when in Left-Dock mode) -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-brand" id="sidebarBrandHeader">
+        <div class="brand-left">
+          <div class="brand-logo" aria-hidden="true">
+            <span class="logo-dot"></span>
+            <span class="logo-dot dot-accent"></span>
+            <span class="logo-dot"></span>
+            <span class="logo-dot"></span>
+          </div>
+          <div>
+            <h1 class="brand-title">TermDeck</h1>
+            <div class="brand-subtitle" id="workspaceSummaryText">0 terminals</div>
+          </div>
+        </div>
+        <div class="brand-right-btns">
+          <button
+            id="btnNewTerminalTop"
+            class="btn-primary-sm"
+            title="New Terminal in active directory (Ctrl+Shift+T)"
+          >
+            + New
+          </button>
+        </div>
+      </div>
+
+      <!-- Attention Banner -->
+      <div id="attentionBanner" class="attention-banner is-clear">
+        <div class="attention-banner-info">
+          <span class="attention-indicator" id="attentionPulseDot"></span>
+          <span id="attentionBannerText">All clear — nothing waiting</span>
+        </div>
+        <div class="attention-banner-actions">
+          <button
+            id="btnJumpAttention"
+            class="btn-attention-jump hidden"
+            title="Jump to next terminal needing action (Alt+N)"
+          >
+            Jump Next ↵
+          </button>
+          <button
+            id="btnTileAttention"
+            class="btn-icon-xs hidden"
+            title="Bring all terminals needing action into the grid (Alt+Shift+A)"
+          >
+            ⊞
+          </button>
+        </div>
+      </div>
+
+      <!-- Plan Quota & Remaining Token Allowance HUD -->
+      <section id="quotaHudCard" class="quota-hud-card health-emerald" aria-label="Plan Token Allowance">
+        <div
+          id="quotaHudToggle"
+          class="quota-hud-top"
+          title="Click to inspect remaining token allowance &amp; window usage"
+        >
+          <div class="quota-hud-brand">
+            <span id="quotaLiveDot" class="quota-live-dot"></span>
+            <span id="quotaPlanName" class="quota-plan-name">✦ Plan Allowance</span>
+          </div>
+          <div class="quota-hud-actions">
+            <span id="quotaPrimaryEstPill" class="quota-est-pill">Syncing…</span>
+            <button
+              id="btnRefreshQuota"
+              class="quota-icon-btn"
+              type="button"
+              title="Refresh live plan quota from Antigravity backend"
+            >
+              ↻
+            </button>
+            <span id="quotaChevron" class="quota-chevron">▾</span>
+          </div>
+        </div>
+
+        <div class="quota-bars-compact">
+          <div class="quota-meter-row" id="quotaRow5h">
+            <span class="quota-meter-label">5h</span>
+            <div class="quota-meter-track">
+              <div id="quotaFill5h" class="quota-meter-fill health-emerald" style="width: 100%"></div>
+            </div>
+            <span id="quotaStat5h" class="quota-meter-stat">--%</span>
+          </div>
+          <div class="quota-meter-row" id="quotaRowWk">
+            <span class="quota-meter-label">Wk</span>
+            <div class="quota-meter-track">
+              <div id="quotaFillWk" class="quota-meter-fill health-emerald" style="width: 100%"></div>
+            </div>
+            <span id="quotaStatWk" class="quota-meter-stat">--%</span>
+          </div>
+        </div>
+
+        <div id="quotaDetailsDrawer" class="quota-details-drawer hidden"></div>
+      </section>
+
+      <!-- Search & Status Filter Bar -->
+      <div class="sidebar-controls">
+        <div class="search-input-wrap">
+          <span class="search-icon">⌕</span>
+          <input
+            id="sidebarSearchInput"
+            type="text"
+            placeholder="Filter name, CLI, dir... (Ctrl+Shift+P)"
+            autocomplete="off"
+          />
+          <button id="btnClearSearch" class="search-clear hidden" title="Clear filter">✕</button>
+        </div>
+        <div class="filter-pills" role="tablist">
+          <button class="filter-pill active" data-filter="all" id="filterAll">
+            All <span class="pill-count" id="countAll">0</span>
+          </button>
+          <button class="filter-pill" data-filter="action" id="filterAction">
+            Needs Action <span class="pill-count pill-count-amber" id="countAction">0</span>
+          </button>
+          <button class="filter-pill" data-filter="running" id="filterRunning">
+            Running <span class="pill-count" id="countRunning">0</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Scrollable Roster -->
+      <div class="sidebar-lists-scroll">
+        <!-- Pinned Needs Action Section -->
+        <section id="needsActionSection" class="sidebar-section needs-action-section hidden">
+          <div class="section-header">
+            <span class="section-title section-title-amber">⚡ NEEDS ACTION</span>
+            <button
+              id="btnAckAll"
+              class="section-link-btn"
+              title="Mark all alerts as seen"
+            >
+              Dismiss all
+            </button>
+          </div>
+          <div id="needsActionList" class="terminal-card-list"></div>
+        </section>
+
+        <!-- All Terminals -->
+        <section class="sidebar-section">
+          <div class="section-header">
+            <span class="section-title">TERMINALS (INGESTED + LOCAL)</span>
+            <button
+              id="btnRescanExternal"
+              class="section-link-btn"
+              title="Re-scan open OS terminals now"
+            >
+              ↻ Sync OS
+            </button>
+          </div>
+          <div id="allTerminalsList" class="terminal-card-list"></div>
+        </section>
+      </div>
+
+      <!-- Quick Launch Presets Footer -->
+      <div class="sidebar-footer">
+        <div class="section-header">
+          <span class="section-title">QUICK LAUNCH CLI PRESETS</span>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <button
+              id="btnDockNewTermQuick"
+              class="section-link-btn dock-only-inline"
+              title="New Shell Terminal (Ctrl+Shift+T)"
+            >
+              + Term
+            </button>
+            <button
+              id="btnAddPreset"
+              class="section-link-btn"
+              title="Create a custom CLI launcher preset"
+            >
+              + Custom
+            </button>
+          </div>
+        </div>
+        <div id="presetsBar" class="presets-grid"></div>
+      </div>
+    </aside>
+
+    <!-- Draggable Horizontal Split Bar (visible in Left-Dock mode) -->
+    <div id="dockSplitter" class="dock-splitter hidden" title="Drag to resize roster vs live console">
+      <div class="dock-splitter-left">
+        <span class="dock-splitter-grip">⋯</span>
+        <span class="dock-splitter-label">LIVE CONSOLE</span>
+      </div>
+      <div class="dock-splitter-actions">
+        <button
+          id="btnDockStackToggle"
+          class="dock-mini-btn"
+          title="Switch between 1 or 2 stacked live terminals inside the dock"
+        >
+          1 Pane
+        </button>
+        <button
+          id="btnDockToggleConsole"
+          class="dock-mini-btn"
+          title="Show / Hide live terminal console in dock"
+        >
+          ▾ Hide
+        </button>
+      </div>
+    </div>
+
+    <!-- Main Workspace Column -->
+    <main id="workspaceMain" class="workspace-main">
+      <!-- Top Workspace Toolbar (Full Window Mode Titlebar + Controls) -->
+      <header id="windowTopbar" class="topbar">
+        <div class="topbar-group no-drag">
+          <button
+            id="btnToggleSidebar"
+            class="toolbar-btn"
+            title="Toggle Sidebar (Ctrl+Shift+B)"
+          >
+            ☰
+          </button>
+          <button
+            id="btnDockLeft"
+            class="toolbar-btn toolbar-btn-dock"
+            title="Snap as Left-Docked Desktop Widget (Ctrl+Shift+L)"
+          >
+            ◧ Dock Left
+          </button>
+          <div class="toolbar-divider"></div>
+          <span class="toolbar-label">Grid:</span>
+          <div class="layout-switcher" id="layoutSwitcher">
+            <button class="layout-btn" data-layout="1x1" title="Single Focus (1×1)">1×1</button>
+            <button class="layout-btn" data-layout="1x2" title="Side-by-Side Split (1×2)">1×2</button>
+            <button class="layout-btn" data-layout="2x1" title="Stacked Split (2×1)">2×1</button>
+            <button class="layout-btn" data-layout="2x2" title="Quad Grid (2×2)">2×2</button>
+            <button class="layout-btn" data-layout="2x3" title="6-Pane Grid (2×3)">2×3</button>
+            <button class="layout-btn" data-layout="auto" title="Auto-Fit All Pinned Terminals">Auto</button>
+          </div>
+        </div>
+
+        <div class="topbar-drag-spacer"></div>
+
+        <div class="topbar-group no-drag">
+          <button
+            id="btnShowActionGrid"
+            class="toolbar-btn toolbar-btn-accent hidden"
+            title="Place all terminals needing action into the grid (Alt+Shift+A)"
+          >
+            ⚡ Show Action
+          </button>
+          <button
+            id="btnTopTileOs"
+            class="toolbar-btn hidden"
+            title="Tile external OS terminal windows neatly on screen"
+          >
+            ⊞ Tile OS Windows
+          </button>
+          <button
+            id="btnTopQuotaPill"
+            class="toolbar-btn toolbar-quota-pill"
+            title="Plan Quota &amp; Remaining Token Allowance (click to inspect)"
+          >
+            <span id="topQuotaDot" class="quota-top-dot health-emerald"></span>
+            <span id="topQuotaText">✦ --%</span>
+          </button>
+          <button
+            id="btnNewInFolder"
+            class="toolbar-btn"
+            title="Open terminal in a chosen folder..."
+          >
+            📁 Folder
+          </button>
+          <button
+            id="btnQuickSwitcher"
+            class="toolbar-btn"
+            title="Quick Jump / Command Palette (Ctrl+Shift+P)"
+          >
+            ⌘ Jump
+          </button>
+          <button
+            id="btnToggleNotif"
+            class="toolbar-btn active"
+            title="Toggle OS Desktop Notifications when unfocused"
+          >
+            🔔
+          </button>
+          <button
+            id="btnToggleSound"
+            class="toolbar-btn"
+            title="Toggle subtle alert chime when a background CLI needs action"
+          >
+            🔈
+          </button>
+          <button
+            id="btnCycleTheme"
+            class="toolbar-btn"
+            title="Appearance: System (follows OS theme)"
+          >
+            ◐
+          </button>
+          <button
+            id="btnHelpModal"
+            class="toolbar-btn"
+            title="Keyboard Shortcuts & Status Guide"
+          >
+            ?
+          </button>
+
+          <div class="toolbar-divider"></div>
+
+          <!-- Frameless Desktop Window Controls -->
+          <div class="window-controls">
+            <button id="btnWinMin" class="win-ctrl-btn" title="Minimize">—</button>
+            <button id="btnWinMax" class="win-ctrl-btn" title="Maximize / Restore">□</button>
+            <button id="btnWinClose" class="win-ctrl-btn win-ctrl-close" title="Quit TermDeck">✕</button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Zoomed Mode Banner -->
+      <div id="zoomBanner" class="zoom-banner hidden">
+        <span id="zoomBannerLabel">Maximized Pane</span>
+        <button id="btnExitZoom" class="zoom-exit-btn">
+          Restore Grid (Ctrl+Shift+Enter)
+        </button>
+      </div>
+
+      <!-- Multi-Pane Terminal Grid -->
+      <section id="terminalGrid" class="terminal-grid layout-1x2"></section>
+
+      <!-- Hidden Parking Container -->
+      <div id="xtermParking" class="xterm-parking" aria-hidden="true"></div>
+    </main>
+
+    <!-- Right-Edge Drag Width Resizer for Left-Dock Mode -->
+    <div
+      id="dockRightResizer"
+      class="dock-right-resizer hidden"
+      title="Drag to widen or narrow Left Dock"
+    ></div>
+
+    <!-- 8-Edge Frameless Window Resize Handles (active only in floating Full Window mode) -->
+    <div class="win-resize-handle res-n" data-edge="n"></div>
+    <div class="win-resize-handle res-s" data-edge="s"></div>
+    <div class="win-resize-handle res-e" data-edge="e"></div>
+    <div class="win-resize-handle res-w" data-edge="w"></div>
+    <div class="win-resize-handle res-ne" data-edge="ne"></div>
+    <div class="win-resize-handle res-nw" data-edge="nw"></div>
+    <div class="win-resize-handle res-se" data-edge="se"></div>
+    <div class="win-resize-handle res-sw" data-edge="sw"></div>
+  </div>
+
+  <!-- Color & Role Popover Menu -->
+  <div id="appearancePopover" class="popover-menu hidden">
+    <div class="popover-title">Color Accent</div>
+    <div id="popoverColors" class="color-swatches"></div>
+    <div class="popover-title">Terminal Role (Status Heuristics)</div>
+    <div id="popoverRoles" class="role-options"></div>
+  </div>
+
+  <!-- Quick Switcher / Command Palette Modal -->
+  <div id="paletteOverlay" class="modal-overlay hidden">
+    <div class="palette-modal">
+      <div class="palette-input-row">
+        <span class="palette-icon">⌘</span>
+        <input
+          id="paletteInput"
+          type="text"
+          placeholder="Jump to terminal by name, CLI, status, directory, or note..."
+          autocomplete="off"
+        />
+        <span class="kbd-hint">ESC</span>
+      </div>
+      <div id="paletteResults" class="palette-results"></div>
+    </div>
+  </div>
+
+  <!-- Custom Preset Modal -->
+  <div id="presetModalOverlay" class="modal-overlay hidden">
+    <div class="dialog-modal">
+      <div class="dialog-header">
+        <h3>New Quick-Launch Preset</h3>
+        <button id="btnClosePresetModal" class="btn-icon-xs">✕</button>
+      </div>
+      <form id="presetForm" class="dialog-body">
+        <label class="form-field">
+          <span>Label</span>
+          <input id="presetNameInput" type="text" placeholder="e.g., API Claude Agent" required />
+        </label>
+        <label class="form-field">
+          <span>Command to Run (leave blank for plain shell)</span>
+          <input id="presetCmdInput" type="text" placeholder="e.g., claude  or  npm run dev" />
+        </label>
+        <div class="form-field">
+          <span>Working Directory (optional — blank uses active terminal's directory)</span>
+          <div class="input-with-btn">
+            <input id="presetCwdInput" type="text" placeholder="~/Documents/my-project" />
+            <button type="button" id="btnPickPresetDir" class="toolbar-btn">Browse...</button>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <label class="form-field">
+            <span>Role</span>
+            <select id="presetRoleInput">
+              <option value="">Auto-detect</option>
+              <option value="ai">🤖 AI Coding CLI</option>
+              <option value="server">⚡ Dev Server</option>
+              <option value="build">🔨 Build / Test</option>
+              <option value="ops">🛡 Ops / SSH</option>
+              <option value="shell">🐚 Shell</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span>Tag Accent</span>
+            <select id="presetColorInput">
+              <option value="system">System Default</option>
+              <option value="blue">Blue</option>
+              <option value="emerald">Green</option>
+              <option value="amber">Amber</option>
+              <option value="rose">Red</option>
+              <option value="violet">Purple</option>
+              <option value="cyan">Teal</option>
+              <option value="slate">Neutral</option>
+            </select>
+          </label>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" id="btnCancelPreset" class="toolbar-btn">Cancel</button>
+          <button type="submit" class="btn-primary-sm">Save Preset</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Shortcuts & Guide Modal -->
+  <div id="helpModalOverlay" class="modal-overlay hidden">
+    <div class="dialog-modal dialog-wide">
+      <div class="dialog-header">
+        <h3>TermDeck — Shortcuts, Left Dock &amp; Status Guide</h3>
+        <button id="btnCloseHelpModal" class="btn-icon-xs">✕</button>
+      </div>
+      <div class="dialog-body help-grid">
+        <div>
+          <h4>Keyboard Shortcuts</h4>
+          <ul class="shortcut-list">
+            <li><kbd>Ctrl + Alt + Space</kbd> <span>Global OS hotkey: Toggle / Jump to Action</span></li>
+            <li><kbd>Ctrl + Shift + L</kbd> <span>Toggle <b>Left-Docked Widget</b> ↔ <b>Full App</b></span></li>
+            <li><kbd>Ctrl + Shift + [</kbd> <span>Collapse Dock ↔ Slim <b>Left Edge Rail</b></span></li>
+            <li><kbd>Alt + N</kbd> <span>Jump to next <b>Needs Action</b> terminal</span></li>
+            <li><kbd>Alt + Shift + A</kbd> <span>Tile all <b>Needs Action</b> terminals</span></li>
+            <li><kbd>Ctrl + Shift + P</kbd> <span>Quick Switcher / Search all terminals</span></li>
+            <li><kbd>Ctrl + Shift + T</kbd> <span>New terminal (same working directory)</span></li>
+            <li><kbd>Ctrl + Shift + D</kbd> <span>Duplicate active terminal &amp; directory</span></li>
+            <li><kbd>Ctrl + Shift + Enter</kbd> <span>Zoom / Maximize active pane</span></li>
+            <li><kbd>Alt + Shift + ← / →</kbd> <span>Shuffle active pane left / right</span></li>
+            <li><kbd>F2</kbd> <span>Rename active terminal</span></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Left-Dock Widget Modes</h4>
+          <ul class="status-guide-list">
+            <li>
+              <span class="guide-badge badge-cyan">◧ Left-Docked Widget</span>
+              <p>Snaps to your monitor's left edge with your status-sorted terminal roster on top and a live interactive terminal console below. Drag its right edge to adjust width.</p>
+            </li>
+            <li>
+              <span class="guide-badge badge-emerald">🧱 Push Windows (EWMH Strut)</span>
+              <p>Reserves desktop workarea on X11 so your browser &amp; IDE automatically tile beside TermDeck without getting covered. Toggle off to float over windows.</p>
+            </li>
+            <li>
+              <span class="guide-badge badge-amber">◀ Slim Edge Rail (58px)</span>
+              <p>Collapses into a narrow vertical icon strip showing color-coded CLI badges and pulsing <b>⚡ Needs Action</b> dots. Click any icon to pop open that terminal.</p>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="../../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
+  <script src="../../node_modules/@xterm/addon-search/lib/addon-search.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

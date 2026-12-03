@@ -3,13 +3,11 @@
 (() => {
   const ACCENT_PALETTE = [
     { id: 'system', hex: '', label: 'System Default' },
-    { id: 'blue', hex: '#3b82f6', label: 'Blue' },
-    { id: 'emerald', hex: '#10b981', label: 'Green' },
-    { id: 'amber', hex: '#d97706', label: 'Amber' },
-    { id: 'rose', hex: '#e11d48', label: 'Red' },
-    { id: 'violet', hex: '#7c3aed', label: 'Purple' },
-    { id: 'cyan', hex: '#0891b2', label: 'Teal' },
-    { id: 'slate', hex: '#71717a', label: 'Neutral' },
+    { id: 'blue', hex: '#3465a4', label: 'Blue' },
+    { id: 'emerald', hex: '#4e9a06', label: 'Green' },
+    { id: 'amber', hex: '#f57900', label: 'Orange' },
+    { id: 'rose', hex: '#cc0000', label: 'Red' },
+    { id: 'slate', hex: '#888a85', label: 'Neutral' },
   ];
 
   function escapeHtml(val) {
@@ -114,6 +112,9 @@
     dockConsoleOpen: true,
     dockStacked: false,
     isMaximized: false,
+    isWindowFocused: true,
+    doubleClickTitlebar: 'maximize',
+    middleClickTitlebar: 'none',
     zoomedTermId: null,
     focusedTermId: null,
     sidebarFilter: 'all',
@@ -210,9 +211,14 @@
     btnCycleTheme: document.getElementById('btnCycleTheme'),
     btnHelpModal: document.getElementById('btnHelpModal'),
 
-    btnWinMin: document.getElementById('btnWinMin'),
-    btnWinMax: document.getElementById('btnWinMax'),
-    btnWinClose: document.getElementById('btnWinClose'),
+    windowTopbar: document.getElementById('windowTopbar'),
+    sidebarBrandHeader: document.getElementById('sidebarBrandHeader'),
+    topbarTitleSpacer: document.getElementById('topbarTitleSpacer'),
+    topbarTitleText: document.getElementById('topbarTitleText'),
+    topbarRightDivider: document.getElementById('topbarRightDivider'),
+    windowControlsLeft: document.getElementById('windowControlsLeft'),
+    windowControlsRight: document.getElementById('windowControlsRight'),
+    helpSystemProfileText: document.getElementById('helpSystemProfileText'),
 
     zoomBanner: document.getElementById('zoomBanner'),
     zoomBannerLabel: document.getElementById('zoomBannerLabel'),
@@ -255,41 +261,121 @@
     return prefersDark ? FALLBACK_XTERM_DARK : FALLBACK_XTERM_LIGHT;
   }
 
+  function getActiveXtermOptions() {
+    const opts = (state.themeState && state.themeState.xtermOptions) || {};
+    return {
+      fontFamily: opts.fontFamily || "'DejaVu Sans Mono', 'Ubuntu Mono', monospace",
+      fontSize: opts.fontSize || 13,
+      cursorBlink: opts.cursorBlink !== false,
+      cursorStyle: opts.cursorStyle || 'block',
+    };
+  }
+
+  function renderWindowControls(windowControls) {
+    const wc = windowControls || { left: [], right: ['minimize', 'maximize', 'close'] };
+    const leftList = Array.isArray(wc.left) ? wc.left : [];
+    const rightList = Array.isArray(wc.right) ? wc.right : [];
+
+    const buildBtn = (action) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `win-ctrl-btn${action === 'close' ? ' win-ctrl-close' : ''}`;
+      btn.dataset.winAction = action;
+      if (action === 'minimize') {
+        btn.textContent = '—';
+        btn.title = 'Minimize';
+      } else if (action === 'maximize') {
+        btn.textContent = state.isMaximized ? '❐' : '□';
+        btn.title = 'Maximize / Restore';
+      } else if (action === 'close') {
+        btn.textContent = '✕';
+        btn.title = 'Quit TermDeck';
+      }
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        window.termdeck.windowControl(action);
+      });
+      return btn;
+    };
+
+    if (dom.windowControlsLeft) {
+      dom.windowControlsLeft.innerHTML = '';
+      for (const act of leftList) dom.windowControlsLeft.appendChild(buildBtn(act));
+      dom.windowControlsLeft.classList.toggle('hidden', leftList.length === 0);
+    }
+    if (dom.windowControlsRight) {
+      dom.windowControlsRight.innerHTML = '';
+      for (const act of rightList) dom.windowControlsRight.appendChild(buildBtn(act));
+      dom.windowControlsRight.classList.toggle('hidden', rightList.length === 0);
+    }
+    if (dom.topbarRightDivider) {
+      dom.topbarRightDivider.classList.toggle('hidden', rightList.length === 0);
+    }
+  }
+
   function applySystemTheme(themeState) {
     if (!themeState || typeof themeState !== 'object') return;
     state.themeState = themeState;
     state.themePreference = themeState.preference || state.themePreference || 'system';
+    if (themeState.doubleClickTitlebar) state.doubleClickTitlebar = themeState.doubleClickTitlebar;
+    if (themeState.middleClickTitlebar) state.middleClickTitlebar = themeState.middleClickTitlebar;
 
     const root = document.documentElement;
     root.dataset.theme = themeState.mode === 'dark' ? 'dark' : 'light';
+    root.dataset.de = themeState.de || 'gtk';
     if (themeState.cssVars && typeof themeState.cssVars === 'object') {
       for (const [k, v] of Object.entries(themeState.cssVars)) {
         root.style.setProperty(k, v);
       }
     }
 
+    if (dom.topbarTitleSpacer) {
+      const align = themeState.titleAlignment || 'center';
+      dom.topbarTitleSpacer.classList.toggle('align-left', align === 'left');
+      dom.topbarTitleSpacer.classList.toggle('align-right', align === 'right');
+    }
+
+    renderWindowControls(themeState.windowControls);
+
+    const summaryStr = themeState.profileSummary || `${themeState.mode} theme`;
     if (dom.btnCycleTheme) {
       const pref = state.themePreference;
       dom.btnCycleTheme.textContent = pref === 'light' ? '☀' : pref === 'dark' ? '☾' : '◐';
       dom.btnCycleTheme.classList.toggle('active', pref !== 'system');
-      const label =
-        pref === 'system'
-          ? `System (${themeState.mode})`
-          : pref === 'light'
-            ? 'Light'
-            : 'Dark';
-      dom.btnCycleTheme.title = `Appearance: ${label} — click to cycle (System / Light / Dark)`;
+      const modeName =
+        pref === 'system' ? `System (${summaryStr})` : pref === 'light' ? 'Light' : 'Dark';
+      dom.btnCycleTheme.title = `Appearance: ${modeName}\nClick to cycle (System / Light / Dark)`;
+    }
+
+    if (dom.helpSystemProfileText) {
+      const winRad = (themeState.cssVars && themeState.cssVars['--radius-control']) || '3px';
+      dom.helpSystemProfileText.textContent = `Active desktop profile: ${summaryStr} · ${winRad} widget corners · ${themeState.accent} accent.`;
     }
 
     const nextXterm = getActiveXtermTheme();
+    const xOpts = getActiveXtermOptions();
+    let needsRefit = false;
     for (const rec of state.terminals.values()) {
       if (rec.xterm) {
         try {
           rec.xterm.options.theme = nextXterm;
+          if (rec.xterm.options.fontFamily !== xOpts.fontFamily) {
+            rec.xterm.options.fontFamily = xOpts.fontFamily;
+            needsRefit = true;
+          }
+          if (rec.xterm.options.fontSize !== xOpts.fontSize) {
+            rec.xterm.options.fontSize = xOpts.fontSize;
+            needsRefit = true;
+          }
+          rec.xterm.options.cursorBlink = xOpts.cursorBlink;
+          rec.xterm.options.cursorStyle = xOpts.cursorStyle;
         } catch {
           // ignore
         }
       }
+    }
+    if (needsRefit) {
+      setTimeout(fitAllVisible, 40);
     }
   }
 
@@ -787,6 +873,7 @@
     dom.app.classList.toggle('mode-dock', isDock);
     dom.app.classList.toggle('mode-window', !isDock);
     dom.app.classList.toggle('is-maximized', Boolean(state.isMaximized && !isDock));
+    dom.app.classList.toggle('is-unfocused', !state.isWindowFocused);
     dom.app.classList.toggle('dock-console-closed', Boolean(isDock && !state.dockConsoleOpen));
 
     dom.dockHeaderBar.classList.toggle('hidden', !isDock);
@@ -810,7 +897,9 @@
     } else {
       dom.sidebar.style.height = '';
       dom.sidebar.classList.toggle('collapsed', state.sidebarCollapsed);
-      dom.btnWinMax.textContent = state.isMaximized ? '❐' : '□';
+      for (const maxBtn of document.querySelectorAll('[data-win-action="maximize"]')) {
+        maxBtn.textContent = state.isMaximized ? '❐' : '□';
+      }
     }
 
     renderGridStructureIfNeeded();
@@ -893,7 +982,8 @@
         .filter((rec) => rec && !rec.isExternal)
         .map((rec) => ({
           customTitle: rec.customTitle || '',
-          color: rec.color,
+          color: rec.colorPinned ? rec.color : 'system',
+          colorPinned: Boolean(rec.colorPinned && rec.color !== 'system'),
           note: rec.note || '',
           roleOverride: rec.roleOverride || '',
           cwd: rec.summary.cwd || state.homeDir,
@@ -904,7 +994,8 @@
         if (rec.isExternal && rec.summary.cwd) {
           state.externalCustomMeta[rec.summary.cwd] = {
             customTitle: rec.customTitle || '',
-            color: rec.color,
+            color: rec.colorPinned ? rec.color : 'system',
+            colorPinned: Boolean(rec.colorPinned && rec.color !== 'system'),
             note: rec.note || '',
           };
         }
@@ -1328,7 +1419,8 @@
           extViewMode: defaultMode,
           mediaStream: null,
           customTitle: savedMeta.customTitle || '',
-          color: savedMeta.color || pickNextAccent(),
+          color: savedMeta.colorPinned ? savedMeta.color || 'system' : 'system',
+          colorPinned: Boolean(savedMeta.colorPinned),
           note: savedMeta.note || '',
           roleOverride: '',
           searchOpen: false,
@@ -1372,6 +1464,7 @@
       state.launchCwd ||
       state.homeDir;
     const color = opts.color || pickNextAccent();
+    const colorPinned = Boolean(opts.colorPinned && color !== 'system');
     const customTitle = opts.customTitle || '';
     const note = opts.note || '';
     const roleOverride = opts.roleOverride || '';
@@ -1382,12 +1475,13 @@
     hostEl.id = `xhost-${id}`;
     dom.xtermParking.appendChild(hostEl);
 
+    const xOpts = getActiveXtermOptions();
     const xterm = new window.Terminal({
-      cursorBlink: true,
-      cursorStyle: 'block',
-      fontSize: 13,
-      lineHeight: 1.22,
-      fontFamily: "'JetBrains Mono', 'Fira Code', 'Ubuntu Mono', 'DejaVu Sans Mono', monospace",
+      cursorBlink: xOpts.cursorBlink,
+      cursorStyle: xOpts.cursorStyle,
+      fontSize: xOpts.fontSize,
+      lineHeight: 1.2,
+      fontFamily: xOpts.fontFamily,
       scrollback: 6000,
       allowProposedApi: true,
       theme: getActiveXtermTheme(),
@@ -1458,6 +1552,7 @@
       isExternal: false,
       customTitle,
       color,
+      colorPinned,
       note,
       roleOverride,
       searchOpen: false,
@@ -2680,6 +2775,7 @@
       sw.title = c.label;
       sw.addEventListener('click', () => {
         rec.color = c.id;
+        rec.colorPinned = c.id !== 'system';
         updatePaneHeaderInPlace(termId);
         scheduleSidebarRender();
         scheduleSaveWorkspace();
@@ -3003,9 +3099,33 @@
       window.termdeck.setWindowMode('window');
     });
 
-    dom.btnWinMin.addEventListener('click', () => window.termdeck.windowControl('minimize'));
-    dom.btnWinMax.addEventListener('click', () => window.termdeck.windowControl('maximize'));
-    dom.btnWinClose.addEventListener('click', () => window.termdeck.windowControl('close'));
+    renderWindowControls(
+      (state.themeState && state.themeState.windowControls) || {
+        left: [],
+        right: ['minimize', 'maximize', 'close'],
+      }
+    );
+
+    const handleTitlebarGesture = (actionName) => {
+      if (!actionName || actionName === 'none' || state.windowMode !== 'window') return;
+      if (actionName === 'maximize' || actionName === 'minimize' || actionName === 'lower') {
+        window.termdeck.windowControl(actionName);
+      }
+    };
+
+    for (const dragZone of [dom.windowTopbar, dom.sidebarBrandHeader]) {
+      if (!dragZone) continue;
+      dragZone.addEventListener('dblclick', (e) => {
+        if (e.target.closest('button, input, select, .no-drag')) return;
+        handleTitlebarGesture(state.doubleClickTitlebar);
+      });
+      dragZone.addEventListener('auxclick', (e) => {
+        if (e.button !== 1) return;
+        if (e.target.closest('button, input, select, .no-drag')) return;
+        e.preventDefault();
+        handleTitlebarGesture(state.middleClickTitlebar);
+      });
+    }
 
     for (const pill of document.querySelectorAll('.filter-pill')) {
       pill.addEventListener('click', () => {
@@ -3279,6 +3399,7 @@
       if (typeof ws.dockSplitRatio === 'number') state.dockSplitRatio = ws.dockSplitRatio;
       if (typeof ws.dockConsoleOpen === 'boolean') state.dockConsoleOpen = ws.dockConsoleOpen;
       state.isMaximized = Boolean(ws.isMaximized);
+      if (typeof ws.isFocused === 'boolean') state.isWindowFocused = ws.isFocused;
       syncWindowModeUi();
     });
 
@@ -3396,7 +3517,8 @@
         const item = saved[i];
         await createNewTerminal({
           customTitle: item.customTitle || '',
-          color: item.color || undefined,
+          color: item.colorPinned ? item.color || 'system' : 'system',
+          colorPinned: Boolean(item.colorPinned),
           note: item.note || '',
           roleOverride: item.roleOverride || '',
           cwd: item.cwd || state.homeDir,

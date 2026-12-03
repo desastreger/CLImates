@@ -13,7 +13,7 @@ const {
   analyzeCodexSession,
   shellQuote,
 } = require('../src/cli-intelligence');
-const { resolveSystemThemeState } = require('../src/system-theme');
+const { resolveSystemThemeState, parseWindowControls } = require('../src/system-theme');
 const {
   getPaths: getQuotaPaths,
   ensureAntigravityStatuslineHook,
@@ -466,7 +466,7 @@ async function testQuotaAllowanceTracker() {
 }
 
 async function testSystemThemeAdaptation() {
-  console.log('2e. Testing System Theme adaptation (Light & Dark + OS Accent)...');
+  console.log('2e. Testing Linux Desktop Environment, GTK/WM shape, fonts, & colors...');
   const lightTheme = await resolveSystemThemeState({
     nativeTheme: { shouldUseDarkColors: false },
     themePreference: 'light',
@@ -475,6 +475,8 @@ async function testSystemThemeAdaptation() {
   assert.strictEqual(lightTheme.isDark, false);
   assert(lightTheme.cssVars['--bg-pane'].startsWith('#'), 'Expected hex light --bg-pane');
   assert.strictEqual(lightTheme.xtermTheme.background, lightTheme.bgPane);
+  assert(lightTheme.xtermOptions && lightTheme.xtermOptions.fontFamily, 'Expected monospace font');
+  assert(lightTheme.cssVars['--radius-control'], 'Expected widget corner radius token');
 
   const darkTheme = await resolveSystemThemeState({
     nativeTheme: { shouldUseDarkColors: true },
@@ -484,7 +486,35 @@ async function testSystemThemeAdaptation() {
   assert.strictEqual(darkTheme.isDark, true);
   assert.notStrictEqual(lightTheme.bgPane, darkTheme.bgPane);
   assert.strictEqual(darkTheme.xtermTheme.background, darkTheme.bgPane);
-  console.log(`   ✓ System theme tokens verified (OS accent: ${lightTheme.accent})`);
+
+  // Verify window decoration layout parsing across XFCE, GNOME, Left-side, KDE, & Tiling WMs
+  const xfceWc = parseWindowControls(
+    { decorationLayout: 'menu:minimize,maximize,close' },
+    { de: 'xfce' },
+    {}
+  );
+  assert.deepStrictEqual(xfceWc, { left: [], right: ['minimize', 'maximize', 'close'] });
+
+  const gnomeWc = parseWindowControls({ decorationLayout: 'appmenu:close' }, { de: 'gnome' }, {});
+  assert.deepStrictEqual(gnomeWc, { left: [], right: ['close'] });
+
+  const leftWc = parseWindowControls(
+    { decorationLayout: 'close,minimize,maximize:menu' },
+    { de: 'gtk' },
+    {}
+  );
+  assert.deepStrictEqual(leftWc, { left: ['close', 'minimize', 'maximize'], right: [] });
+
+  const tilingWc = parseWindowControls(
+    { decorationLayout: 'menu:minimize,maximize,close' },
+    { de: 'tiling' },
+    {}
+  );
+  assert.deepStrictEqual(tilingWc, { left: [], right: [] });
+
+  console.log(
+    `   ✓ Linux DE profile verified (${lightTheme.profileSummary} · accent ${lightTheme.accent})`
+  );
 }
 
 async function testElectronSmoke() {

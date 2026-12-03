@@ -44,11 +44,12 @@ Want to improve support for **GPT/Codex, Claude, or your favorite CLI**? Check o
 
 ## Key Features
 
-### 1. Adapts to Your System Theme (Light & Dark)
-Instead of forcing a custom neon or dark-only palette, TermDeck adapts automatically to your OS appearance:
-- **Native Light & Dark Mode**: Follows your desktop's Light/Dark preference (`nativeTheme` + XDG/GTK settings) and updates live—including re-theming active `xterm.js` panes on the fly without losing scrollback.
-- **Desktop Accent & Surface Harmonization**: Reads your active Linux GTK3 `StyleContext` / GNOME / KDE accent color so focus rings, active controls, and terminal cursors match the rest of your desktop, with neutral surfaces and semantic status indicators only when attention is needed.
-- **Quick Override**: Cycle `System (Auto)` → `Light` → `Dark` anytime via the `◐` button in the toolbar.
+### 1. Adapts to Your Linux Desktop Environment, Fonts, & Window Shape
+Instead of bringing its own colors, fonts, or hardcoded web styling, TermDeck inspects your active Linux desktop environment (`XFCE`, `GNOME`, `KDE Plasma`, `COSMIC`, `Cinnamon`, `MATE`, or tiling WMs like `i3`/`Sway`/`Hyprland`) and shapes itself to match:
+- **Authentic Toolkit Colors**: Reads your live GTK3 `StyleContext` / KDE `kdeglobals` colors (`theme_bg_color`, `theme_base_color`, `theme_text_color`, `theme_selected_bg_color`, `borders`, `warning_color`, `error_color`, `success_color`, and unfocused `wm_unfocused_title` dimming), plus `/etc/os-release` distro fallbacks and custom `xfce4-terminal` palettes for `xterm.js`.
+- **System Fonts, DPI, & Cursor Behavior**: Reads your OS UI font and monospace font (`gtk-font-name`, `xfconf`, `gsettings`, `kdeglobals`), resolves aliases like `Sans` and `Monospace` to concrete installed fonts via Fontconfig (`fc-match`), scales by `gtk-xft-dpi` / `text-scaling-factor`, and syncs `gtk-cursor-blink` & cursor shape directly into `xterm.js`.
+- **Native Widget Radii & Window Manager Controls**: Reads GTK widget `border-radius` (e.g., `0px` window & `3px` tactile buttons on XFCE `Greybird`, `12px`/`7px` rounded chrome on GNOME Libadwaita, `4px` on KDE Breeze, `0px` sharp edges on tiling WMs), places `minimize`/`maximize`/`close` buttons on the left or right per `gtk-decoration-layout` / `xfwm4` / `kwinrc` (or hides them on tiling WMs), and honors WM titlebar double-click and middle-click actions (`maximize`, `minimize`, `lower`).
+- **Live Reactivity**: Watches your GTK, Xfconf, KDE, and COSMIC config directories so switching themes or fonts in System Settings updates TermDeck live without restarting.
 
 ### 2. Three Seamless Desktop Modes
 Switch anytime with one click or shortcut without interrupting running processes:

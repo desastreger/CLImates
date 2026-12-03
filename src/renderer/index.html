@@ -327,6 +327,7 @@
       <!-- Top Workspace Toolbar (Full Window Mode Titlebar + Controls) -->
       <header id="windowTopbar" class="topbar">
         <div class="topbar-group no-drag">
+          <div id="windowControlsLeft" class="window-controls win-controls-left hidden"></div>
           <button
             id="btnToggleSidebar"
             class="toolbar-btn"
@@ -353,7 +354,9 @@
           </div>
         </div>
 
-        <div class="topbar-drag-spacer"></div>
+        <div id="topbarTitleSpacer" class="topbar-drag-spacer">
+          <span id="topbarTitleText" class="topbar-title-text">TermDeck</span>
+        </div>
 
         <div class="topbar-group no-drag">
           <button
@@ -421,13 +424,13 @@
             ?
           </button>
 
-          <div class="toolbar-divider"></div>
+          <div id="topbarRightDivider" class="toolbar-divider"></div>
 
-          <!-- Frameless Desktop Window Controls -->
-          <div class="window-controls">
-            <button id="btnWinMin" class="win-ctrl-btn" title="Minimize">—</button>
-            <button id="btnWinMax" class="win-ctrl-btn" title="Maximize / Restore">□</button>
-            <button id="btnWinClose" class="win-ctrl-btn win-ctrl-close" title="Quit TermDeck">✕</button>
+          <!-- Desktop-Adaptive Window Controls (ordered per GTK/WM layout) -->
+          <div id="windowControlsRight" class="window-controls">
+            <button id="btnWinMin" class="win-ctrl-btn" data-win-action="minimize" title="Minimize">—</button>
+            <button id="btnWinMax" class="win-ctrl-btn" data-win-action="maximize" title="Maximize / Restore">□</button>
+            <button id="btnWinClose" class="win-ctrl-btn win-ctrl-close" data-win-action="close" title="Quit TermDeck">✕</button>
           </div>
         </div>
       </header>
@@ -526,15 +529,13 @@
             </select>
           </label>
           <label class="form-field">
-            <span>Tag Accent</span>
+            <span>Tag Dot (Optional)</span>
             <select id="presetColorInput">
               <option value="system">System Default</option>
               <option value="blue">Blue</option>
               <option value="emerald">Green</option>
-              <option value="amber">Amber</option>
+              <option value="amber">Orange</option>
               <option value="rose">Red</option>
-              <option value="violet">Purple</option>
-              <option value="cyan">Teal</option>
               <option value="slate">Neutral</option>
             </select>
           </label>
@@ -584,7 +585,11 @@
             </li>
             <li>
               <span class="guide-badge badge-amber">◀ Slim Edge Rail (58px)</span>
-              <p>Collapses into a narrow vertical icon strip showing color-coded CLI badges and pulsing <b>⚡ Needs Action</b> dots. Click any icon to pop open that terminal.</p>
+              <p>Collapses into a narrow vertical icon strip showing CLI badges and pulsing <b>⚡ Needs Action</b> dots. Click any icon to pop open that terminal.</p>
+            </li>
+            <li>
+              <span class="guide-badge badge-cyan">◐ Linux Desktop Adaptation</span>
+              <p id="helpSystemProfileText">Follows your Linux desktop environment, GTK/Qt colors, widget radii, window controls, and Fontconfig UI/monospace fonts.</p>
             </li>
           </ul>
         </div>

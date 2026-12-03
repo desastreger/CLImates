@@ -26,7 +26,7 @@ const { pathToFileURL } = require('url');
 const { inspectTerminalProcess } = require('./proc-inspector');
 const { TerminalStatusTracker } = require('./status-engine');
 const { inspectMainCliForShell } = require('./cli-intelligence');
-const { resolveSystemThemeState } = require('./system-theme');
+const { resolveSystemThemeState, watchDesktopSettings } = require('./system-theme');
 const {
   getPaths: getQuotaPaths,
   ensureAntigravityStatuslineHook,
@@ -127,6 +127,7 @@ let quotaWatchDebounce = null;
 let latestQuotaSnapshot = null;
 let lastQuotaSig = '';
 let currentThemeState = null;
+let stopDesktopSettingsWatch = null;
 let isQuitting = false;
 
 function cleanupSmokeTemp() {
@@ -200,21 +201,47 @@ function loadWorkspaceConfig() {
         desktopNotifications: parsed.desktopNotifications !== false,
         soundAlerts: Boolean(parsed.soundAlerts),
         presets: (() => {
+          const normalizePreset = (p) => {
+            if (!p || typeof p !== 'object') return p;
+            const isCustom = String(p.id || '').startsWith('custom-');
+            return {
+              ...p,
+              color: p.colorPinned ? p.color : isCustom ? p.color || 'system' : 'system',
+            };
+          };
           if (!Array.isArray(parsed.presets) || parsed.presets.length === 0) {
             return DEFAULT_PRESETS;
           }
           const hasCodex = parsed.presets.some((p) => p.id === 'preset-codex' || p.command === 'codex');
           if (!hasCodex) {
-            const customOnes = parsed.presets.filter((p) => String(p.id).startsWith('custom-'));
+            const customOnes = parsed.presets
+              .filter((p) => String(p.id).startsWith('custom-'))
+              .map(normalizePreset);
             return [...DEFAULT_PRESETS, ...customOnes];
           }
-          return parsed.presets;
+          return parsed.presets.map(normalizePreset);
         })(),
-        savedTerminals: Array.isArray(parsed.savedTerminals) ? parsed.savedTerminals : [],
-        externalCustomMeta:
-          parsed.externalCustomMeta && typeof parsed.externalCustomMeta === 'object'
-            ? parsed.externalCustomMeta
-            : {},
+        savedTerminals: Array.isArray(parsed.savedTerminals)
+          ? parsed.savedTerminals.map((t) => ({
+              ...t,
+              color: t && t.colorPinned ? t.color : 'system',
+            }))
+          : [],
+        externalCustomMeta: (() => {
+          if (!parsed.externalCustomMeta || typeof parsed.externalCustomMeta !== 'object') {
+            return {};
+          }
+          const cleaned = {};
+          for (const [cwdKey, metaVal] of Object.entries(parsed.externalCustomMeta)) {
+            if (metaVal && typeof metaVal === 'object') {
+              cleaned[cwdKey] = {
+                ...metaVal,
+                color: metaVal.colorPinned ? metaVal.color : 'system',
+              };
+            }
+          }
+          return cleaned;
+        })(),
       };
     }
   } catch {
@@ -468,6 +495,7 @@ function getWindowStateSnapshot() {
     dockSplitRatio: workspaceConfig.dockSplitRatio,
     dockConsoleOpen: workspaceConfig.dockConsoleOpen,
     isMaximized: mainWindow && !mainWindow.isDestroyed() ? mainWindow.isMaximized() : false,
+    isFocused: mainWindow && !mainWindow.isDestroyed() ? mainWindow.isFocused() : true,
   };
 }
 
@@ -1369,6 +1397,20 @@ function registerIpcHandlers() {
         mainWindow.maximize();
       }
       broadcastWindowState();
+    } else if (action === 'lower') {
+      const xid = getWindowXid();
+      if (xid && process.platform === 'linux') {
+        execFile(
+          'python3',
+          [
+            '-c',
+            "import ctypes,sys;x=ctypes.cdll.LoadLibrary('libX11.so.6');x.XOpenDisplay.restype=ctypes.c_void_p;d=x.XOpenDisplay(None);d and (x.XLowerWindow(d,ctypes.c_ulong(int(sys.argv[1]))),x.XFlush(d),x.XCloseDisplay(d))",
+            String(xid),
+          ],
+          () => {}
+        );
+      }
+      mainWindow.blur();
     } else if (action === 'close') {
       isQuitting = true;
       app.quit();
@@ -1647,7 +1689,9 @@ function createMainWindow() {
           const dockCheck = await mainWindow.webContents.executeJavaScript(`({
             modeClass: document.getElementById('app').className,
             themeMode: document.documentElement.dataset.theme || '',
+            deFlavor: document.documentElement.dataset.de || '',
             sysAccent: getComputedStyle(document.documentElement).getPropertyValue('--sys-accent').trim(),
+            fontSans: getComputedStyle(document.documentElement).getPropertyValue('--font-sans').trim(),
             panes: document.querySelectorAll('.term-pane').length,
             cards: document.querySelectorAll('#allTerminalsList .term-card').length,
             extCards: document.querySelectorAll('#allTerminalsList .term-card.is-external').length,
@@ -1667,7 +1711,11 @@ function createMainWindow() {
           if (rendererErrors.length > 0) {
             console.error('SMOKE_RENDERER_ERRORS:', rendererErrors);
             clearX11StrutSync();
-            cleanupSmokeTemp();
+            if (stopDesktopSettingsWatch) {
+    stopDesktopSettingsWatch();
+    stopDesktopSettingsWatch = null;
+  }
+  cleanupSmokeTemp();
             app.exit(1);
             return;
           }
@@ -1683,18 +1731,30 @@ function createMainWindow() {
           ) {
             console.log('ELECTRON_SMOKE_OK', JSON.stringify({ dockCheck, railCheck }));
             clearX11StrutSync();
-            cleanupSmokeTemp();
+            if (stopDesktopSettingsWatch) {
+    stopDesktopSettingsWatch();
+    stopDesktopSettingsWatch = null;
+  }
+  cleanupSmokeTemp();
             app.exit(0);
           } else {
             console.error('SMOKE_DOM_INCOMPLETE', JSON.stringify({ dockCheck, railCheck }));
             clearX11StrutSync();
-            cleanupSmokeTemp();
+            if (stopDesktopSettingsWatch) {
+    stopDesktopSettingsWatch();
+    stopDesktopSettingsWatch = null;
+  }
+  cleanupSmokeTemp();
             app.exit(1);
           }
         } catch (err) {
           console.error('SMOKE_EXCEPTION', err);
           clearX11StrutSync();
-          cleanupSmokeTemp();
+          if (stopDesktopSettingsWatch) {
+    stopDesktopSettingsWatch();
+    stopDesktopSettingsWatch = null;
+  }
+  cleanupSmokeTemp();
           app.exit(1);
         }
       }, 1500);
@@ -1703,9 +1763,11 @@ function createMainWindow() {
 
   mainWindow.on('focus', () => {
     updateWindowTitle();
+    broadcastWindowState();
   });
 
   mainWindow.on('blur', () => {
+    broadcastWindowState();
     if (Date.now() < suppressBlurUntil) return;
     if (workspaceConfig.windowMode === 'dock' && workspaceConfig.dockAutoCollapse) {
       setTimeout(() => {
@@ -1771,6 +1833,9 @@ app.whenReady().then(async () => {
   nativeTheme.on('updated', () => {
     refreshSystemTheme({ forceProbe: true });
   });
+  stopDesktopSettingsWatch = watchDesktopSettings(() => {
+    refreshSystemTheme({ forceProbe: true });
+  });
 
   startPtyWorker();
   startX11Bridge();
@@ -1832,6 +1897,10 @@ app.on('before-quit', () => {
     } catch {
       // ignore
     }
+  }
+  if (stopDesktopSettingsWatch) {
+    stopDesktopSettingsWatch();
+    stopDesktopSettingsWatch = null;
   }
   cleanupSmokeTemp();
 });

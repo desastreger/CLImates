@@ -34,5 +34,5 @@ Thumbs.db
 *~
 
 # Test temp dirs
-.termdeck-test*/
+.climates-test*/
 coverage/

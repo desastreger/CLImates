@@ -8,7 +8,7 @@ function subscribe(channel, callback) {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
-contextBridge.exposeInMainWorld('termdeck', {
+contextBridge.exposeInMainWorld('climates', {
   loadWorkspace: () => ipcRenderer.invoke('workspace:load'),
   saveWorkspace: (partial) => ipcRenderer.invoke('workspace:save', partial),
   pickDirectory: (defaultPath) => ipcRenderer.invoke('dialog:pick-directory', defaultPath),

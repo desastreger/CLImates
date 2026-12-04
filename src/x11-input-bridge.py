@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Persistent low-latency X11 focus + xdotool bridge for TermDeck.
+Persistent low-latency X11 focus + xdotool bridge for CLImates.
 Replicates live keystrokes, Backspace, navigation keys, and text into X11/winit
-terminals while keeping TermDeck focused.
+terminals while keeping CLImates focused.
 """
 
 import ctypes

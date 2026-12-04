@@ -22,16 +22,16 @@ function quoteShellTokenIfNeeded(val) {
 }
 
 function getPaths(homeDir = os.homedir()) {
-  const termdeckDir =
-    homeDir === os.homedir() && process.env.TERMDECK_CONFIG_DIR
-      ? process.env.TERMDECK_CONFIG_DIR
-      : path.join(homeDir, '.config', 'termdeck');
-  const hooksDir = path.join(termdeckDir, 'hooks');
-  const telemetryDir = path.join(termdeckDir, 'telemetry');
+  const climatesDir =
+    homeDir === os.homedir() && process.env.CLIMATES_CONFIG_DIR
+      ? process.env.CLIMATES_CONFIG_DIR
+      : path.join(homeDir, '.config', 'climates');
+  const hooksDir = path.join(climatesDir, 'hooks');
+  const telemetryDir = path.join(climatesDir, 'telemetry');
   const sessionsDir = path.join(telemetryDir, 'sessions');
   return {
     homeDir,
-    termdeckDir,
+    climatesDir,
     hooksDir,
     telemetryDir,
     sessionsDir,
@@ -119,7 +119,7 @@ process.stdin.on('end', () => {
 
 function resolveNodeExecutable() {
   const candidates = [
-    process.env.TERMDECK_NODE_BIN,
+    process.env.CLIMATES_NODE_BIN,
     path.join(os.homedir(), '.local', 'bin', 'node'),
     '/usr/local/bin/node',
     '/usr/bin/node',
@@ -142,7 +142,7 @@ function resolveNodeExecutable() {
 function ensureAntigravityStatuslineHook(homeDir = os.homedir()) {
   const paths = getPaths(homeDir);
   try {
-    fs.mkdirSync(paths.termdeckDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(paths.climatesDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(paths.hooksDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(paths.telemetryDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(paths.sessionsDir, { recursive: true, mode: 0o700 });
@@ -172,7 +172,10 @@ function ensureAntigravityStatuslineHook(homeDir = os.homedir()) {
     )}`;
 
     const curCmd = curSl && typeof curSl === 'object' ? String(curSl.command || '').trim() : '';
-    const isEmptyOrOurs = !curCmd || curCmd.includes('termdeck/hooks/agy-statusline.js');
+    const isEmptyOrOurs =
+      !curCmd ||
+      curCmd.includes('climates/hooks/agy-statusline.js') ||
+      curCmd.includes('termdeck/hooks/agy-statusline.js');
 
     if (!isEmptyOrOurs) {
       return { installed: false, reason: 'custom_user_statusline_present', command: curCmd };
@@ -193,7 +196,7 @@ function ensureAntigravityStatuslineHook(homeDir = os.homedir()) {
         enabled: true,
         stack_with_default: true,
       };
-      const tmpSettings = `${paths.agySettingsFile}.termdeck.tmp.${process.pid}`;
+      const tmpSettings = `${paths.agySettingsFile}.climates.tmp.${process.pid}`;
       fs.writeFileSync(tmpSettings, JSON.stringify(settings, null, 2) + '\n', {
         encoding: 'utf8',
         mode: 0o600,
@@ -598,7 +601,7 @@ function readRecentClaudeUsage(claudeProjectsDir, nowMs) {
 }
 
 /**
- * Compute full live plan & token allowance snapshot for TermDeck UI & Tray.
+ * Compute full live plan & token allowance snapshot for CLImates UI & Tray.
  */
 function computeAllowanceSnapshot(homeDir = os.homedir(), nowMs = Date.now()) {
   const paths = getPaths(homeDir);

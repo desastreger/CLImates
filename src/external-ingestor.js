@@ -127,7 +127,7 @@ async function scanX11TerminalWindows(excludePid) {
       const wmName = (
         utfNameMatch ? utfNameMatch[1] : fallbackNameMatch ? fallbackNameMatch[1] : ''
       ).trim();
-      const isSelf = wmPid === excludePid || /termdeck/i.test(classLine);
+      const isSelf = wmPid === excludePid || /\b(climates|termdeck)\b/i.test(classLine);
       const isTerm = !isSelf && (TERMINAL_WM_RE.test(classLine) || TERMINAL_WM_RE.test(wmName));
 
       x11WinCache.set(xid, {
@@ -679,7 +679,7 @@ if d:
 
 /**
  * Gracefully close an external terminal session (Antigravity, Codex, Claude Code, or shell)
- * and return the exact command & directory to resume it natively inside TermDeck.
+ * and return the exact command & directory to resume it natively inside CLImates.
  */
 async function releaseExternalForAdoption(extSummary) {
   // Only auto-execute deterministic, shell-quoted AI session resume commands.

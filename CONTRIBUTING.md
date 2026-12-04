@@ -1,10 +1,10 @@
-# Contributing to TermDeck
+# Contributing to CLImates
 
 Contributions, bug reports, and pull requests are very welcome!
 
 ## High-Priority Area: Better Support for GPT / Codex, Claude Code, & Other CLIs
 
-Right now, TermDeck's deepest integration is with **Google Antigravity (`agy`)**, which is heavily used and tested daily. Adapters for **OpenAI Codex / GPT CLIs (`codex`)**, **Claude Code (`claude`)**, and other coding agents (`gemini`, `aider`, `opencode`, `goose`, etc.) exist in basic/experimental form and frequently benefit from real-world fixes as those CLIs evolve.
+Right now, CLImates's deepest integration is with **Google Antigravity (`agy`)**, which is heavily used and tested daily. Adapters for **OpenAI Codex / GPT CLIs (`codex`)**, **Claude Code (`claude`)**, and other coding agents (`gemini`, `aider`, `opencode`, `goose`, etc.) exist in basic/experimental form and frequently benefit from real-world fixes as those CLIs evolve.
 
 If you use **Codex/GPT, Claude Code, or another AI CLI**, here are the exact files to look at:
 

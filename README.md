@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/icon.svg" width="72" height="72" alt="TermDeck Icon" />
+<img src="assets/icon.svg" width="72" height="72" alt="CLImates Icon" />
 
-# TermDeck
+# CLImates
 
 **A system-adaptive Linux terminal manager & left-docked screen widget for juggling parallel AI coding agents, dev servers, and interactive shells.**
 
@@ -13,23 +13,23 @@
 
 <br />
 
-<img src="assets/hero.svg" width="860" alt="TermDeck overview showing Needs-Action sidebar and multi-pane terminal grid" />
+<img src="assets/hero.svg" width="860" alt="CLImates overview showing Needs-Action sidebar and multi-pane terminal grid" />
 
 </div>
 
 ---
 
-## Why TermDeck?
+## Why CLImates?
 
 When you have 6–10 terminals open—AI coding agents running tasks in parallel, dev servers, test watchers, and ops shells—it is easy to lose track of **which terminal finished**, **which one hit an error**, and **which one is quietly waiting on a `[y/N]` prompt**.
 
-TermDeck keeps every session—both **terminals launched inside TermDeck** and **already-open OS terminal windows**—in one calm, status-sorted workspace with a live **Needs-Action queue**, drag-and-drop multi-pane grid, and collapsible left-edge dock.
+CLImates keeps every session—both **terminals launched inside CLImates** and **already-open OS terminal windows**—in one calm, status-sorted workspace with a live **Needs-Action queue**, drag-and-drop multi-pane grid, and collapsible left-edge dock.
 
 ---
 
 ## AI CLI Support Status (Contributions Welcome!)
 
-> **Note:** TermDeck is currently **heavily battle-tested and very well suited for Google Antigravity (`agy`)**. Support for **GPT / OpenAI Codex, Claude Code, and other AI CLIs** is currently experimental—we would **love and welcome pull requests, bug reports, and adapter fixes** for GPT/Codex, Claude, Gemini CLI, Aider, OpenCode, or any other tool!
+> **Note:** CLImates is currently **heavily battle-tested and very well suited for Google Antigravity (`agy`)**. Support for **GPT / OpenAI Codex, Claude Code, and other AI CLIs** is currently experimental—we would **love and welcome pull requests, bug reports, and adapter fixes** for GPT/Codex, Claude, Gemini CLI, Aider, OpenCode, or any other tool!
 
 | CLI / Agent | Status | What Works Today | Help Wanted |
 | :--- | :--- | :--- | :--- |
@@ -45,22 +45,22 @@ Want to improve support for **GPT/Codex, Claude, or your favorite CLI**? Check o
 ## Key Features
 
 ### 1. Adapts to Your Linux Desktop Environment, Fonts, & Window Shape
-Instead of bringing its own colors, fonts, or hardcoded web styling, TermDeck inspects your active Linux desktop environment (`XFCE`, `GNOME`, `KDE Plasma`, `COSMIC`, `Cinnamon`, `MATE`, or tiling WMs like `i3`/`Sway`/`Hyprland`) and shapes itself to match:
+Instead of bringing its own colors, fonts, or hardcoded web styling, CLImates inspects your active Linux desktop environment (`XFCE`, `GNOME`, `KDE Plasma`, `COSMIC`, `Cinnamon`, `MATE`, or tiling WMs like `i3`/`Sway`/`Hyprland`) and shapes itself to match:
 - **Authentic Toolkit Colors**: Reads your live GTK3 `StyleContext` / KDE `kdeglobals` colors (`theme_bg_color`, `theme_base_color`, `theme_text_color`, `theme_selected_bg_color`, `borders`, `warning_color`, `error_color`, `success_color`, and unfocused `wm_unfocused_title` dimming), plus `/etc/os-release` distro fallbacks and custom `xfce4-terminal` palettes for `xterm.js`.
 - **System Fonts, DPI, & Cursor Behavior**: Reads your OS UI font and monospace font (`gtk-font-name`, `xfconf`, `gsettings`, `kdeglobals`), resolves aliases like `Sans` and `Monospace` to concrete installed fonts via Fontconfig (`fc-match`), scales by `gtk-xft-dpi` / `text-scaling-factor`, and syncs `gtk-cursor-blink` & cursor shape directly into `xterm.js`.
 - **Native Widget Radii & Window Manager Controls**: Reads GTK widget `border-radius` (e.g., `0px` window & `3px` tactile buttons on XFCE `Greybird`, `12px`/`7px` rounded chrome on GNOME Libadwaita, `4px` on KDE Breeze, `0px` sharp edges on tiling WMs), places `minimize`/`maximize`/`close` buttons on the left or right per `gtk-decoration-layout` / `xfwm4` / `kwinrc` (or hides them on tiling WMs), and honors WM titlebar double-click and middle-click actions (`maximize`, `minimize`, `lower`).
-- **Live Reactivity**: Watches your GTK, Xfconf, KDE, and COSMIC config directories so switching themes or fonts in System Settings updates TermDeck live without restarting.
+- **Live Reactivity**: Watches your GTK, Xfconf, KDE, and COSMIC config directories so switching themes or fonts in System Settings updates CLImates live without restarting.
 
 ### 2. Three Seamless Desktop Modes
 Switch anytime with one click or shortcut without interrupting running processes:
 - **Full Desktop Window (`Ctrl + Shift + L`)**: Resizable multi-pane workspace (`1×1`, `1×2`, `2×1`, `2×2`, `2×3`, and `Auto` grid) with drag-and-drop pane swapping, inline notes, scrollback search, and `Ctrl + Shift + Enter` pane zoom.
-- **Left-Docked Screen Widget (`termdeck --dock-left`)**: Snaps flush to the left edge of your monitor with a status-sorted roster on top and 1 or 2 stacked interactive terminals below. Supports **X11 EWMH Struts (`🧱 Push`)** so maximized browsers and IDEs automatically tile beside TermDeck instead of underneath it.
-- **Slim `58px` Left Edge Rail (`Ctrl + Shift + [` / `termdeck --rail`)**: Collapses into a minimal vertical strip showing session icons and pulsing **Needs Action** indicators. Press **`Ctrl + Alt + Space`** from any app to jump straight to the next terminal waiting on you.
+- **Left-Docked Screen Widget (`climates --dock-left`)**: Snaps flush to the left edge of your monitor with a status-sorted roster on top and 1 or 2 stacked interactive terminals below. Supports **X11 EWMH Struts (`🧱 Push`)** so maximized browsers and IDEs automatically tile beside CLImates instead of underneath it.
+- **Slim `58px` Left Edge Rail (`Ctrl + Shift + [` / `climates --rail`)**: Collapses into a minimal vertical strip showing session icons and pulsing **Needs Action** indicators. Press **`Ctrl + Alt + Space`** from any app to jump straight to the next terminal waiting on you.
 
 ### 3. Automatic Ingestion of Existing OS Terminals
 Already have `gnome-terminal`, `xfce4-terminal`, `cosmic-term`, `kitty`, `alacritty`, `wezterm`, `ghostty`, or `tmux` windows open?
-- TermDeck discovers them automatically via X11 + `/proc` inspection (restricted strictly to your own UID).
-- View either a live window preview or structured conversation transcript, send quick replies (`y`, `n`, `Esc`, `^C`), tile external windows beside the dock, or click **`⬇ Pull Into TermDeck`** to close the external window and resume the session natively inside an `xterm.js` pane.
+- CLImates discovers them automatically via X11 + `/proc` inspection (restricted strictly to your own UID).
+- View either a live window preview or structured conversation transcript, send quick replies (`y`, `n`, `Esc`, `^C`), tile external windows beside the dock, or click **`⬇ Pull Into CLImates`** to close the external window and resume the session natively inside an `xterm.js` pane.
 
 ### 4. Live Plan Quota & Token Allowance HUD (Antigravity)
 - Uses a silent, zero-stdout `statusLine` hook (`stack_with_default: true`) to display your 5-hour and weekly remaining quota percentages, reset countdowns, and estimated remaining token allowance across the sidebar, topbar, edge rail, and system tray.
@@ -82,11 +82,11 @@ Already have `gnome-terminal`, `xfce4-terminal`, `cosmic-term`, `kitty`, `alacri
 ### Quick Start
 
 ```bash
-git clone https://github.com/desastreger/termdeck.git
-cd termdeck
+git clone https://github.com/desastreger/CLImates.git
+cd CLImates
 npm install
 
-# Launch TermDeck (remembers your last window/dock mode)
+# Launch CLImates (remembers your last window/dock mode)
 npm start
 
 # Or launch directly in Left-Docked or Slim Edge Rail mode
@@ -94,12 +94,12 @@ npm run start:dock
 npm run start:rail
 ```
 
-### Optional: Install `.desktop` Launcher & `termdeck` CLI Command
+### Optional: Install `.desktop` Launcher & `climates` CLI Command
 
 ```bash
 npm run install-desktop
 ```
-This registers `~/.local/share/applications/termdeck.desktop` and symlinks `~/.local/bin/termdeck` so you can launch `termdeck`, `termdeck --dock-left`, or `termdeck --rail` from anywhere.
+This registers `~/.local/share/applications/climates.desktop` and symlinks `~/.local/bin/climates` so you can launch `climates`, `climates --dock-left`, or `climates --rail` from anywhere.
 
 ---
 
@@ -107,7 +107,7 @@ This registers `~/.local/share/applications/termdeck.desktop` and symlinks `~/.l
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl + Alt + Space` | **Global Hotkey**: Summon TermDeck / Jump to next **Needs Action** terminal |
+| `Ctrl + Alt + Space` | **Global Hotkey**: Summon CLImates / Jump to next **Needs Action** terminal |
 | `Ctrl + Shift + L` | Toggle **Left-Docked Widget** ↔ **Full Desktop Window** |
 | `Ctrl + Shift + [` | Toggle **Left-Docked Widget** ↔ **Slim 58px Edge Rail** |
 | `Alt + N` | Jump to next **Needs Action** terminal |
@@ -126,11 +126,11 @@ This registers `~/.local/share/applications/termdeck.desktop` and symlinks `~/.l
 
 ## Security & Privacy
 
-TermDeck is a local-only desktop tool with **zero cloud telemetry** and defense-in-depth Electron hardening:
+CLImates is a local-only desktop tool with **zero cloud telemetry** and defense-in-depth Electron hardening:
 - **Sandboxed & Isolated Renderer**: Runs with `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, and a strict Content-Security-Policy (`connect-src 'none'`).
 - **Locked-Down IPC & Navigation**: Every IPC channel verifies `event.senderFrame` against the local `index.html` origin; external navigation and child window creation are blocked, and non-localhost links prompt for confirmation before opening in your browser.
 - **Authenticated Shell Hooks**: Internal OSC `777` shell prompt hooks are authenticated with a per-session random 128-bit secret token (unset before child commands run) so untrusted terminal output cannot spoof working directories or command states.
-- **Strict Local Permissions**: Configuration and session state under `~/.config/termdeck` are written with `0700` / `0600` user-only permissions, and `/proc` inspection is restricted to your own UID.
+- **Strict Local Permissions**: Configuration and session state under `~/.config/climates` are written with `0700` / `0600` user-only permissions, and `/proc` inspection is restricted to your own UID.
 
 See [**SECURITY.md**](SECURITY.md) for full details and vulnerability reporting.
 

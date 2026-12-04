@@ -1,10 +1,10 @@
 {
-  "name": "termdeck",
+  "name": "climates",
   "version": "1.0.0",
-  "description": "System-adaptive Linux desktop terminal manager and left-docked widget with live AI CLI status tracking (built for Antigravity/agy, extensible to Codex/Claude), Needs-Action queue, and multi-pane grid.",
+  "description": "System-adaptive Linux desktop terminal manager and left-docked widget for parallel AI coding CLIs (built for Antigravity/agy, extensible to Codex/Claude), Needs-Action queue, and multi-pane grid.",
   "main": "src/main.js",
   "bin": {
-    "termdeck": "./bin/termdeck"
+    "climates": "./bin/climates"
   },
   "scripts": {
     "start": "electron .",
@@ -15,11 +15,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/desastreger/termdeck.git"
+    "url": "git+https://github.com/desastreger/CLImates.git"
   },
-  "homepage": "https://github.com/desastreger/termdeck#readme",
+  "homepage": "https://github.com/desastreger/CLImates#readme",
   "bugs": {
-    "url": "https://github.com/desastreger/termdeck/issues"
+    "url": "https://github.com/desastreger/CLImates/issues"
   },
   "author": "desastreger",
   "license": "MIT",
@@ -27,6 +27,7 @@
     "node": ">=18.0.0"
   },
   "keywords": [
+    "climates",
     "terminal",
     "terminal-manager",
     "multiplexer",

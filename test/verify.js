@@ -30,7 +30,7 @@ async function testStatusHeuristics() {
   // 1a. [y/N] confirmation prompt
   const t1 = new TerminalStatusTracker('t1');
   t1.acknowledgedAt = Date.now() - 5000;
-  t1.ingestOutput('\x1b]777;termdeck;cmd_start\x07', { isFocused: false, windowFocused: false });
+  t1.ingestOutput('\x1b]777;climates;cmd_start\x07', { isFocused: false, windowFocused: false });
   t1.proc.isAtShellPrompt = false;
   t1.proc.fgCommand = './deploy.sh';
   t1.ingestOutput('Deploying to production...\r\nContinue with migration? [y/N] ', {
@@ -57,15 +57,15 @@ async function testStatusHeuristics() {
   // 1c. Split OSC 777 chunk reassembly + non-zero exit code error
   const t3 = new TerminalStatusTracker('t3');
   t3.createdAt = Date.now() - 5000;
-  t3.ingestOutput('\x1b]777;termdeck;cmd_start\x07Running build...\r\n', {
+  t3.ingestOutput('\x1b]777;climates;cmd_start\x07Running build...\r\n', {
     isFocused: false,
     windowFocused: false,
   });
-  const partA = 'Error: missing semicolon\r\n\x1b]777;termdeck;pro';
+  const partA = 'Error: missing semicolon\r\n\x1b]777;climates;pro';
   const partB = 'mpt;2;/home/devuser/project\x07';
   const outA = t3.ingestOutput(partA, { isFocused: false, windowFocused: false });
   const outB = t3.ingestOutput(partB, { isFocused: false, windowFocused: false });
-  assert(!outA.includes('777;termdeck'));
+  assert(!outA.includes('777;climates'));
   assert(!outB.includes('mpt;2;'));
   const s3 = t3.getSummary();
   assert.strictEqual(s3.status, 'error');
@@ -80,12 +80,12 @@ async function testStatusHeuristics() {
   });
   tSec.createdAt = Date.now() - 5000;
   const spoofOut = tSec.ingestOutput(
-    'untrusted file\r\n\x1b]777;termdeck;prompt;0;/tmp/evil-spoof\x07',
+    'untrusted file\r\n\x1b]777;climates;prompt;0;/tmp/evil-spoof\x07',
     { isFocused: false, windowFocused: false }
   );
   assert(!spoofOut.includes('evil-spoof'), 'Spoofed OSC 777 must be stripped');
   assert.strictEqual(tSec.getSummary().cwd, '/safe/initial', 'Spoofed CWD must be rejected');
-  tSec.ingestOutput('\x1b]777;termdeck;sec_tok_12345;prompt;0;/safe/verified\x07', {
+  tSec.ingestOutput('\x1b]777;climates;sec_tok_12345;prompt;0;/safe/verified\x07', {
     isFocused: false,
     windowFocused: false,
   });
@@ -140,15 +140,15 @@ async function testStatusHeuristics() {
 
 async function testLivePtyAndProc() {
   console.log('2. Testing live PTY worker + Linux /proc stdin wait detection...');
-  const tempCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termdeck-pty-test-'));
+  const tempCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-pty-test-'));
   const testSecret = 'pty_test_secret_987654';
   const workerPath = path.join(__dirname, '..', 'src', 'pty-worker.js');
   const worker = spawn(process.execPath, [workerPath], {
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     env: {
       ...process.env,
-      TERMDECK_CONFIG_DIR: tempCfgDir,
-      TERMDECK_OSC_SECRET: testSecret,
+      CLIMATES_CONFIG_DIR: tempCfgDir,
+      CLIMATES_OSC_SECRET: testSecret,
     },
   });
 
@@ -243,7 +243,7 @@ async function testThreeMainClis() {
 
   // Test JSONL session analyzers for Claude Code & Codex using isolated temp HOME
   const origHome = process.env.HOME;
-  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'termdeck-cli-test-'));
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-cli-test-'));
   try {
     process.env.HOME = fakeHome;
     const fakeProjCwd = '/workspace/demo-app';
@@ -359,7 +359,7 @@ async function testThreeMainClis() {
 
 async function testQuotaAllowanceTracker() {
   console.log('2d. Testing Plan Quota & Token Allowance tracker + statusLine hook...');
-  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'termdeck-quota-test-'));
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-quota-test-'));
   try {
     const agyDir = path.join(fakeHome, '.gemini', 'antigravity-cli');
     fs.mkdirSync(agyDir, { recursive: true });
@@ -376,7 +376,22 @@ async function testQuotaAllowanceTracker() {
     assert.strictEqual(savedSettings.statusLine.stack_with_default, true);
     assert(savedSettings.statusLine.command.includes('agy-statusline.js'));
 
-    // 2. Respect custom user statusLine if set
+    // 2. Respect custom user statusLine if set, while upgrading legacy termdeck hook
+    fs.writeFileSync(
+      settingsFile,
+      JSON.stringify({
+        statusLine: {
+          type: 'command',
+          command: 'node /home/devuser/.config/termdeck/hooks/agy-statusline.js',
+          enabled: true,
+        },
+      })
+    );
+    const resLegacyUpgrade = ensureAntigravityStatuslineHook(fakeHome);
+    assert.strictEqual(resLegacyUpgrade.installed, true);
+    const upgradedSettings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+    assert(upgradedSettings.statusLine.command.includes('climates/hooks/agy-statusline.js'));
+
     fs.writeFileSync(
       settingsFile,
       JSON.stringify({ statusLine: { type: 'command', command: '/usr/local/bin/custom-sl.sh', enabled: true } })

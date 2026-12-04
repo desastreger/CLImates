@@ -1,6 +1,6 @@
 'use strict';
 
-const OSC_TERMDECK_RE = /\x1b\]777;termdeck;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+const OSC_CLIMATES_RE = /\x1b\]777;climates;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 const OSC_TITLE_RE = /\x1b\]([02]);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 
 // Strip ANSI CSI, OSC, DCS, single-char escapes
@@ -114,9 +114,9 @@ class TerminalStatusTracker {
   }
 
   /**
-   * Process raw PTY output chunk: extract TermDeck OSC 777 events, window titles,
+   * Process raw PTY output chunk: extract CLImates OSC 777 events, window titles,
    * BEL notifications, local server URLs, and update virtual tail lines.
-   * Returns cleaned data string with internal TermDeck OSC 777 sequences stripped.
+   * Returns cleaned data string with internal CLImates OSC 777 sequences stripped.
    */
   ingestOutput(rawChunk, { isFocused = false, windowFocused = true } = {}) {
     const now = Date.now();
@@ -124,7 +124,7 @@ class TerminalStatusTracker {
     this._oscCarry = '';
 
     // Guard against OSC 777 sequence split across PTY read chunks
-    const markerIdx = chunk.lastIndexOf('\x1b]777;termdeck;');
+    const markerIdx = chunk.lastIndexOf('\x1b]777;climates;');
     if (markerIdx !== -1 && chunk.length - markerIdx < 512) {
       const tail = chunk.slice(markerIdx);
       if (!tail.includes('\x07') && !tail.includes('\x1b\\')) {
@@ -141,9 +141,9 @@ class TerminalStatusTracker {
       if (t) this.oscTitle = t.slice(0, 80);
     }
 
-    // 2. Capture & strip internal TermDeck OSC 777 hooks
+    // 2. Capture & strip internal CLImates OSC 777 hooks
     const events = [];
-    chunk = chunk.replace(OSC_TERMDECK_RE, (_, payload) => {
+    chunk = chunk.replace(OSC_CLIMATES_RE, (_, payload) => {
       events.push(payload);
       return '';
     });

@@ -144,7 +144,7 @@ function readAgyTelemetrySession(convId) {
   if (!isSafeSessionId(convId)) return null;
   try {
     const baseDir =
-      process.env.TERMDECK_CONFIG_DIR || path.join(os.homedir(), '.config', 'termdeck');
+      process.env.CLIMATES_CONFIG_DIR || path.join(os.homedir(), '.config', 'climates');
     const p = path.join(baseDir, 'telemetry', 'sessions', `${convId}.json`);
     if (!fs.existsSync(p)) return null;
     return JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -1077,7 +1077,7 @@ function analyzeCodexSession(pid, cwd, activeChildCount = 0) {
 function inspectMainCliForShell(shellPid, { cwd = '', procs = null, childrenMap = null } = {}) {
   if (!shellPid || process.platform !== 'linux') return null;
 
-  // Build local child tree if global proc graph wasn't passed (e.g. for native TermDeck terminals)
+  // Build local child tree if global proc graph wasn't passed (e.g. for native CLImates terminals)
   let localChildren = childrenMap;
   if (!localChildren) {
     localChildren = new Map();

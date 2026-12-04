@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 
 const rootDir = path.resolve(__dirname, '..');
-const binScript = path.join(rootDir, 'bin', 'termdeck');
+const binScript = path.join(rootDir, 'bin', 'climates');
 const iconPath = path.join(rootDir, 'assets', 'icon.svg');
 
 const localBinDir = path.join(os.homedir(), '.local', 'bin');
@@ -16,7 +16,29 @@ fs.chmodSync(binScript, 0o755);
 fs.mkdirSync(localBinDir, { recursive: true });
 fs.mkdirSync(appsDir, { recursive: true });
 
-const symlinkTarget = path.join(localBinDir, 'termdeck');
+// Clean up legacy 'termdeck' symlink & desktop file if they point to this repo
+const legacySymlink = path.join(localBinDir, 'termdeck');
+try {
+  const target = fs.readlinkSync(legacySymlink);
+  if (target.startsWith(rootDir)) {
+    fs.unlinkSync(legacySymlink);
+  }
+} catch {
+  // did not exist or not ours
+}
+const legacyDesktop = path.join(appsDir, 'termdeck.desktop');
+try {
+  if (fs.existsSync(legacyDesktop)) {
+    const raw = fs.readFileSync(legacyDesktop, 'utf8');
+    if (raw.includes(rootDir)) {
+      fs.unlinkSync(legacyDesktop);
+    }
+  }
+} catch {
+  // ignore
+}
+
+const symlinkTarget = path.join(localBinDir, 'climates');
 try {
   if (fs.existsSync(symlinkTarget) || fs.lstatSync(symlinkTarget)) {
     fs.unlinkSync(symlinkTarget);
@@ -29,14 +51,14 @@ fs.symlinkSync(binScript, symlinkTarget);
 const desktopEntry = `[Desktop Entry]
 Version=1.0
 Type=Application
-Name=TermDeck
+Name=CLImates
 GenericName=Terminal Manager & Dock Widget
-Comment=Manage CLI terminals in a multi-pane grid or left-docked desktop widget
+Comment=Manage parallel CLI companions in a multi-pane grid or left-docked desktop widget
 Exec=${binScript} --foreground
 Icon=${iconPath}
 Terminal=false
 Categories=Development;System;TerminalEmulator;Utility;
-StartupWMClass=TermDeck
+StartupWMClass=CLImates
 StartupNotify=true
 Actions=DockLeft;EdgeRail;FullWindow;
 
@@ -53,7 +75,7 @@ Name=Open Full Desktop Window
 Exec=${binScript} --foreground --window
 `;
 
-const desktopPath = path.join(appsDir, 'termdeck.desktop');
+const desktopPath = path.join(appsDir, 'climates.desktop');
 fs.writeFileSync(desktopPath, desktopEntry, { mode: 0o755 });
 
 try {

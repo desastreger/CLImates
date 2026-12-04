@@ -42,13 +42,13 @@ const {
   SAFE_X11_KEYS,
 } = require('./external-ingestor');
 
-app.setName('TermDeck');
+app.setName('CLImates');
 
 const IS_SMOKE_TEST = process.argv.includes('--smoke-test');
 let smokeTempRoot = null;
 if (IS_SMOKE_TEST) {
-  smokeTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'termdeck-smoke-'));
-  process.env.TERMDECK_CONFIG_DIR = path.join(smokeTempRoot, 'config');
+  smokeTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-smoke-'));
+  process.env.CLIMATES_CONFIG_DIR = path.join(smokeTempRoot, 'config');
   app.setPath('userData', path.join(smokeTempRoot, 'userdata'));
 }
 
@@ -57,8 +57,33 @@ const RENDERER_INDEX_PATH = path.join(__dirname, 'renderer', 'index.html');
 const TRUSTED_RENDERER_URL = pathToFileURL(RENDERER_INDEX_PATH).href;
 
 const CONFIG_DIR =
-  process.env.TERMDECK_CONFIG_DIR || path.join(os.homedir(), '.config', 'termdeck');
+  process.env.CLIMATES_CONFIG_DIR || path.join(os.homedir(), '.config', 'climates');
 const WORKSPACE_FILE = path.join(CONFIG_DIR, 'workspace.json');
+
+function migrateLegacyTermdeckConfig() {
+  if (IS_SMOKE_TEST || process.env.CLIMATES_CONFIG_DIR) return;
+  try {
+    if (fs.existsSync(WORKSPACE_FILE)) return;
+    const legacyDir = path.join(os.homedir(), '.config', 'termdeck');
+    if (!fs.existsSync(legacyDir)) return;
+    fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+    const legacyWs = path.join(legacyDir, 'workspace.json');
+    if (fs.existsSync(legacyWs)) {
+      fs.copyFileSync(legacyWs, WORKSPACE_FILE);
+      fs.chmodSync(WORKSPACE_FILE, 0o600);
+    }
+    const legacyTelemetry = path.join(legacyDir, 'telemetry');
+    const targetTelemetry = path.join(CONFIG_DIR, 'telemetry');
+    if (fs.existsSync(legacyTelemetry) && !fs.existsSync(targetTelemetry)) {
+      fs.cpSync(legacyTelemetry, targetTelemetry, { recursive: true });
+      fs.chmodSync(targetTelemetry, 0o700);
+    }
+  } catch {
+    // ignore migration errors
+  }
+}
+
+migrateLegacyTermdeckConfig();
 
 const RAIL_WIDTH = 58;
 const DEFAULT_DOCK_WIDTH = 410;
@@ -150,7 +175,7 @@ let focusedTerminalId = null;
 
 function resolveNodeBinary() {
   const candidates = [
-    process.env.TERMDECK_NODE_BIN,
+    process.env.CLIMATES_NODE_BIN,
     path.join(os.homedir(), '.local', 'bin', 'node'),
     '/usr/local/bin/node',
     '/usr/bin/node',
@@ -594,8 +619,8 @@ function refreshTrayMenu() {
 
   tray.setToolTip(
     hasAlert
-      ? `TermDeck — ${actionCount} terminal${actionCount === 1 ? ' needs' : 's need'} action (${quotaSummaryLine})`
-      : `TermDeck — ${quotaSummaryLine}`
+      ? `CLImates — ${actionCount} terminal${actionCount === 1 ? ' needs' : 's need'} action (${quotaSummaryLine})`
+      : `CLImates — ${quotaSummaryLine}`
   );
 
   const menu = Menu.buildFromTemplate([
@@ -681,11 +706,11 @@ function refreshTrayMenu() {
     },
     { type: 'separator' },
     {
-      label: 'Show / Hide TermDeck (Ctrl+Alt+Space)',
+      label: 'Show / Hide CLImates (Ctrl+Alt+Space)',
       click: () => toggleWindowVisibility(),
     },
     {
-      label: 'Quit TermDeck',
+      label: 'Quit CLImates',
       click: () => {
         isQuitting = true;
         app.quit();
@@ -748,9 +773,9 @@ function updateWindowTitle() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const actionCount = getActionCount();
   if (actionCount > 0) {
-    mainWindow.setTitle(`(${actionCount} Needs Action) — TermDeck`);
+    mainWindow.setTitle(`(${actionCount} Needs Action) — CLImates`);
   } else {
-    mainWindow.setTitle('TermDeck — Terminal Manager');
+    mainWindow.setTitle('CLImates — Terminal Manager');
   }
   refreshTrayMenu();
 }
@@ -961,8 +986,8 @@ function startPtyWorker() {
     env: {
       ...process.env,
       ...env,
-      TERMDECK_CONFIG_DIR: CONFIG_DIR,
-      TERMDECK_OSC_SECRET: OSC_SECRET,
+      CLIMATES_CONFIG_DIR: CONFIG_DIR,
+      CLIMATES_OSC_SECRET: OSC_SECRET,
     },
   });
 
@@ -1218,11 +1243,11 @@ function registerIpcHandlers() {
     if (type === 'key' && !SAFE_X11_KEYS.has(key)) return;
     if (type !== 'text' && type !== 'key' && type !== 'raise') return;
     acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
-    const termdeckXid = getWindowXid() || 0;
+    const climatesXid = getWindowXid() || 0;
     sendX11BridgeMessage({
       type,
       targetXid: rec.summary.xid,
-      returnXid: termdeckXid,
+      returnXid: climatesXid,
       text: typeof text === 'string' ? text.slice(0, 16384) : '',
       key: typeof key === 'string' ? key : '',
       keepReturnOnTop: workspaceConfig.windowMode === 'window',
@@ -1236,14 +1261,14 @@ function registerIpcHandlers() {
       if (!rec || !rec.summary || !rec.summary.xid) return false;
       if (key && !SAFE_X11_KEYS.has(key)) return false;
       acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
-      const termdeckXid = getWindowXid() || 0;
+      const climatesXid = getWindowXid() || 0;
       const keepTop = workspaceConfig.windowMode === 'window';
 
       if (key) {
         sendX11BridgeMessage({
           type: 'key',
           targetXid: rec.summary.xid,
-          returnXid: termdeckXid,
+          returnXid: climatesXid,
           key,
           keepReturnOnTop: keepTop,
         });
@@ -1253,7 +1278,7 @@ function registerIpcHandlers() {
         sendX11BridgeMessage({
           type: 'key',
           targetXid: rec.summary.xid,
-          returnXid: termdeckXid,
+          returnXid: climatesXid,
           key: 'ctrl+shift+v',
           keepReturnOnTop: keepTop,
         });
@@ -1261,7 +1286,7 @@ function registerIpcHandlers() {
           sendX11BridgeMessage({
             type: 'key',
             targetXid: rec.summary.xid,
-            returnXid: termdeckXid,
+            returnXid: climatesXid,
             key: 'Return',
             keepReturnOnTop: keepTop,
           });
@@ -1277,7 +1302,7 @@ function registerIpcHandlers() {
         sendX11BridgeMessage({
           type: 'key',
           targetXid: rec.summary.xid,
-          returnXid: termdeckXid,
+          returnXid: climatesXid,
           key: 'Return',
           keepReturnOnTop: keepTop,
         });
@@ -1640,7 +1665,7 @@ function createMainWindow() {
     minHeight: 320,
     frame: false,
     backgroundColor: initialBg,
-    title: 'TermDeck — Terminal Manager',
+    title: 'CLImates — Terminal Manager',
     icon: createAppIcon(false, 64),
     autoHideMenuBar: true,
     webPreferences: {

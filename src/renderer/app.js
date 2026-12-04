@@ -289,11 +289,11 @@
         btn.title = 'Maximize / Restore';
       } else if (action === 'close') {
         btn.textContent = '✕';
-        btn.title = 'Quit TermDeck';
+        btn.title = 'Quit CLImates';
       }
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        window.termdeck.windowControl(action);
+        window.climates.windowControl(action);
       });
       return btn;
     };
@@ -960,9 +960,9 @@
         }
         if (!state.dockConsoleOpen) {
           state.dockConsoleOpen = true;
-          window.termdeck.updateDockPrefs({ dockConsoleOpen: true });
+          window.climates.updateDockPrefs({ dockConsoleOpen: true });
         }
-        await window.termdeck.setWindowMode('dock');
+        await window.climates.setWindowMode('dock');
         focusTerminal(rec.id, { ensureVisible: true, activateOsWindow: false });
       });
 
@@ -1001,7 +1001,7 @@
         }
       }
 
-      window.termdeck.saveWorkspace({
+      window.climates.saveWorkspace({
         layoutMode: state.layoutMode,
         desktopNotifications: state.desktopNotifications,
         soundAlerts: state.soundAlerts,
@@ -1093,8 +1093,8 @@
           <button class="ext-btn btn-ext-focus" type="button" title="Bring this OS terminal window to the front">
             ↗ Focus Window
           </button>
-          <button class="ext-btn ext-btn-adopt btn-ext-adopt" type="button" title="Close external OS window and resume natively inside TermDeck">
-            ⬇ Pull Into TermDeck
+          <button class="ext-btn ext-btn-adopt btn-ext-adopt" type="button" title="Close external OS window and resume natively inside CLImates">
+            ⬇ Pull Into CLImates
           </button>
         </div>
       </div>
@@ -1145,21 +1145,21 @@
     });
 
     videoEl.addEventListener('dblclick', () => {
-      window.termdeck.focusExternalWindow(rec.id);
+      window.climates.focusExternalWindow(rec.id);
     });
 
     host.querySelector('.btn-ext-focus').addEventListener('click', () => {
-      window.termdeck.focusExternalWindow(rec.id);
+      window.climates.focusExternalWindow(rec.id);
     });
 
     host.querySelector('.btn-ext-adopt').addEventListener('click', () => {
-      adoptExternalTerminalIntoTermDeck(rec.id);
+      adoptExternalTerminalIntoCLImates(rec.id);
     });
 
     // Real-time printable character & paste replication
     input.addEventListener('beforeinput', (e) => {
       if (e.inputType === 'insertText' && e.data) {
-        window.termdeck.sendExternalLiveInput(rec.id, { type: 'text', text: e.data });
+        window.climates.sendExternalLiveInput(rec.id, { type: 'text', text: e.data });
       }
     });
 
@@ -1167,9 +1167,9 @@
       const pasted = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
       if (!pasted) return;
       if (pasted.length > 100 || pasted.includes('\n')) {
-        window.termdeck.sendExternalInput(rec.id, { text: pasted, submit: false });
+        window.climates.sendExternalInput(rec.id, { text: pasted, submit: false });
       } else {
-        window.termdeck.sendExternalLiveInput(rec.id, { type: 'text', text: pasted });
+        window.climates.sendExternalLiveInput(rec.id, { type: 'text', text: pasted });
       }
     });
 
@@ -1188,7 +1188,7 @@
     };
 
     input.addEventListener('keydown', (e) => {
-      // Allow global TermDeck shortcuts to bubble untouched
+      // Allow global CLImates shortcuts to bubble untouched
       if (
         (e.altKey && !e.ctrlKey) ||
         (e.ctrlKey && e.shiftKey) ||
@@ -1200,7 +1200,7 @@
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         input.value = '';
-        window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
+        window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
         return;
       }
 
@@ -1210,7 +1210,7 @@
           Math.abs((input.selectionEnd || 0) - (input.selectionStart || 0))
         );
         for (let i = 0; i < selLen; i++) {
-          window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: 'BackSpace' });
+          window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: 'BackSpace' });
         }
         return;
       }
@@ -1225,13 +1225,13 @@
           if (hasSel) return;
           e.preventDefault();
           input.value = '';
-          window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: 'ctrl+c' });
+          window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: 'ctrl+c' });
           return;
         }
         if (['u', 'w', 'd', 'z', 'l', 'r', 'e'].includes(lk)) {
           e.preventDefault();
           if (lk === 'u') input.value = '';
-          window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: `ctrl+${lk}` });
+          window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: `ctrl+${lk}` });
           return;
         }
       }
@@ -1240,7 +1240,7 @@
         if (['ArrowUp', 'ArrowDown', 'Tab', 'Escape', 'PageUp', 'PageDown'].includes(e.key)) {
           e.preventDefault();
         }
-        window.termdeck.sendExternalLiveInput(rec.id, {
+        window.climates.sendExternalLiveInput(rec.id, {
           type: 'key',
           key: SPECIAL_KEY_MAP[e.key],
         });
@@ -1250,7 +1250,7 @@
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       input.value = '';
-      window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
+      window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
     });
 
     for (const qBtn of host.querySelectorAll('.ext-quick-key')) {
@@ -1259,10 +1259,10 @@
         const txt = qBtn.dataset.sendText || '';
         if (key === 'ctrl+c') input.value = '';
         if (txt) {
-          window.termdeck.sendExternalLiveInput(rec.id, { type: 'text', text: txt });
-          window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
+          window.climates.sendExternalLiveInput(rec.id, { type: 'text', text: txt });
+          window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
         } else if (key) {
-          window.termdeck.sendExternalLiveInput(rec.id, { type: 'key', key });
+          window.climates.sendExternalLiveInput(rec.id, { type: 'key', key });
         }
         input.focus();
       });
@@ -1341,13 +1341,13 @@
     }
   }
 
-  async function adoptExternalTerminalIntoTermDeck(extId) {
+  async function adoptExternalTerminalIntoCLImates(extId) {
     const rec = state.terminals.get(extId);
     if (!rec || !rec.isExternal) return;
 
     if (rec.summary.isMidTurn) {
       const ok = window.confirm(
-        `"${getDisplayTitle(rec)}" is currently active (${rec.summary.statusReason}).\nInterrupt its current step and resume the session inside TermDeck?`
+        `"${getDisplayTitle(rec)}" is currently active (${rec.summary.statusReason}).\nInterrupt its current step and resume the session inside CLImates?`
       );
       if (!ok) return;
     }
@@ -1358,7 +1358,7 @@
     const savedTitle = rec.customTitle;
     const savedNote = rec.note;
 
-    const launchParams = await window.termdeck.adoptExternalTerminal(extId);
+    const launchParams = await window.climates.adoptExternalTerminal(extId);
     if (!launchParams) return;
 
     removeTerminalCleanup(extId, false);
@@ -1439,7 +1439,7 @@
 
         if (!state.focusedTermId) {
           state.focusedTermId = rec.id;
-          window.termdeck.setFocusedTerminal(rec.id);
+          window.climates.setFocusedTerminal(rec.id);
         }
         structureChanged = true;
       }
@@ -1490,7 +1490,7 @@
     const fitAddon = new window.FitAddon.FitAddon();
     const searchAddon = new window.SearchAddon.SearchAddon();
     const webLinksAddon = new window.WebLinksAddon.WebLinksAddon((_event, uri) => {
-      window.termdeck.openExternal(uri);
+      window.climates.openExternal(uri);
     });
 
     xterm.loadAddon(fitAddon);
@@ -1507,11 +1507,11 @@
 
       if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') {
         const sel = xterm.getSelection();
-        if (sel) window.termdeck.copyText(sel);
+        if (sel) window.climates.copyText(sel);
         return false;
       }
       if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyV') {
-        const clip = window.termdeck.readClipboard();
+        const clip = window.climates.readClipboard();
         if (clip) xterm.paste(clip);
         return false;
       }
@@ -1535,11 +1535,11 @@
     });
 
     xterm.onData((data) => {
-      window.termdeck.writeTerminal(id, data);
+      window.climates.writeTerminal(id, data);
     });
 
     xterm.onResize(({ cols, rows }) => {
-      window.termdeck.resizeTerminal(id, cols, rows);
+      window.climates.resizeTerminal(id, cols, rows);
     });
 
     hostEl.addEventListener('mousedown', () => {
@@ -1585,7 +1585,7 @@
       placeTerminalIntoGrid(id, opts.targetSlotIndex);
     }
 
-    const summary = await window.termdeck.createTerminal({
+    const summary = await window.climates.createTerminal({
       id,
       title: getDisplayTitle(rec),
       cols: xterm.cols || 90,
@@ -1667,7 +1667,7 @@
     if (ensureVisible) {
       if (state.windowMode === 'dock' && !state.dockConsoleOpen) {
         state.dockConsoleOpen = true;
-        window.termdeck.updateDockPrefs({ dockConsoleOpen: true });
+        window.climates.updateDockPrefs({ dockConsoleOpen: true });
         syncWindowModeUi();
       }
       if (state.zoomedTermId && state.zoomedTermId !== termId) {
@@ -1679,10 +1679,10 @@
 
     const prevFocused = state.focusedTermId;
     state.focusedTermId = termId;
-    window.termdeck.setFocusedTerminal(termId);
+    window.climates.setFocusedTerminal(termId);
 
     if (rec.summary.needsAttention && rec.summary.status === 'completed') {
-      window.termdeck.acknowledgeTerminal(termId);
+      window.climates.acknowledgeTerminal(termId);
     }
 
     renderGridStructureIfNeeded();
@@ -1691,11 +1691,11 @@
 
     const isDockedLeft = state.windowMode === 'dock' || state.windowMode === 'rail';
     if (activateOsWindow && isDockedLeft && rec.isExternal && rec.summary.xid) {
-      window.termdeck.focusExternalWindow(rec.id);
+      window.climates.focusExternalWindow(rec.id);
       return;
     }
 
-    // In Full Window mode (or native panes), keep TermDeck in front and show Live View + focus input inside the app!
+    // In Full Window mode (or native panes), keep CLImates in front and show Live View + focus input inside the app!
     if (!isDockedLeft && rec.isExternal && rec.summary.mediaSourceId && rec.extViewMode !== 'mirror') {
       const tabMirror = rec.hostEl && rec.hostEl.querySelector('.tab-mirror');
       if (tabMirror) tabMirror.click();
@@ -1899,7 +1899,7 @@
     contextEl.title = `${rec.summary.fgCommand} — ${rec.summary.cwd}\n(Click to copy directory path)`;
     contextEl.addEventListener('click', (e) => {
       e.stopPropagation();
-      window.termdeck.copyText(rec.summary.cwd || '');
+      window.climates.copyText(rec.summary.cwd || '');
       const prev = contextEl.textContent;
       contextEl.textContent = '✓ Copied';
       setTimeout(() => {
@@ -1915,7 +1915,7 @@
     urlEl.title = 'Open local server in browser';
     urlEl.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (rec.summary.localUrl) window.termdeck.openExternal(rec.summary.localUrl);
+      if (rec.summary.localUrl) window.climates.openExternal(rec.summary.localUrl);
     });
 
     left.append(noteEl, contextEl, urlEl);
@@ -2082,7 +2082,7 @@
       ackBtn.title = 'Acknowledge / dismiss alert';
       ackBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        window.termdeck.acknowledgeTerminal(rec.id);
+        window.climates.acknowledgeTerminal(rec.id);
       });
       chip.appendChild(ackBtn);
     }
@@ -2164,7 +2164,7 @@
       if (nextName !== null) {
         rec.customTitle = nextName.trim();
         if (!rec.isExternal) {
-          window.termdeck.updateTerminalMeta(termId, { title: getDisplayTitle(rec) });
+          window.climates.updateTerminalMeta(termId, { title: getDisplayTitle(rec) });
         }
         updatePaneHeaderInPlace(termId);
         scheduleSidebarRender();
@@ -2191,7 +2191,7 @@
       if (save) {
         rec.customTitle = input.value.trim();
         if (!rec.isExternal) {
-          window.termdeck.updateTerminalMeta(termId, { title: getDisplayTitle(rec) });
+          window.climates.updateTerminalMeta(termId, { title: getDisplayTitle(rec) });
         }
         scheduleSaveWorkspace();
       }
@@ -2375,7 +2375,7 @@
     if (!rec) return;
 
     if (killBackend && !rec.isExternal) {
-      window.termdeck.killTerminal(termId);
+      window.climates.killTerminal(termId);
     }
 
     stopExternalVideoStream(rec);
@@ -2402,7 +2402,7 @@
     if (state.focusedTermId === termId) {
       const visible = getVisibleSlotIds().filter(Boolean);
       state.focusedTermId = visible[0] || state.terminalOrder[0] || null;
-      window.termdeck.setFocusedTerminal(state.focusedTermId);
+      window.climates.setFocusedTerminal(state.focusedTermId);
     }
 
     renderGridStructureIfNeeded();
@@ -2614,7 +2614,7 @@
         popBtn.title = 'Bring external OS terminal window to front';
         popBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          window.termdeck.focusExternalWindow(rec.id);
+          window.climates.focusExternalWindow(rec.id);
         });
         rightBadges.appendChild(popBtn);
       } else {
@@ -2792,7 +2792,7 @@
       opt.addEventListener('click', () => {
         rec.roleOverride = roleKey;
         if (!rec.isExternal) {
-          window.termdeck.updateTerminalMeta(termId, { roleOverride: roleKey });
+          window.climates.updateTerminalMeta(termId, { roleOverride: roleKey });
         }
         updatePaneHeaderInPlace(termId);
         scheduleSidebarRender();
@@ -2896,13 +2896,13 @@
       const onMove = (ev) => {
         latestWidth = Math.min(720, Math.max(310, startWidth + (ev.screenX - startX)));
         state.dockWidth = latestWidth;
-        window.termdeck.updateDockPrefs({ dockWidth: latestWidth, commitStrut: false });
+        window.climates.updateDockPrefs({ dockWidth: latestWidth, commitStrut: false });
       };
       const onUp = () => {
         dom.dockRightResizer.classList.remove('dragging');
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
-        window.termdeck.updateDockPrefs({ dockWidth: latestWidth, commitStrut: true });
+        window.climates.updateDockPrefs({ dockWidth: latestWidth, commitStrut: true });
         fitAllVisible();
       };
       window.addEventListener('mousemove', onMove);
@@ -2927,7 +2927,7 @@
       const onUp = () => {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
-        window.termdeck.updateDockPrefs({ dockSplitRatio: state.dockSplitRatio });
+        window.climates.updateDockPrefs({ dockSplitRatio: state.dockSplitRatio });
       };
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
@@ -2940,7 +2940,7 @@
         const edge = handle.dataset.edge;
         const startX = e.screenX;
         const startY = e.screenY;
-        const initial = await window.termdeck.getWindowBounds();
+        const initial = await window.climates.getWindowBounds();
         if (!initial) return;
 
         const onMove = (ev) => {
@@ -2961,7 +2961,7 @@
             height = nextH;
           }
 
-          window.termdeck.setWindowBounds({ x, y, width, height });
+          window.climates.setWindowBounds({ x, y, width, height });
         };
 
         const onUp = () => {
@@ -2982,7 +2982,7 @@
       const r = state.terminals.get(id);
       return r && r.isExternal && r.summary.xid;
     });
-    window.termdeck.tileExternalWindows(orderedExtIds);
+    window.climates.tileExternalWindows(orderedExtIds);
   }
 
   function wireUiEvents() {
@@ -2993,7 +2993,7 @@
     dom.btnShowActionGrid.addEventListener('click', () => tileAllAttentionTerminals());
 
     dom.btnRescanExternal.addEventListener('click', async () => {
-      const list = await window.termdeck.scanExternalTerminals();
+      const list = await window.climates.scanExternalTerminals();
       upsertExternalTerminals(list, []);
     });
 
@@ -3012,7 +3012,7 @@
         state.quotaRefreshing = true;
         renderQuotaHud();
         try {
-          const fresh = await window.termdeck.refreshQuotaAllowance();
+          const fresh = await window.climates.refreshQuotaAllowance();
           if (fresh) state.quota = fresh;
         } finally {
           state.quotaRefreshing = false;
@@ -3036,7 +3036,7 @@
     if (dom.btnRailQuotaBadge) {
       dom.btnRailQuotaBadge.addEventListener('click', async () => {
         state.quotaExpanded = true;
-        await window.termdeck.setWindowMode('dock');
+        await window.climates.setWindowMode('dock');
         renderQuotaHud();
       });
     }
@@ -3045,30 +3045,30 @@
     dom.btnTopTileOs.addEventListener('click', tileExternalOsWindowsOrdered);
 
     dom.btnAckAll.addEventListener('click', () => {
-      window.termdeck.acknowledgeAll();
+      window.climates.acknowledgeAll();
     });
 
     dom.btnDockLeft.addEventListener('click', () => {
-      window.termdeck.setWindowMode('dock');
+      window.climates.setWindowMode('dock');
     });
     dom.btnUndockWindow.addEventListener('click', () => {
-      window.termdeck.setWindowMode('window');
+      window.climates.setWindowMode('window');
     });
     dom.btnDockToRail.addEventListener('click', () => {
-      window.termdeck.setWindowMode('rail');
+      window.climates.setWindowMode('rail');
     });
     dom.btnDockCloseApp.addEventListener('click', () => {
-      window.termdeck.windowControl('close');
+      window.climates.windowControl('close');
     });
 
     dom.btnDockReserveSpace.addEventListener('click', () => {
-      window.termdeck.updateDockPrefs({ dockReserveSpace: !state.dockReserveSpace });
+      window.climates.updateDockPrefs({ dockReserveSpace: !state.dockReserveSpace });
     });
     dom.btnDockAlwaysOnTop.addEventListener('click', () => {
-      window.termdeck.updateDockPrefs({ dockAlwaysOnTop: !state.dockAlwaysOnTop });
+      window.climates.updateDockPrefs({ dockAlwaysOnTop: !state.dockAlwaysOnTop });
     });
     dom.btnDockAutoCollapse.addEventListener('click', () => {
-      window.termdeck.updateDockPrefs({ dockAutoCollapse: !state.dockAutoCollapse });
+      window.climates.updateDockPrefs({ dockAutoCollapse: !state.dockAutoCollapse });
     });
 
     dom.btnDockStackToggle.addEventListener('click', () => {
@@ -3079,24 +3079,24 @@
 
     dom.btnDockToggleConsole.addEventListener('click', () => {
       state.dockConsoleOpen = !state.dockConsoleOpen;
-      window.termdeck.updateDockPrefs({ dockConsoleOpen: state.dockConsoleOpen });
+      window.climates.updateDockPrefs({ dockConsoleOpen: state.dockConsoleOpen });
       syncWindowModeUi();
       renderGridStructure();
     });
 
     dom.btnRailExpandDock.addEventListener('click', () => {
-      window.termdeck.setWindowMode('dock');
+      window.climates.setWindowMode('dock');
     });
     dom.btnRailAttentionBadge.addEventListener('click', async () => {
-      await window.termdeck.setWindowMode('dock');
+      await window.climates.setWindowMode('dock');
       jumpToNextAttention();
     });
     dom.btnRailNewTerm.addEventListener('click', async () => {
-      await window.termdeck.setWindowMode('dock');
+      await window.climates.setWindowMode('dock');
       createNewTerminal();
     });
     dom.btnRailFullWindow.addEventListener('click', () => {
-      window.termdeck.setWindowMode('window');
+      window.climates.setWindowMode('window');
     });
 
     renderWindowControls(
@@ -3109,7 +3109,7 @@
     const handleTitlebarGesture = (actionName) => {
       if (!actionName || actionName === 'none' || state.windowMode !== 'window') return;
       if (actionName === 'maximize' || actionName === 'minimize' || actionName === 'lower') {
-        window.termdeck.windowControl(actionName);
+        window.climates.windowControl(actionName);
       }
     };
 
@@ -3172,7 +3172,7 @@
 
     dom.btnNewInFolder.addEventListener('click', async () => {
       const focused = state.focusedTermId ? state.terminals.get(state.focusedTermId) : null;
-      const chosen = await window.termdeck.pickDirectory(
+      const chosen = await window.climates.pickDirectory(
         (focused && focused.summary.cwd) || state.homeDir
       );
       if (chosen) {
@@ -3202,7 +3202,7 @@
         const order = ['system', 'light', 'dark'];
         const nextPref = order[(order.indexOf(state.themePreference) + 1) % order.length];
         state.themePreference = nextPref;
-        const updated = await window.termdeck.setThemePreference(nextPref);
+        const updated = await window.climates.setThemePreference(nextPref);
         if (updated) applySystemTheme(updated);
       });
     }
@@ -3231,7 +3231,7 @@
       if (e.target === dom.presetModalOverlay) closePreset();
     });
     dom.btnPickPresetDir.addEventListener('click', async () => {
-      const dir = await window.termdeck.pickDirectory(state.homeDir);
+      const dir = await window.climates.pickDirectory(state.homeDir);
       if (dir) dom.presetCwdInput.value = dir;
     });
     dom.presetForm.addEventListener('submit', (e) => {
@@ -3296,18 +3296,18 @@
     window.addEventListener('keydown', (ev) => {
       if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyL') {
         ev.preventDefault();
-        window.termdeck.setWindowMode(state.windowMode === 'window' ? 'dock' : 'window');
+        window.climates.setWindowMode(state.windowMode === 'window' ? 'dock' : 'window');
         return;
       }
       if (ev.ctrlKey && ev.shiftKey && ev.code === 'BracketLeft') {
         ev.preventDefault();
-        window.termdeck.setWindowMode(state.windowMode === 'rail' ? 'dock' : 'rail');
+        window.climates.setWindowMode(state.windowMode === 'rail' ? 'dock' : 'rail');
         return;
       }
       if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && ev.code === 'KeyN') {
         ev.preventDefault();
         if (state.windowMode === 'rail') {
-          window.termdeck.setWindowMode('dock').then(() => jumpToNextAttention());
+          window.climates.setWindowMode('dock').then(() => jumpToNextAttention());
         } else {
           jumpToNextAttention();
         }
@@ -3321,7 +3321,7 @@
       if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyP') {
         ev.preventDefault();
         if (state.windowMode === 'rail') {
-          window.termdeck.setWindowMode('dock').then(() => openPalette());
+          window.climates.setWindowMode('dock').then(() => openPalette());
           return;
         }
         if (dom.paletteOverlay.classList.contains('hidden')) openPalette();
@@ -3390,7 +3390,7 @@
   }
 
   function wireBackendSubscriptions() {
-    window.termdeck.onWindowState((ws) => {
+    window.climates.onWindowState((ws) => {
       state.windowMode = ws.windowMode || state.windowMode;
       state.dockWidth = ws.dockWidth || state.dockWidth;
       state.dockReserveSpace = ws.dockReserveSpace !== false;
@@ -3403,29 +3403,29 @@
       syncWindowModeUi();
     });
 
-    window.termdeck.onThemeUpdate((themeState) => {
+    window.climates.onThemeUpdate((themeState) => {
       applySystemTheme(themeState);
     });
 
-    window.termdeck.onExternalSync(({ changed = [], removedIds = [] }) => {
+    window.climates.onExternalSync(({ changed = [], removedIds = [] }) => {
       upsertExternalTerminals(changed, removedIds);
     });
 
-    window.termdeck.onQuotaUpdate((snap) => {
+    window.climates.onQuotaUpdate((snap) => {
       if (snap) {
         state.quota = snap;
         renderQuotaHud();
       }
     });
 
-    window.termdeck.onData(({ id, data }) => {
+    window.climates.onData(({ id, data }) => {
       const rec = state.terminals.get(id);
       if (rec && rec.xterm) {
         rec.xterm.write(data);
       }
     });
 
-    window.termdeck.onStatusBatch((summaries) => {
+    window.climates.onStatusBatch((summaries) => {
       for (const s of summaries) {
         const rec = state.terminals.get(s.id);
         if (!rec) continue;
@@ -3437,21 +3437,21 @@
       scheduleSidebarRender();
     });
 
-    window.termdeck.onAttentionAlert(() => {
+    window.climates.onAttentionAlert(() => {
       playAlertChime();
     });
 
-    window.termdeck.onFocusRequest(({ id }) => {
+    window.climates.onFocusRequest(({ id }) => {
       if (id && state.terminals.has(id)) {
         focusTerminal(id, { ensureVisible: true, activateOsWindow: true });
       }
     });
 
-    window.termdeck.onJumpAttentionRequest(() => {
+    window.climates.onJumpAttentionRequest(() => {
       jumpToNextAttention();
     });
 
-    window.termdeck.onExit(({ id }) => {
+    window.climates.onExit(({ id }) => {
       removeTerminalCleanup(id, false);
     });
   }
@@ -3462,8 +3462,8 @@
     wireBackendSubscriptions();
 
     const [cfg, initialTheme] = await Promise.all([
-      window.termdeck.loadWorkspace(),
-      window.termdeck.getThemeState(),
+      window.climates.loadWorkspace(),
+      window.climates.getThemeState(),
     ]);
     if (initialTheme) {
       applySystemTheme(initialTheme);
@@ -3497,7 +3497,7 @@
     syncWindowModeUi();
 
     // Load initial Plan Quota & Token Allowance HUD immediately
-    window.termdeck.getQuotaAllowance().then((snap) => {
+    window.climates.getQuotaAllowance().then((snap) => {
       if (snap) {
         state.quota = snap;
         renderQuotaHud();
@@ -3505,7 +3505,7 @@
     });
 
     // 1. Ingest all existing open OS terminals immediately!
-    const existingExternals = await window.termdeck.scanExternalTerminals();
+    const existingExternals = await window.climates.scanExternalTerminals();
     if (Array.isArray(existingExternals) && existingExternals.length > 0) {
       upsertExternalTerminals(existingExternals, []);
     }

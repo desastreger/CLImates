@@ -24,6 +24,7 @@ const {
   getPaths: getQuotaPaths,
   ensureAntigravityStatuslineHook,
   computeAllowanceSnapshot,
+  evaluateQuotaAlerts,
 } = require('../src/quota-tracker');
 const {
   TailscaleRemoteServer,
@@ -485,8 +486,155 @@ async function testQuotaAllowanceTracker() {
     assert.strictEqual(snap.buckets.geminiWeekly.remainingPct, 50);
 
     // 5. Verify expired reset_time rolls bucket back to 100% remaining
-    const afterResetSnap = computeAllowanceSnapshot(fakeHome, Date.parse('2026-11-29T15:00:00Z'));
+    const afterResetMs = Date.parse('2026-11-29T15:00:00Z');
+    const afterResetSnap = computeAllowanceSnapshot(fakeHome, afterResetMs);
     assert.strictEqual(afterResetSnap.buckets.gemini5h.remainingPct, 100);
+
+    // 6. Verify Quota Alert Evaluator:
+    //    - Initial probe records usage on 5h bucket without false-firing <24h unused alert on 5h window
+    const eval1 = evaluateQuotaAlerts(null, snap, nowMs);
+    assert.strictEqual(
+      eval1.triggeredAlerts.length,
+      0,
+      '5h window must not false-trigger <24h unused alert on initial active window'
+    );
+
+    //    - Next hourly probe after 5h window reset fires limit_reset notification once
+    const evalReset = evaluateQuotaAlerts(eval1.nextState, afterResetSnap, afterResetMs);
+    assert.strictEqual(evalReset.triggeredAlerts.length, 1);
+    assert.strictEqual(evalReset.triggeredAlerts[0].kind, 'limit_reset');
+    assert.strictEqual(evalReset.triggeredAlerts[0].bucketId, 'gemini-5h');
+
+    //    - Re-running hourly probe on the same reset state must deduplicate (0 new alerts)
+    const evalResetRepeat = evaluateQuotaAlerts(
+      evalReset.nextState,
+      afterResetSnap,
+      afterResetMs + 3600 * 1000
+    );
+    assert.strictEqual(evalResetRepeat.triggeredAlerts.length, 0);
+
+    //    - Multi-day / Weekly limits within 24h of reset with >=35% untouched tokens fire expiring_unused once
+    const nearWeeklyMs = Date.parse('2026-12-02T14:00:00Z'); // 18h before 2026-12-03T08:00:00Z, 50% remaining
+    const nearWeeklySnap = computeAllowanceSnapshot(fakeHome, nearWeeklyMs);
+    nearWeeklySnap.codex = {
+      provider: 'codex',
+      label: 'Codex',
+      planTier: 'OpenAI PRO',
+      windowLabel: 'Weekly Window',
+      windowDurationMs: 7 * 86400 * 1000,
+      remainingPct: 82,
+      usedPct: 18,
+      resetsAtMs: nearWeeklyMs + 10 * 3600 * 1000,
+      resetsInSec: 10 * 3600,
+    };
+    const evalExpiring = evaluateQuotaAlerts(evalResetRepeat.nextState, nearWeeklySnap, nearWeeklyMs);
+    const expKinds = evalExpiring.triggeredAlerts.map((a) => `${a.service}:${a.kind}`).sort();
+    assert.deepStrictEqual(expKinds, [
+      'Antigravity:expiring_unused',
+      'OpenAI Codex:expiring_unused',
+    ]);
+
+    //    - Subsequent hourly probe with +-5s reset jitter must NOT duplicate expiring_unused alerts
+    nearWeeklySnap.codex.resetsAtMs += 4000;
+    const evalExpiringJitter = evaluateQuotaAlerts(
+      evalExpiring.nextState,
+      nearWeeklySnap,
+      nearWeeklyMs + 3600 * 1000
+    );
+    assert.strictEqual(evalExpiringJitter.triggeredAlerts.length, 0);
+
+    // 7. Verify ask_question A1/A2 answer highlighting extraction in Antigravity transcripts
+    const qConvId = '77777777-8888-4999-aaaa-bbbbbbbbbbbb';
+    const qLogsDir = path.join(agyDir, 'brain', qConvId, '.system_generated', 'logs');
+    fs.mkdirSync(qLogsDir, { recursive: true });
+    const qTxFile = path.join(qLogsDir, 'transcript.jsonl');
+    fs.writeFileSync(
+      qTxFile,
+      [
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          content: 'Choose cleanup strategy:',
+          tool_calls: [
+            {
+              name: 'ask_question',
+              args: {
+                questions: JSON.stringify([
+                  {
+                    question: 'How should we proceed?',
+                    options: ['(Recommended) Safe cleanup', 'Full wipe'],
+                  },
+                ]),
+              },
+            },
+          ],
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'GENERIC',
+          status: 'DONE',
+          content: 'Created At: 2026-12-07T11:16:31Z\nCompleted At: 2026-12-07T11:17:28Z\nA1: (Recommended) Safe cleanup',
+        }),
+      ].join('\n') + '\n'
+    );
+    const parsedQ = parseAntigravityConversation(qConvId, { homeDir: fakeHome, useCache: false });
+    const qFeedItem = parsedQ.feed.find((f) => f.kind === 'question');
+    assert(qFeedItem && qFeedItem.tools && qFeedItem.tools[0].answered === true);
+    assert.deepStrictEqual(qFeedItem.tools[0].questions[0].selectedOptionIndices, [0]);
+
+    // 8. Verify autonomous scheduled wakeups (SYSTEM_MESSAGE -> PLANNER_RESPONSE) do not false-trigger turn_done / Needs prompt
+    const schedConvId = '88888888-9999-4aaa-bbbb-cccccccccccc';
+    const schedLogsDir = path.join(agyDir, 'brain', schedConvId, '.system_generated', 'logs');
+    fs.mkdirSync(schedLogsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(schedLogsDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({
+          step_index: 1,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          status: 'DONE',
+          content: '<USER_REQUEST>\nMonitor every hour\n</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          content: 'Scheduled.',
+          tool_calls: [{ name: 'schedule', args: { CronExpression: '"0 * * * *"', Prompt: '"Check"' } }],
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          content: 'Armed.',
+        }),
+        JSON.stringify({
+          step_index: 4,
+          source: 'SYSTEM',
+          type: 'SYSTEM_MESSAGE',
+          status: 'DONE',
+          content: 'Scheduled check trigger',
+        }),
+        JSON.stringify({
+          step_index: 5,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          content: 'Routine scheduled check complete — nothing to report.',
+        }),
+      ].join('\n') + '\n'
+    );
+    const parsedSched = parseAntigravityConversation(schedConvId, {
+      homeDir: fakeHome,
+      useCache: false,
+    });
+    assert.strictEqual(parsedSched.phase, 'scheduled');
+    const schedTracker = new TerminalStatusTracker('sched-1');
+    schedTracker.proc.isAtShellPrompt = false;
+    schedTracker.proc.fgCommand = 'agy';
+    schedTracker.updateCliIntelligence(parsedSched, { isFocused: false, windowFocused: false });
+    assert.strictEqual(schedTracker.getSummary().needsAttention, false);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }

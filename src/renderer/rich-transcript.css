@@ -463,36 +463,68 @@
   background: var(--bg-subtle);
 }
 
-/* ================= COLLAPSIBLE THINKING ================= */
+/* ================= BOTTOM LIVE THINKING / WORKING INDICATOR ================= */
 
-.rt-thinking {
-  border: 1px dashed var(--border-subtle);
-  border-radius: 6px;
-  padding: 4px 8px;
+.rt-live-working {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 8px;
+  margin: 4px 0 6px;
+  padding: 7px 13px;
+  border-radius: 999px;
   background: var(--bg-subtle);
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-}
-
-.rt-thinking-summary {
-  cursor: pointer;
-  color: var(--text-muted);
-  font-size: 0.75rem;
+  border: 1px solid var(--rt-accent-border, var(--border-subtle));
+  color: var(--text-primary);
+  font-size: 0.81rem;
+  line-height: 1.2;
   user-select: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.rt-thinking-body {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-subtle);
-  white-space: pre-wrap;
-  line-height: 1.45;
-  font-size: 0.78rem;
-  max-height: 280px;
-  overflow-y: auto;
+.rt-working-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rt-working-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rt-accent);
+  opacity: 0.35;
+  animation: rtWorkingPulse 1.25s infinite ease-in-out;
+}
+
+.rt-working-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.rt-working-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes rtWorkingPulse {
+  0%,
+  80%,
+  100% {
+    opacity: 0.28;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.rt-working-label {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.rt-working-sub {
+  font-size: 0.77rem;
+  color: var(--text-muted);
 }
 
 /* ================= RICH MARKDOWN TYPOGRAPHY ================= */
@@ -1005,48 +1037,128 @@
 .rt-q-item {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
+}
+
+.rt-q-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .rt-q-prompt {
   font-size: 0.87rem;
   font-weight: 700;
   color: var(--text-primary);
+  flex: 1 1 220px;
+}
+
+.rt-q-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.rt-q-status-pill.is-submitted {
+  color: var(--rt-accent);
+  background: var(--rt-accent-soft);
+  border-color: var(--rt-accent);
+}
+
+.rt-q-status-pill.is-confirmed {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.5);
 }
 
 .rt-q-options {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .rt-q-opt-btn {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  align-items: center;
+  gap: 9px;
   text-align: left;
-  padding: 7px 10px;
-  border-radius: 6px;
+  padding: 8px 11px;
+  border-radius: 7px;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   color: var(--text-primary);
   font-size: 0.82rem;
   line-height: 1.38;
   cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, opacity 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
 }
 
-.rt-q-opt-btn:hover,
-.rt-q-opt-btn.is-sent {
+.rt-q-opt-btn:hover {
   border-color: var(--rt-accent);
   background: var(--rt-accent-soft);
+}
+
+.rt-q-opt-btn.is-dimmed {
+  opacity: 0.54;
+}
+
+.rt-q-opt-btn.is-dimmed:hover {
+  opacity: 0.88;
+}
+
+.rt-q-opt-btn.is-selected {
+  opacity: 1;
+  border-color: var(--rt-accent);
+  border-width: 1.5px;
+  background: var(--rt-accent-soft);
+  box-shadow: 0 0 0 1px var(--rt-accent), 0 2px 10px rgba(0, 0, 0, 0.12);
+  font-weight: 600;
+}
+
+.rt-q-opt-btn.is-confirmed {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.13);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.55);
+}
+
+@keyframes rtOptPulse {
+  0% {
+    transform: scale(0.985);
+  }
+  50% {
+    transform: scale(1.012);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.rt-q-opt-btn.just-submitted {
+  animation: rtOptPulse 0.24s ease-out;
+}
+
+.rt-q-opt-text {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .rt-q-opt-num {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
+  min-width: 22px;
+  height: 22px;
   border-radius: 999px;
   background: var(--rt-accent-soft);
   border: 1px solid var(--rt-accent-border);
@@ -1055,6 +1167,69 @@
   font-size: 0.74rem;
   font-weight: 800;
   flex-shrink: 0;
+}
+
+.rt-q-opt-btn.is-selected .rt-q-opt-num {
+  background: var(--rt-accent);
+  border-color: var(--rt-accent);
+  color: #ffffff;
+}
+
+.rt-q-opt-btn.is-confirmed .rt-q-opt-num {
+  background: #10b981;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+.rt-q-opt-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  font-weight: 700;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.rt-q-opt-badge.hidden {
+  display: none;
+}
+
+.rt-q-opt-badge.is-submitted {
+  color: var(--rt-accent);
+  background: var(--bg-surface);
+  border: 1px solid var(--rt-accent);
+}
+
+.rt-q-opt-badge.is-confirmed {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+}
+
+.rt-q-multi-submit-btn {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--rt-accent);
+  background: var(--rt-accent);
+  color: #ffffff;
+  font-size: 0.79rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.rt-q-custom-answer {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(16, 185, 129, 0.5);
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--text-primary);
+  font-size: 0.81rem;
+  font-weight: 600;
 }
 
 .rt-tools-drawer {

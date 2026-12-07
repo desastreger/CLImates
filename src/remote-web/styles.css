@@ -1369,3 +1369,72 @@ textarea {
     text-overflow: ellipsis;
   }
 }
+
+
+/* Quota Alert Floating Toast (Mobile & Web) */
+.remote-quota-toast-stack {
+  position: fixed;
+  top: 52px;
+  right: 12px;
+  left: 12px;
+  margin-left: auto;
+  max-width: 380px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.remote-quota-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  color: var(--text-primary);
+}
+
+.remote-quota-toast.kind-limit_reset {
+  border-color: #10b981;
+}
+
+.remote-quota-toast.kind-expiring_unused {
+  border-color: #f59e0b;
+}
+
+.remote-quota-toast-icon {
+  font-size: 1.05rem;
+  flex-shrink: 0;
+}
+
+.remote-quota-toast-col {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.remote-quota-toast-title {
+  font-size: 0.81rem;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+.remote-quota-toast-body {
+  font-size: 0.77rem;
+  color: var(--text-secondary);
+  line-height: 1.36;
+}
+
+.remote-quota-toast-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}

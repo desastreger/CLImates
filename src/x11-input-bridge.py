@@ -41,6 +41,12 @@ SAFE_X11_KEYS = frozenset({
     'ctrl+e',
     'ctrl+a',
     'ctrl+k',
+    'alt+m',
+})
+
+SAFE_SUBMIT_KEYS = frozenset({
+    'Return',
+    'alt+m',
 })
 
 HAS_XCLIP = bool(shutil.which('xclip'))
@@ -164,6 +170,22 @@ class X11LiveBridge:
     def focus_window(self, xid):
         self.x11.XSetInputFocus(self.dpy, xid, 1, 0)
         self.x11.XSync(self.dpy, 0)
+        if self.get_current_focus() == xid:
+            return False
+        # Target window is minimized/unmapped (IsUnMapped -> XSetInputFocus BadMatch)
+        # or on another workspace; activate via EWMH so the WM maps and focuses it.
+        try:
+            subprocess.run(
+                ['xdotool', 'windowactivate', '--sync', str(xid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=0.9,
+            )
+        except Exception:
+            pass
+        self.x11.XSetInputFocus(self.dpy, xid, 1, 0)
+        self.x11.XSync(self.dpy, 0)
+        return True
 
     def process_batch(self, messages):
         if not messages:
@@ -173,6 +195,7 @@ class X11LiveBridge:
         current_target = 0
         explicit_return = 0
         keep_return_on_top = False
+        used_ewmh_activate = False
 
         for msg in messages:
             if not isinstance(msg, dict):
@@ -195,18 +218,30 @@ class X11LiveBridge:
                 continue
 
             if target != current_target:
-                self.focus_window(target)
-                time.sleep(0.035)
+                if self.focus_window(target):
+                    used_ewmh_activate = True
+                    time.sleep(0.055)
+                else:
+                    time.sleep(0.035)
                 current_target = target
 
             if kind == 'submit_text' or kind == 'text':
                 txt = str(msg.get('text') or '').replace('\x00', '')[:32768]
                 do_submit = bool(msg.get('submit', False)) if kind == 'submit_text' else False
+                raw_submit_key = str(msg.get('submitKey') or 'Return').strip()
+                submit_key = raw_submit_key if raw_submit_key in SAFE_SUBMIT_KEYS else 'Return'
 
                 if txt:
-                    # Single-char alphanumeric quick choices (y, n, 1, 2) send real keystrokes
-                    # so raw single-key TUI menus work even if they ignore bracketed paste.
-                    if len(txt) <= 2 and txt.isalnum() and txt.isascii():
+                    # Single-char quick menu choices (y, n, 1-9 when using Return) send real keystrokes
+                    # so raw single-key TUI confirmation prompts work even if they ignore bracketed paste.
+                    is_single_choice = (
+                        len(txt) == 1
+                        and txt.isalnum()
+                        and txt.isascii()
+                        and (txt.lower() in ('y', 'n') or submit_key == 'Return')
+                    )
+                    if is_single_choice:
+                        choice_submit_key = 'Return' if txt.lower() in ('y', 'n') else submit_key
                         subprocess.run(
                             ['xdotool', 'type', '--clearmodifiers', '--delay', '15', '--', txt],
                             stdout=subprocess.DEVNULL,
@@ -215,7 +250,7 @@ class X11LiveBridge:
                         if do_submit:
                             time.sleep(0.065)
                             subprocess.run(
-                                ['xdotool', 'key', '--clearmodifiers', 'Return'],
+                                ['xdotool', 'key', '--clearmodifiers', choice_submit_key],
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                             )
@@ -223,7 +258,7 @@ class X11LiveBridge:
                         prev_clip = _read_x11_clipboard()
                         pasted = False
                         if _write_x11_clipboard(txt.encode('utf-8')):
-                            time.sleep(0.025)
+                            time.sleep(0.03)
                             paste_key = _detect_paste_shortcut(target)
                             subprocess.run(
                                 ['xdotool', 'key', '--clearmodifiers', paste_key],
@@ -232,29 +267,29 @@ class X11LiveBridge:
                             )
                             pasted = True
                             # Wait for terminal to finish X11 clipboard fetch & close bracketed paste (\x1b[201~)
-                            time.sleep(0.145 if do_submit else 0.08)
+                            time.sleep(0.18 if do_submit else 0.09)
                         else:
                             subprocess.run(
                                 ['xdotool', 'type', '--clearmodifiers', '--delay', '12', '--', txt],
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                             )
-                            time.sleep(0.13 if do_submit else 0.03)
+                            time.sleep(0.14 if do_submit else 0.03)
 
                         if do_submit:
                             subprocess.run(
-                                ['xdotool', 'key', '--clearmodifiers', 'Return'],
+                                ['xdotool', 'key', '--clearmodifiers', submit_key],
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                             )
 
                         if pasted and prev_clip is not None:
-                            time.sleep(0.055)
+                            time.sleep(0.16)
                             _write_x11_clipboard(prev_clip)
 
                 elif do_submit:
                     subprocess.run(
-                        ['xdotool', 'key', '--clearmodifiers', 'Return'],
+                        ['xdotool', 'key', '--clearmodifiers', submit_key],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
@@ -269,12 +304,24 @@ class X11LiveBridge:
                     )
 
         if current_target:
-            time.sleep(0.045)
+            time.sleep(0.055)
             restore_xid = explicit_return if explicit_return else initial_focus
             if restore_xid and restore_xid != current_target:
-                if keep_return_on_top:
-                    self.x11.XRaiseWindow(self.dpy, restore_xid)
-                self.focus_window(restore_xid)
+                if used_ewmh_activate and keep_return_on_top:
+                    try:
+                        subprocess.run(
+                            ['xdotool', 'windowactivate', '--sync', str(restore_xid)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=0.8,
+                        )
+                    except Exception:
+                        pass
+                else:
+                    if keep_return_on_top:
+                        self.x11.XRaiseWindow(self.dpy, restore_xid)
+                    self.x11.XSetInputFocus(self.dpy, restore_xid, 1, 0)
+                    self.x11.XSync(self.dpy, 0)
 
 
 def main():

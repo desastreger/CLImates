@@ -455,14 +455,28 @@ class TerminalStatusTracker {
         this.ackedCliStep = ci.stepCursor;
       }
 
-      if (ci.phase === 'approval' || ci.phase === 'question') {
-        this.status = 'needs_action';
+      const isStepAcked = this.ackedCliStep >= ci.stepCursor && ci.stepCursor > 0;
+
+      if (ci.phase === 'scheduled') {
+        this.status = 'running';
         this.statusReason = ci.reason;
-        this.needsAttention = true;
+        this.needsAttention = false;
+        return this.getSummary();
+      }
+      if (ci.phase === 'approval' || ci.phase === 'question') {
+        if (isStepAcked) {
+          this.status = 'running';
+          this.statusReason = ci.reason;
+          this.needsAttention = false;
+        } else {
+          this.status = 'needs_action';
+          this.statusReason = ci.reason;
+          this.needsAttention = true;
+        }
         return this.getSummary();
       }
       if (ci.phase === 'error') {
-        if (this.ackedCliStep >= ci.stepCursor && ci.stepCursor > 0) {
+        if (isStepAcked) {
           this.status = 'running';
           this.statusReason = `${ci.cliShort}: Ready`;
           this.needsAttention = false;

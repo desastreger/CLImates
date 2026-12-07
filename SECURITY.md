@@ -20,11 +20,11 @@ CLImates applies multiple layers of defense-in-depth to prevent untrusted termin
 
 4. **Safe Shell Quoting & Allowlisted X11 Input**
    - Session takeover (`resumeCommand`) strictly validates session UUIDs and POSIX-quotes flag arguments, never blindly re-executing raw `/proc/<pid>/cmdline` strings.
-   - External X11 key forwarding enforces a strict `SAFE_X11_KEYS` keysym allowlist so `xdotool` subcommands cannot be chained.
+   - External X11 key forwarding enforces strict `SAFE_X11_KEYS` and `SAFE_SUBMIT_KEYS` (`Return`, `alt+m`) allowlists so `xdotool` subcommands cannot be chained.
    - Clicking non-localhost URLs inside terminals prompts for confirmation before invoking `shell.openExternal`, and rejects URLs containing embedded credentials.
 
 5. **Local File Permissions & UID Isolation**
-   - Runtime files in `~/.config/climates` are created with `0700` directory permissions and `0600` file permissions.
+   - Runtime and quota telemetry files in `~/.config/climates` (including `antigravity-quota.json`, `codex-quota.json`, `claude-quota.json`, and `quota-alerts.json`) are written atomically with `0700` directory permissions and `0600` file permissions.
    - `/proc` process inspection only inspects processes owned by `process.getuid()`.
 
 6. **Session-Allowlisted Artifact & Media Previewing**

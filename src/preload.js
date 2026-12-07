@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('climates', {
   onWindowState: (cb) => subscribe('window:state', cb),
   onExternalSync: (cb) => subscribe('external:sync', cb),
   onQuotaUpdate: (cb) => subscribe('quota:update', cb),
+  onQuotaAlert: (cb) => subscribe('quota:alert', cb),
   onSpawned: (cb) => subscribe('terminals:spawned', cb),
   onData: (cb) => subscribe('terminals:data', cb),
   onExit: (cb) => subscribe('terminals:exit', cb),

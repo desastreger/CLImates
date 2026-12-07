@@ -665,6 +665,46 @@
     return String(Math.round(n));
   }
 
+  function showRemoteQuotaToast(alert) {
+    if (!alert || (!alert.title && !alert.body)) return;
+    let stack = document.getElementById('remoteQuotaToastStack');
+    if (!stack) {
+      stack = document.createElement('div');
+      stack.id = 'remoteQuotaToastStack';
+      stack.className = 'remote-quota-toast-stack';
+      document.body.appendChild(stack);
+    }
+
+    const toast = document.createElement('div');
+    toast.className = `remote-quota-toast kind-${alert.kind || 'info'}`;
+
+    const icon = document.createElement('span');
+    icon.className = 'remote-quota-toast-icon';
+    icon.textContent = alert.kind === 'limit_reset' ? '✦' : '⏳';
+
+    const col = document.createElement('div');
+    col.className = 'remote-quota-toast-col';
+    const t = document.createElement('div');
+    t.className = 'remote-quota-toast-title';
+    t.textContent = alert.title || 'Token Quota Alert';
+    const b = document.createElement('div');
+    b.className = 'remote-quota-toast-body';
+    b.textContent = alert.body || '';
+    col.append(t, b);
+
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'remote-quota-toast-close';
+    close.textContent = '×';
+    close.addEventListener('click', () => toast.remove());
+
+    toast.append(icon, col, close);
+    stack.appendChild(toast);
+    setTimeout(() => {
+      if (toast.isConnected) toast.remove();
+    }, 11000);
+  }
+
   function renderQuota() {
     const q = state.quota;
     const g5 = q && q.buckets ? q.buckets.gemini5h : null;
@@ -760,6 +800,20 @@
     dom.modAltBtn.classList.toggle('hidden', rec.isExternal);
 
     const mode = getEffectiveViewMode(rec);
+    const isAgy = Boolean(s.cliBrand === 'antigravity' || s.fgCommand === 'agy');
+    if (dom.feedComposerInput) {
+      dom.feedComposerInput.placeholder = isAgy
+        ? 'Send prompt… (Enter = Alt+M instant · ↑/↓ history)'
+        : 'Send prompt or command… (Enter sends · ↑/↓ history)';
+    }
+    const sendBtn =
+      dom.feedComposerForm && dom.feedComposerForm.querySelector('.composer-send-btn');
+    if (sendBtn) {
+      sendBtn.textContent = isAgy ? 'Send ⚡' : 'Send ↵';
+      sendBtn.title = isAgy
+        ? 'Instant Send via Alt+M (Enter) · Ctrl+Enter queues'
+        : 'Send (Enter)';
+    }
     dom.tabViewFeed.classList.toggle('active', mode === 'feed');
     dom.tabViewTerm.classList.toggle('active', mode === 'term');
 
@@ -837,11 +891,29 @@
     const plainTail = !rec.isExternal
       ? stripAnsiPlain(rec.scrollbackText || '').slice(-8000).trim()
       : '';
+    if (
+      rec.optimisticWorkingUntil &&
+      (s.isMidTurn ||
+        ((s.stepCursor || 0) > (rec.optimisticBaseStep || 0) &&
+          !s.isMidTurn &&
+          s.status !== 'running'))
+    ) {
+      rec.optimisticWorkingUntil = 0;
+    }
+    const isOptimisticWorking = Boolean(
+      rec.optimisticWorkingUntil && Date.now() < rec.optimisticWorkingUntil
+    );
+    const isWorking = Boolean(
+      isOptimisticWorking ||
+        s.isMidTurn ||
+        (s.status === 'running' && s.category !== 'server')
+    );
 
     const sig = JSON.stringify({
       id: rec.id,
       status: s.status,
       reason: s.statusReason,
+      isWorking,
       lastLine: s.lastLine,
       loadingFull: Boolean(rec.loadingFullHistory),
       isFull: Boolean(rec.fullHistoryFeed),
@@ -864,6 +936,7 @@
       window.ClimatesRichTranscript.renderSessionTranscript(dom.feedScroll, {
         sessionId: rec.id,
         summary: s,
+        isWorking,
         fullFeedOverride: rec.fullHistoryFeed || null,
         artifactsOverride: artifacts,
         loadingFullHistory: rec.loadingFullHistory,
@@ -879,8 +952,13 @@
             navigator.clipboard.writeText(text).catch(() => {});
           }
         },
-        onSendInput: (choiceText, submit = true) => {
-          sendInputToSession(rec, { text: choiceText, submit });
+        onSendInput: (choiceText, submit = true, submitKey = 'Return') => {
+          if (submit) {
+            rec.optimisticWorkingUntil = Date.now() + 5500;
+            rec.optimisticBaseStep = (s && s.stepCursor) || 0;
+            renderFeedContent(rec);
+          }
+          sendInputToSession(rec, { text: choiceText, submit, submitKey });
         },
         plainTailText: plainTail,
         emptyFallbackTitle: rec.isExternal ? `OS Session (${s.pts || 'tty'})` : 'Session Status',
@@ -938,7 +1016,10 @@
       sendWs({ type: 'pty:subscribe', id, replay: true });
     }
 
-    if (rec.summary && rec.summary.needsAttention && rec.summary.status === 'completed') {
+    if (rec.summary && rec.summary.needsAttention) {
+      if (rec.summary.status === 'needs_action' || rec.summary.status === 'completed') {
+        rec.summary.status = rec.isExternal ? 'idle' : 'running';
+      }
       acknowledgeSession(id);
     }
 
@@ -967,15 +1048,28 @@
     selectSession(next.id, { switchMobileToSession: true });
   }
 
-  async function sendInputToSession(rec, { text = '', key = '', submit = false, rawPtyData = null } = {}) {
+  async function sendInputToSession(
+    rec,
+    { text = '', key = '', submit = false, submitKey = '', rawPtyData = null } = {}
+  ) {
     if (!rec) return;
+    const s = rec.summary || {};
+    const isAgy = Boolean(s.cliBrand === 'antigravity' || s.fgCommand === 'agy');
+    const resolvedSubmitKey =
+      submitKey === 'Return' || submitKey === 'alt+m'
+        ? submitKey
+        : isAgy && String(text || '').trim() && !/^[yn]$/i.test(String(text || '').trim())
+          ? 'alt+m'
+          : 'Return';
 
     if (!rec.isExternal) {
       let payload = rawPtyData;
       if (payload === null) {
         if (key === 'Return') payload = '\r';
+        else if (key === 'alt+m') payload = '\x1bm';
         else if (key === 'Escape') payload = '\x1b';
         else if (key === 'ctrl+c') payload = '\x03';
+        else if (submit && resolvedSubmitKey === 'alt+m') payload = `${text}\x1bm`;
         else payload = submit ? `${text}\r` : text;
       }
       if (!payload) return;
@@ -989,10 +1083,20 @@
     }
 
     // External OS desktop terminal
-    if (!sendWs({ type: 'external:input', id: rec.id, inputType: key ? 'key' : 'text', text, key, submit })) {
+    if (
+      !sendWs({
+        type: 'external:input',
+        id: rec.id,
+        inputType: key ? 'key' : 'text',
+        text,
+        key,
+        submit,
+        submitKey: resolvedSubmitKey,
+      })
+    ) {
       await apiFetch(`/api/v1/external/${encodeURIComponent(rec.id)}/input`, {
         method: 'POST',
-        body: { type: key ? 'key' : 'text', text, key, submit },
+        body: { type: key ? 'key' : 'text', text, key, submit, submitKey: resolvedSubmitKey },
       });
     }
   }
@@ -1231,6 +1335,37 @@
         break;
       }
 
+      case 'quota:alert': {
+        if (msg.quota) {
+          state.quota = msg.quota;
+          renderQuota();
+        }
+        if (msg.alert && msg.alert.body) {
+          showRemoteQuotaToast(msg.alert);
+          if (navigator.vibrate) {
+            try {
+              navigator.vibrate(70);
+            } catch {
+              // ignore
+            }
+          }
+          if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted' &&
+            document.hidden
+          ) {
+            try {
+              new Notification(msg.alert.title || 'CLImates · Token Quota Alert', {
+                body: msg.alert.body,
+              });
+            } catch {
+              // ignore
+            }
+          }
+        }
+        break;
+      }
+
       case 'attention:alert': {
         if (msg.alert && navigator.vibrate) {
           try {
@@ -1426,38 +1561,170 @@
         const qtext = chip.dataset.qtext || '';
         const qkey = chip.dataset.qkey || '';
         const submit = chip.dataset.qsubmit === 'true';
-        sendInputToSession(rec, { text: qtext, key: qkey, submit });
+        sendInputToSession(rec, { text: qtext, key: qkey, submit, submitKey: 'Return' });
       });
     }
 
-    dom.feedComposerForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
+    const composerHist = {
+      sessionId: null,
+      index: -1,
+      draft: '',
+      list: [],
+      applying: false,
+    };
+
+    const autoSizeFeedComposer = () => {
+      dom.feedComposerInput.style.height = 'auto';
+      dom.feedComposerInput.style.height = `${Math.min(120, dom.feedComposerInput.scrollHeight)}px`;
+    };
+
+    const collectRemotePromptHistory = (rec) => {
+      if (!rec) return [];
+      const out = [];
+      const pushPrompt = (raw) => {
+        const cleaned = String(raw || '').trim();
+        if (!cleaned) return;
+        if (out.length === 0 || out[out.length - 1] !== cleaned) {
+          out.push(cleaned);
+        }
+      };
+      const feed = Array.isArray(rec.fullHistoryFeed)
+        ? rec.fullHistoryFeed
+        : rec.summary && Array.isArray(rec.summary.feed)
+          ? rec.summary.feed
+          : [];
+      for (const item of feed) {
+        if (!item || item.role !== 'user' || item.isCompaction || item.kind === 'compaction') {
+          continue;
+        }
+        if (item.text) pushPrompt(item.text);
+      }
+      if (Array.isArray(rec.localSentPrompts)) {
+        for (const p of rec.localSentPrompts) {
+          pushPrompt(p);
+        }
+      }
+      return out;
+    };
+
+    const submitRemoteFeedComposer = async ({ explicitSubmitKey = '' } = {}) => {
       const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
       if (!rec) return;
       const text = dom.feedComposerInput.value;
+      composerHist.index = -1;
+      composerHist.draft = '';
+      composerHist.list = [];
       if (!text.trim()) {
         await sendInputToSession(rec, { key: 'Return' });
         return;
       }
+      if (!Array.isArray(rec.localSentPrompts)) rec.localSentPrompts = [];
+      rec.localSentPrompts.push(text);
+      if (rec.localSentPrompts.length > 100) {
+        rec.localSentPrompts.splice(0, rec.localSentPrompts.length - 100);
+      }
       dom.feedComposerInput.value = '';
       dom.feedComposerInput.style.height = 'auto';
+      rec.optimisticWorkingUntil = Date.now() + 5500;
+      rec.optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+      renderFeedContent(rec);
       if (window.ClimatesRichTranscript) {
         window.ClimatesRichTranscript.scrollToBottom(dom.feedScroll);
       }
-      await sendInputToSession(rec, { text, submit: true });
+      await sendInputToSession(rec, { text, submit: true, submitKey: explicitSubmitKey });
+    };
+
+    dom.feedComposerForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await submitRemoteFeedComposer();
     });
 
     dom.feedComposerInput.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
+      const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+      if (composerHist.sessionId !== state.selectedId) {
+        composerHist.sessionId = state.selectedId;
+        composerHist.index = -1;
+        composerHist.draft = '';
+        composerHist.list = [];
+      }
+
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        dom.feedComposerForm.requestSubmit();
+        const explicitSubmitKey = e.ctrlKey || e.metaKey ? 'Return' : '';
+        submitRemoteFeedComposer({ explicitSubmitKey });
+        return;
+      }
+
+      if (!e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && rec) {
+        if (e.key === 'ArrowUp') {
+          const onFirstLine = !dom.feedComposerInput.value
+            .slice(0, dom.feedComposerInput.selectionStart || 0)
+            .includes('\n');
+          if (onFirstLine) {
+            const list =
+              composerHist.index !== -1 ? composerHist.list : collectRemotePromptHistory(rec);
+            if (list.length > 0) {
+              e.preventDefault();
+              if (composerHist.index === -1) {
+                composerHist.draft = dom.feedComposerInput.value;
+                composerHist.list = list;
+                composerHist.index = list.length - 1;
+              } else if (composerHist.index > 0) {
+                composerHist.index -= 1;
+              }
+              composerHist.applying = true;
+              dom.feedComposerInput.value = composerHist.list[composerHist.index] || '';
+              autoSizeFeedComposer();
+              dom.feedComposerInput.setSelectionRange(
+                dom.feedComposerInput.value.length,
+                dom.feedComposerInput.value.length
+              );
+              composerHist.applying = false;
+              return;
+            }
+            if (!dom.feedComposerInput.value) {
+              e.preventDefault();
+              sendInputToSession(rec, { key: 'Up' });
+              return;
+            }
+          }
+        } else if (e.key === 'ArrowDown') {
+          const onLastLine = !dom.feedComposerInput.value
+            .slice(dom.feedComposerInput.selectionEnd || 0)
+            .includes('\n');
+          if (composerHist.index !== -1 && onLastLine) {
+            e.preventDefault();
+            composerHist.applying = true;
+            if (composerHist.index < composerHist.list.length - 1) {
+              composerHist.index += 1;
+              dom.feedComposerInput.value = composerHist.list[composerHist.index] || '';
+            } else {
+              composerHist.index = -1;
+              dom.feedComposerInput.value = composerHist.draft;
+            }
+            autoSizeFeedComposer();
+            dom.feedComposerInput.setSelectionRange(
+              dom.feedComposerInput.value.length,
+              dom.feedComposerInput.value.length
+            );
+            composerHist.applying = false;
+            return;
+          }
+          if (!dom.feedComposerInput.value && collectRemotePromptHistory(rec).length === 0) {
+            e.preventDefault();
+            sendInputToSession(rec, { key: 'Down' });
+            return;
+          }
+        }
       }
     });
 
     dom.feedComposerInput.addEventListener('input', () => {
-      dom.feedComposerInput.style.height = 'auto';
-      dom.feedComposerInput.style.height = `${Math.min(120, dom.feedComposerInput.scrollHeight)}px`;
+      autoSizeFeedComposer();
+      if (!composerHist.applying) {
+        composerHist.index = -1;
+      }
     });
 
     // Mobile Keybar & Line Input for xterm.js

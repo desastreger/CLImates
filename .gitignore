@@ -36,3 +36,7 @@ Thumbs.db
 # Test temp dirs
 .climates-test*/
 coverage/
+
+# Python bytecode
+__pycache__/
+*.py[cod]

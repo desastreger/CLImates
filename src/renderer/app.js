@@ -552,6 +552,56 @@
     return `${Math.floor(mins / 60)}h ago`;
   }
 
+  function showQuotaAlertToast(alert) {
+    if (!alert || (!alert.title && !alert.body)) return;
+    let stack = document.getElementById('quotaAlertToastStack');
+    if (!stack) {
+      stack = document.createElement('div');
+      stack.id = 'quotaAlertToastStack';
+      stack.className = 'quota-toast-stack';
+      document.body.appendChild(stack);
+    }
+
+    const toast = document.createElement('div');
+    toast.className = `quota-toast-card kind-${alert.kind || 'info'}`;
+
+    const icon = document.createElement('span');
+    icon.className = 'quota-toast-icon';
+    icon.textContent = alert.kind === 'limit_reset' ? '✦' : '⏳';
+
+    const bodyCol = document.createElement('div');
+    bodyCol.className = 'quota-toast-body';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'quota-toast-title';
+    titleEl.textContent = alert.title || 'Token Quota Notification';
+    const msgEl = document.createElement('div');
+    msgEl.className = 'quota-toast-msg';
+    msgEl.textContent = alert.body || '';
+    bodyCol.append(titleEl, msgEl);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'quota-toast-close';
+    closeBtn.textContent = '×';
+    closeBtn.title = 'Dismiss';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toast.remove();
+    });
+
+    toast.addEventListener('click', () => {
+      state.quotaExpanded = true;
+      renderQuotaHud();
+      toast.remove();
+    });
+
+    toast.append(icon, bodyCol, closeBtn);
+    stack.appendChild(toast);
+    setTimeout(() => {
+      if (toast.isConnected) toast.remove();
+    }, 12000);
+  }
+
   function renderQuotaHud() {
     const q = state.quota;
     if (!q || !q.buckets || !dom.quotaHudCard) return;
@@ -665,6 +715,10 @@
         `;
       };
 
+      const partnerWkReset =
+        pw.resetsInSec > 0 ? ` · resets in ${escapeHtml(formatResetCountdown(pw.resetsInSec))}` : '';
+      const partner5hReset =
+        p5.resetsInSec > 0 ? ` · resets in ${escapeHtml(formatResetCountdown(p5.resetsInSec))}` : '';
       const partnerBlock = `
         <div class="quota-detail-block">
           <div class="quota-detail-head">
@@ -675,10 +729,17 @@
           </div>
           <div class="quota-detail-line">5h: ${escapeHtml(
             p5.remainingPct
-          )}% left · Weekly: ${escapeHtml(pw.remainingPct)}% left</div>
+          )}% left${partner5hReset}</div>
+          <div class="quota-detail-line">Weekly: ${escapeHtml(
+            pw.remainingPct
+          )}% left${partnerWkReset}</div>
         </div>
       `;
 
+      const codexReset =
+        q.codex && q.codex.resetsInSec > 0
+          ? ` · resets in ${escapeHtml(formatResetCountdown(q.codex.resetsInSec))}`
+          : '';
       const codexBlock = q.codex
         ? `
           <div class="quota-detail-block">
@@ -686,25 +747,86 @@
               <span>◈ ${escapeHtml(q.codex.planTier)}</span>
               <span class="quota-detail-pct health-emerald">${escapeHtml(
                 q.codex.remainingPct
-              )}% wk left</span>
+              )}% left</span>
             </div>
-            <div class="quota-detail-line">${
+            <div class="quota-detail-line">${escapeHtml(
+              q.codex.windowLabel || 'Quota window'
+            )}: ${escapeHtml(q.codex.usedPct || 0)}% used${codexReset}</div>
+            ${
               q.codex.creditsBalance != null
-                ? `Credits balance: ${escapeHtml(q.codex.creditsBalance.toLocaleString())}`
-                : 'Weekly quota tracked via Codex rollouts'
-            }</div>
+                ? `<div class="quota-detail-line">Credits balance: ${escapeHtml(
+                    q.codex.creditsBalance.toLocaleString()
+                  )}</div>`
+                : ''
+            }
           </div>
         `
         : '';
 
+      const claudeBlock = q.claude
+        ? `
+          <div class="quota-detail-block">
+            <div class="quota-detail-head">
+              <span>✳ ${escapeHtml(q.claude.planTier || 'Claude Code')}</span>
+              <span class="quota-detail-pct health-emerald">${
+                q.claude.remainingPct != null
+                  ? `${escapeHtml(q.claude.remainingPct)}% left`
+                  : `${escapeHtml(formatCompactTokens(q.claude.tokens7d || 0))} 7d`
+              }</span>
+            </div>
+            <div class="quota-detail-line">5h: ${escapeHtml(
+              formatCompactTokens(q.claude.tokens5h || 0)
+            )} tok · 7d: ${escapeHtml(formatCompactTokens(q.claude.tokens7d || 0))} tok (${escapeHtml(
+            q.claude.turns7d || 0
+          )} turns)</div>
+          </div>
+        `
+        : '';
+
+      const alertsBlock =
+        Array.isArray(q.recentAlerts) && q.recentAlerts.length > 0
+          ? `
+            <div class="quota-detail-block quota-alerts-block">
+              <div class="quota-detail-head">
+                <span>🔔 Recent Limit Alerts</span>
+                <span class="quota-detail-pct">${escapeHtml(q.recentAlerts.length)}</span>
+              </div>
+              ${q.recentAlerts
+                .slice(0, 3)
+                .map(
+                  (a) => `
+                  <div class="quota-alert-item kind-${escapeHtml(a.kind || 'info')}">
+                    <span class="quota-alert-icon">${
+                      a.kind === 'limit_reset' ? '✦' : '⏳'
+                    }</span>
+                    <span class="quota-alert-text">${escapeHtml(a.body || a.title || '')}</span>
+                  </div>
+                `
+                )
+                .join('')}
+            </div>
+          `
+          : '';
+
+      const probeMeta = q.hourlyProbe || null;
+      const probeCount =
+        probeMeta && Array.isArray(probeMeta.activeServices)
+          ? probeMeta.activeServices.length
+          : 1;
+      const probeAge = formatRelativeAge(
+        (probeMeta && probeMeta.lastProbeAtMs) || q.updatedAtMs
+      );
+
       dom.quotaDetailsDrawer.innerHTML =
+        alertsBlock +
         renderBucketBlock(g5) +
         renderBucketBlock(gw) +
         partnerBlock +
         codexBlock +
+        claudeBlock +
         `<div class="quota-detail-foot">
-          <span>Live via AGY statusLine + transcripts</span>
-          <span>${escapeHtml(formatRelativeAge(q.updatedAtMs))}</span>
+          <span>Hourly probe (${escapeHtml(probeCount)} active svc)</span>
+          <span>${escapeHtml(probeAge)}</span>
         </div>`;
     }
 
@@ -1124,8 +1246,8 @@
         <div class="ext-feed-scroll hidden"></div>
       </div>
       <form class="ext-send-bar">
-        <textarea class="ext-prompt-input" rows="1" placeholder="Send prompt or command… (Enter sends, Shift+Enter newline)" autocomplete="off"></textarea>
-        <button type="submit" class="btn-primary-sm" title="Send to terminal (Enter)">Send ↵</button>
+        <textarea class="ext-prompt-input" rows="1" placeholder="Send prompt or command… (Enter sends · Shift+Enter newline · ↑/↓ history)" autocomplete="off"></textarea>
+        <button type="submit" class="btn-primary-sm ext-send-submit-btn" title="Send to terminal (Enter)">Send ↵</button>
         <button type="button" class="ext-quick-key" data-send-text="y" title="Send y + Enter">y</button>
         <button type="button" class="ext-quick-key" data-send-text="n" title="Send n + Enter">n</button>
         <button type="button" class="ext-quick-key" data-send-key="Escape" title="Send Escape">Esc</button>
@@ -1178,19 +1300,82 @@
       input.style.height = `${Math.min(110, input.scrollHeight)}px`;
     };
 
-    input.addEventListener('input', autoSizeInput);
+    const histState = {
+      index: -1,
+      draft: '',
+      list: [],
+      applying: false,
+    };
 
-    const submitComposer = () => {
+    const collectPromptHistory = () => {
+      const out = [];
+      const pushPrompt = (raw) => {
+        const cleaned = String(raw || '').trim();
+        if (!cleaned) return;
+        if (out.length === 0 || out[out.length - 1] !== cleaned) {
+          out.push(cleaned);
+        }
+      };
+      const feed = Array.isArray(rec._fullHistoryFeed)
+        ? rec._fullHistoryFeed
+        : rec.summary && Array.isArray(rec.summary.feed)
+          ? rec.summary.feed
+          : [];
+      for (const item of feed) {
+        if (!item || item.role !== 'user' || item.isCompaction || item.kind === 'compaction') {
+          continue;
+        }
+        if (item.text) pushPrompt(item.text);
+      }
+      if (Array.isArray(rec._localSentPrompts)) {
+        for (const p of rec._localSentPrompts) {
+          pushPrompt(p);
+        }
+      }
+      return out;
+    };
+
+    input.addEventListener('input', () => {
+      autoSizeInput();
+      if (!histState.applying) {
+        histState.index = -1;
+      }
+    });
+
+    const isAntigravitySession = () =>
+      Boolean(
+        rec.summary &&
+          (rec.summary.cliBrand === 'antigravity' || rec.summary.fgCommand === 'agy')
+      );
+
+    const submitComposer = ({ explicitSubmitKey = '' } = {}) => {
       const text = input.value;
       input.value = '';
       input.style.height = 'auto';
+      histState.index = -1;
+      histState.draft = '';
+      histState.list = [];
       if (window.ClimatesRichTranscript) {
         window.ClimatesRichTranscript.scrollToBottom(feedScroll);
       }
       if (!text.trim()) {
         window.climates.sendExternalInput(rec.id, { key: 'Return' });
       } else {
-        window.climates.sendExternalInput(rec.id, { text, submit: true });
+        if (!Array.isArray(rec._localSentPrompts)) rec._localSentPrompts = [];
+        rec._localSentPrompts.push(text);
+        if (rec._localSentPrompts.length > 100) {
+          rec._localSentPrompts.splice(0, rec._localSentPrompts.length - 100);
+        }
+        const submitKey =
+          explicitSubmitKey ||
+          (isAntigravitySession() && !/^[yn]$/i.test(text.trim()) ? 'alt+m' : 'Return');
+        rec._optimisticWorkingUntil = Date.now() + 5500;
+        rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+        updateExternalHostContent(rec);
+        if (window.ClimatesRichTranscript) {
+          window.ClimatesRichTranscript.scrollToBottom(feedScroll);
+        }
+        window.climates.sendExternalInput(rec.id, { text, submit: true, submitKey });
       }
     };
 
@@ -1206,7 +1391,9 @@
 
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        submitComposer();
+        // Ctrl+Enter or Meta+Enter allows plain Return (queue mode) when needed; bare Enter uses default (Alt+M instant-send for Antigravity)
+        const explicitSubmitKey = e.ctrlKey || e.metaKey ? 'Return' : '';
+        submitComposer({ explicitSubmitKey });
         return;
       }
 
@@ -1216,20 +1403,64 @@
         e.preventDefault();
         input.value = '';
         input.style.height = 'auto';
+        histState.index = -1;
         window.climates.sendExternalInput(rec.id, { key: 'ctrl+c' });
         return;
       }
 
-      if (!input.value) {
+      if (!e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
         if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          window.climates.sendExternalInput(rec.id, { key: 'Up' });
+          const onFirstLine = !input.value.slice(0, input.selectionStart || 0).includes('\n');
+          if (onFirstLine) {
+            const list = histState.index !== -1 ? histState.list : collectPromptHistory();
+            if (list.length > 0) {
+              e.preventDefault();
+              if (histState.index === -1) {
+                histState.draft = input.value;
+                histState.list = list;
+                histState.index = list.length - 1;
+              } else if (histState.index > 0) {
+                histState.index -= 1;
+              }
+              histState.applying = true;
+              input.value = histState.list[histState.index] || '';
+              autoSizeInput();
+              input.setSelectionRange(input.value.length, input.value.length);
+              histState.applying = false;
+              return;
+            }
+            if (!input.value) {
+              e.preventDefault();
+              window.climates.sendExternalInput(rec.id, { key: 'Up' });
+              return;
+            }
+          }
         } else if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          window.climates.sendExternalInput(rec.id, { key: 'Down' });
-        } else if (e.key === 'Escape') {
+          const onLastLine = !input.value.slice(input.selectionEnd || 0).includes('\n');
+          if (histState.index !== -1 && onLastLine) {
+            e.preventDefault();
+            histState.applying = true;
+            if (histState.index < histState.list.length - 1) {
+              histState.index += 1;
+              input.value = histState.list[histState.index] || '';
+            } else {
+              histState.index = -1;
+              input.value = histState.draft;
+            }
+            autoSizeInput();
+            input.setSelectionRange(input.value.length, input.value.length);
+            histState.applying = false;
+            return;
+          }
+          if (!input.value && collectPromptHistory().length === 0) {
+            e.preventDefault();
+            window.climates.sendExternalInput(rec.id, { key: 'Down' });
+            return;
+          }
+        } else if (e.key === 'Escape' && !input.value) {
           e.preventDefault();
           window.climates.sendExternalInput(rec.id, { key: 'Escape' });
+          return;
         }
       }
     });
@@ -1246,9 +1477,14 @@
         if (key === 'ctrl+c') {
           input.value = '';
           input.style.height = 'auto';
+          histState.index = -1;
         }
         if (txt) {
-          window.climates.sendExternalInput(rec.id, { text: txt, submit: true });
+          window.climates.sendExternalInput(rec.id, {
+            text: txt,
+            submit: true,
+            submitKey: 'Return',
+          });
         } else if (key) {
           window.climates.sendExternalInput(rec.id, { key });
         }
@@ -1298,6 +1534,22 @@
     if (tabMirror) {
       tabMirror.disabled = !rec.summary.mediaSourceId;
     }
+    const promptInput = host.querySelector('.ext-prompt-input');
+    const submitBtn = host.querySelector('.ext-send-submit-btn');
+    const isAgy =
+      rec.summary &&
+      (rec.summary.cliBrand === 'antigravity' || rec.summary.fgCommand === 'agy');
+    if (promptInput) {
+      promptInput.placeholder = isAgy
+        ? 'Send prompt… (Enter instant-sends Alt+M · Shift+Enter newline · ↑/↓ history)'
+        : 'Send prompt or command… (Enter sends · Shift+Enter newline · ↑/↓ history)';
+    }
+    if (submitBtn) {
+      submitBtn.textContent = isAgy ? 'Send ⚡' : 'Send ↵';
+      submitBtn.title = isAgy
+        ? 'Instant Send via Alt+M (Enter) · Ctrl+Enter queues via Return'
+        : 'Send to terminal (Enter)';
+    }
     if (!feedScroll) return;
 
     if (
@@ -1317,12 +1569,30 @@
 
     const activeFeed = rec._fullHistoryFeed || rec.summary.feed || [];
     const activeArtifacts = rec._fullHistoryArtifacts || rec.summary.artifacts || [];
+    if (
+      rec._optimisticWorkingUntil &&
+      (rec.summary.isMidTurn ||
+        (rec.summary.stepCursor > (rec._optimisticBaseStep || 0) &&
+          !rec.summary.isMidTurn &&
+          rec.summary.status !== 'running'))
+    ) {
+      rec._optimisticWorkingUntil = 0;
+    }
+    const isOptimisticWorking = Boolean(
+      rec._optimisticWorkingUntil && Date.now() < rec._optimisticWorkingUntil
+    );
+    const isWorking = Boolean(
+      isOptimisticWorking ||
+        rec.summary.isMidTurn ||
+        (rec.summary.status === 'running' && rec.summary.category !== 'server')
+    );
 
     const feedSig = JSON.stringify({
       cwd: rec.summary.cwd,
       cmd: rec.summary.fgCommand,
       status: rec.summary.status,
       reason: rec.summary.statusReason,
+      isWorking,
       pts: rec.summary.pts,
       loadingFull: Boolean(rec._loadingFullHistory),
       isFull: Boolean(rec._fullHistoryFeed),
@@ -1337,6 +1607,7 @@
       window.ClimatesRichTranscript.renderSessionTranscript(feedScroll, {
         sessionId: rec.id,
         summary: rec.summary,
+        isWorking,
         fullFeedOverride: rec._fullHistoryFeed || null,
         artifactsOverride: activeArtifacts,
         loadingFullHistory: Boolean(rec._loadingFullHistory),
@@ -1351,8 +1622,17 @@
         readArtifact: (sid, filePath) => window.climates.readSessionArtifact(sid, filePath),
         onCopyText: (text) => window.climates.copyText(text),
         onOpenExternalUrl: (url) => window.climates.openExternal(url),
-        onSendInput: (choiceText, submit = true) => {
-          window.climates.sendExternalInput(rec.id, { text: choiceText, submit });
+        onSendInput: (choiceText, submit = true, submitKey = 'Return') => {
+          if (submit) {
+            rec._optimisticWorkingUntil = Date.now() + 5500;
+            rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+            updateExternalHostContent(rec);
+          }
+          window.climates.sendExternalInput(rec.id, {
+            text: choiceText,
+            submit,
+            submitKey,
+          });
         },
         emptyFallbackTitle: 'Live OS Terminal',
         emptyFallbackText:
@@ -1761,7 +2041,11 @@
     state.focusedTermId = termId;
     window.climates.setFocusedTerminal(termId);
 
-    if (rec.summary.needsAttention && rec.summary.status === 'completed') {
+    if (rec.summary.needsAttention) {
+      rec.summary.needsAttention = false;
+      if (rec.summary.status === 'needs_action' || rec.summary.status === 'completed') {
+        rec.summary.status = rec.isExternal ? 'idle' : 'running';
+      }
       window.climates.acknowledgeTerminal(termId);
     }
 
@@ -3620,6 +3904,23 @@
         renderQuotaHud();
       }
     });
+
+    if (typeof window.climates.onQuotaAlert === 'function') {
+      window.climates.onQuotaAlert((payload) => {
+        const alert = payload && payload.alert ? payload.alert : payload;
+        if (payload && payload.quota) {
+          state.quota = payload.quota;
+          renderQuotaHud();
+        }
+        if (payload && payload.openPopover) {
+          state.quotaExpanded = true;
+          renderQuotaHud();
+        }
+        if (alert && alert.body) {
+          showQuotaAlertToast(alert);
+        }
+      });
+    }
 
     window.climates.onData(({ id, data }) => {
       const rec = state.terminals.get(id);

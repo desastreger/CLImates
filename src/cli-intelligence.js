@@ -489,6 +489,22 @@ function parseMaybeJsonArgs(rawArgs) {
   return {};
 }
 
+function parseMaybeJsonArray(val) {
+  if (Array.isArray(val)) return val;
+  if (typeof val === 'string') {
+    const s = val.trim();
+    if (s.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(s);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // ignore truncated JSON
+      }
+    }
+  }
+  return null;
+}
+
 function unquoteTruncatedArgString(val) {
   if (typeof val !== 'string') return '';
   let s = val.trim();
@@ -506,6 +522,94 @@ function unquoteTruncatedArgString(val) {
 /**
  * Normalize a CLI tool call (Antigravity, Claude Code, or Codex) into a structured UI descriptor.
  */
+function applyQuestionToolResponse(questionTool, rawResponseText) {
+  if (!questionTool || questionTool.kind !== 'question' || !Array.isArray(questionTool.questions)) {
+    return;
+  }
+  const raw = String(rawResponseText || '').replace(/\r\n/g, '\n').trim();
+  if (!raw) return;
+
+  const numberedAnswers = new Map();
+  const lines = raw.split('\n');
+  let curNum = null;
+  const bodyLines = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^(Created At|Completed At|Duration):/i.test(trimmed)) continue;
+    const m = trimmed.match(/^A(\d+):\s*(.*)$/);
+    if (m) {
+      curNum = Number(m[1]);
+      numberedAnswers.set(curNum, m[2].trim());
+      continue;
+    }
+    if (curNum !== null && trimmed) {
+      numberedAnswers.set(curNum, `${numberedAnswers.get(curNum)}\n${trimmed}`.trim());
+    } else if (trimmed) {
+      bodyLines.push(trimmed);
+    }
+  }
+
+  let jsonAnswers = null;
+  const fallbackBody = bodyLines.join('\n').trim();
+  if (fallbackBody.startsWith('{') || fallbackBody.startsWith('[')) {
+    try {
+      jsonAnswers = JSON.parse(fallbackBody);
+    } catch {
+      jsonAnswers = null;
+    }
+  }
+
+  let anyAnswered = false;
+  questionTool.questions.forEach((q, qIdx) => {
+    let ans = numberedAnswers.has(qIdx + 1) ? numberedAnswers.get(qIdx + 1) : '';
+    if (!ans && jsonAnswers && typeof jsonAnswers === 'object') {
+      if (jsonAnswers.answers && typeof jsonAnswers.answers === 'object') {
+        ans = String(
+          jsonAnswers.answers[q.question] ||
+            Object.values(jsonAnswers.answers)[qIdx] ||
+            ''
+        ).trim();
+      }
+    }
+    if (!ans && questionTool.questions.length === 1 && fallbackBody && !jsonAnswers) {
+      ans = fallbackBody;
+    }
+    if (!ans) return;
+
+    const selected = [];
+    const opts = Array.isArray(q.options) ? q.options : [];
+    opts.forEach((optText, optIdx) => {
+      const cleanOpt = String(optText || '').trim();
+      if (!cleanOpt) return;
+      if (cleanOpt === ans) {
+        selected.push(optIdx);
+      }
+    });
+    if (selected.length === 0) {
+      opts.forEach((optText, optIdx) => {
+        const cleanOpt = String(optText || '').trim();
+        const shortLabel = cleanOpt.split(' — ')[0].trim();
+        if (
+          (cleanOpt.length >= 3 && ans.includes(cleanOpt)) ||
+          (shortLabel.length >= 4 && ans === shortLabel)
+        ) {
+          selected.push(optIdx);
+        }
+      });
+    }
+
+    q.answered = true;
+    q.answerText = ans;
+    q.selectedOptionIndices = selected;
+    anyAnswered = true;
+  });
+
+  if (anyAnswered) {
+    questionTool.answered = true;
+  }
+}
+
 function normalizeStructuredToolCall(rawName, rawArgs, baseDir = '') {
   const name = String(rawName || 'tool');
   const args = parseMaybeJsonArgs(rawArgs);
@@ -538,11 +642,8 @@ function normalizeStructuredToolCall(rawName, rawArgs, baseDir = '') {
   }
 
   if (lower === 'update_steps' || lower === 'todowrite' || lower === 'todo_write') {
-    const rawList = Array.isArray(args.steps)
-      ? args.steps
-      : Array.isArray(args.todos)
-        ? args.todos
-        : [];
+    const parsedSteps = parseMaybeJsonArray(args.steps) || parseMaybeJsonArray(args.todos);
+    const rawList = parsedSteps || [];
     const steps = rawList
       .filter((s) => s && typeof s === 'object')
       .map((s) => ({
@@ -565,28 +666,32 @@ function normalizeStructuredToolCall(rawName, rawArgs, baseDir = '') {
     lower === 'ask_user_question' ||
     lower === 'request_user_input'
   ) {
-    const rawQs = Array.isArray(args.questions)
-      ? args.questions
+    const parsedQuestions = parseMaybeJsonArray(args.questions);
+    const rawQs = parsedQuestions
+      ? parsedQuestions
       : args.question
-        ? [{ question: args.question, options: args.options }]
+        ? [{ question: args.question, options: parseMaybeJsonArray(args.options) || args.options }]
         : [];
     const questions = rawQs
       .filter((q) => q && typeof q === 'object')
-      .map((q) => ({
-        question: String(q.question || q.prompt || '').trim(),
-        multiSelect: Boolean(q.is_multi_select || q.multiSelect),
-        options: Array.isArray(q.options)
-          ? q.options
-              .map((o) =>
-                typeof o === 'string'
-                  ? o
-                  : o && typeof o === 'object'
-                    ? `${o.label || ''}${o.description ? ' — ' + o.description : ''}`
-                    : ''
-              )
-              .filter(Boolean)
-          : [],
-      }))
+      .map((q) => {
+        const qOpts = parseMaybeJsonArray(q.options);
+        return {
+          question: String(q.question || q.prompt || '').trim(),
+          multiSelect: Boolean(q.is_multi_select || q.multiSelect),
+          options: qOpts
+            ? qOpts
+                .map((o) =>
+                  typeof o === 'string'
+                    ? o
+                    : o && typeof o === 'object'
+                      ? `${o.label || ''}${o.description ? ' — ' + o.description : ''}`
+                      : ''
+                )
+                .filter(Boolean)
+            : [],
+        };
+      })
       .filter((q) => q.question || q.options.length > 0);
     return {
       name,
@@ -1133,12 +1238,13 @@ function buildAgyResumeCommand(pid, convId) {
 function parseAntigravityConversation(
   convId,
   {
+    homeDir = os.homedir(),
     maxTailBytes = DEFAULT_TAIL_BYTES,
     maxFeedItems = DEFAULT_MAX_FEED_ITEMS,
     useCache = true,
   } = {}
 ) {
-  const brainDir = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', convId);
+  const brainDir = path.join(homeDir, '.gemini', 'antigravity-cli', 'brain', convId);
   const logsDir = path.join(brainDir, '.system_generated', 'logs');
   const transcriptPath = path.join(logsDir, 'transcript.jsonl');
   const transcriptFullPath = path.join(logsDir, 'transcript_full.jsonl');
@@ -1237,8 +1343,18 @@ function parseAntigravityConversation(
   const feed = [];
   const referencedMedia = [];
   let lastFeedWithTools = null;
+  let lastTurnInitiator = 'user';
+  let turnScheduledTask = false;
+  let prevStepType = '';
 
   for (const step of steps) {
+    if (step.type === 'USER_INPUT' || step.source === 'USER_EXPLICIT') {
+      lastTurnInitiator = 'user';
+      turnScheduledTask = false;
+    } else if (step.type === 'SYSTEM_MESSAGE' && prevStepType !== 'USER_INPUT') {
+      lastTurnInitiator = 'system';
+    }
+
     if (step.type === 'CHECKPOINT') {
       const cpText = typeof step.content === 'string' ? step.content.replace(/\r\n/g, '\n').trim() : '';
       if (cpText) {
@@ -1305,13 +1421,17 @@ function parseAntigravityConversation(
 
       const tools = Array.isArray(step.tool_calls)
         ? step.tool_calls
-            .map((t) =>
-              normalizeStructuredToolCall(
-                t.name || (t.function && t.function.name) || 'tool',
+            .map((t) => {
+              const tName = t.name || (t.function && t.function.name) || 'tool';
+              if (String(tName).toLowerCase() === 'schedule') {
+                turnScheduledTask = true;
+              }
+              return normalizeStructuredToolCall(
+                tName,
                 t.args || (t.function && t.function.arguments) || {},
                 brainDir
-              )
-            )
+              );
+            })
             .filter(Boolean)
         : [];
 
@@ -1381,6 +1501,12 @@ function parseAntigravityConversation(
     } else if (step.type === 'GENERIC' && typeof step.content === 'string') {
       const cleaned = cleanGenericToolOutput(step.content);
       if (lastFeedWithTools && Array.isArray(lastFeedWithTools.tools)) {
+        const qTool = [...lastFeedWithTools.tools]
+          .reverse()
+          .find((t) => t.kind === 'question' && !t.answered);
+        if (qTool) {
+          applyQuestionToolResponse(qTool, step.content);
+        }
         const cmdTool = [...lastFeedWithTools.tools]
           .reverse()
           .find((t) => t.kind === 'command' && !t.output);
@@ -1398,6 +1524,7 @@ function parseAntigravityConversation(
         });
       }
     }
+    prevStepType = step.type || '';
   }
 
   const lastStep = steps[steps.length - 1];
@@ -1422,12 +1549,22 @@ function parseAntigravityConversation(
     } else if (lastStep.type === 'PLANNER_RESPONSE' && lastTools.length > 0) {
       phase = 'tool_running';
       reason = `AGY: ${lastTools[0]}`;
-    } else if (lastStep.type === 'GENERIC' || lastStep.type === 'USER_INPUT') {
+    } else if (
+      lastStep.type === 'GENERIC' ||
+      lastStep.type === 'USER_INPUT' ||
+      lastStep.type === 'CHECKPOINT' ||
+      lastStep.type === 'SYSTEM_MESSAGE'
+    ) {
       phase = 'thinking';
-      reason = 'AGY: Thinking...';
+      reason = lastTurnInitiator === 'system' ? 'AGY: Scheduled run...' : 'AGY: Thinking...';
     } else if (lastStep.type === 'PLANNER_RESPONSE' && lastTools.length === 0) {
-      phase = 'turn_done';
-      reason = 'AGY: Waiting for prompt';
+      if (lastTurnInitiator === 'system') {
+        phase = 'scheduled';
+        reason = 'AGY: Scheduled standby';
+      } else {
+        phase = 'turn_done';
+        reason = 'AGY: Waiting for prompt';
+      }
     }
   }
 
@@ -1465,6 +1602,8 @@ function parseAntigravityConversation(
         : null,
     phase,
     reason,
+    lastTurnInitiator,
+    turnScheduledTask,
     stepCursor,
     mtimeMs,
     lastUserPrompt,
@@ -1518,8 +1657,33 @@ function analyzeAntigravitySession(pid, opts = {}) {
         ? Math.min(100, Math.round((parsed.contextTokens / contextWindowSize) * 1000) / 10)
         : parsed.contextPct;
 
+  const activeTaskCount = (liveSl && Number(liveSl.taskCount)) || 0;
+  let effectivePhase = parsed.phase;
+  let effectiveReason = parsed.reason;
+  if (
+    liveSl &&
+    liveSl.agentState === 'working' &&
+    (Number(liveSl.updatedAtMs) || 0) >= (parsed.mtimeMs || 0) - 2000 &&
+    effectivePhase !== 'question' &&
+    effectivePhase !== 'approval' &&
+    effectivePhase !== 'tool_running'
+  ) {
+    effectivePhase = 'thinking';
+    effectiveReason =
+      parsed.lastTurnInitiator === 'system' ? 'AGY: Scheduled run...' : 'AGY: Thinking...';
+  } else if (
+    (effectivePhase === 'turn_done' || effectivePhase === 'scheduled') &&
+    (parsed.lastTurnInitiator === 'system' || (parsed.turnScheduledTask && activeTaskCount > 0))
+  ) {
+    effectivePhase = 'scheduled';
+    effectiveReason =
+      activeTaskCount > 0 ? `AGY: Scheduled (${activeTaskCount} active)` : 'AGY: Scheduled standby';
+  }
+
   return {
     ...parsed,
+    phase: effectivePhase,
+    reason: effectiveReason,
     modelName: effectiveModel,
     modelShort: formatShortModelLabel(effectiveModel),
     contextPct,
@@ -1753,6 +1917,22 @@ function analyzeClaudeSession(pid, cwd, activeChildCount = 0, opts = {}) {
         const isToolResult =
           Array.isArray(content) && content.some((b) => b && b.type === 'tool_result');
         if (isToolResult) {
+          for (const b of content) {
+            if (b && b.type === 'tool_result' && b.content) {
+              const resTxt = extractClaudeTextContent(b.content);
+              if (resTxt) {
+                for (let fi = feed.length - 1; fi >= Math.max(0, feed.length - 4); fi--) {
+                  const fTools = feed[fi] && feed[fi].tools;
+                  if (!Array.isArray(fTools)) continue;
+                  const qt = fTools.find((t) => t.kind === 'question' && !t.answered);
+                  if (qt) {
+                    applyQuestionToolResponse(qt, resTxt);
+                    break;
+                  }
+                }
+              }
+            }
+          }
           lastConvEvent = { kind: 'tool_result', idx };
         } else if (rec.isCompactSummary) {
           const sumText = extractClaudeTextContent(content).replace(/\r\n/g, '\n').trim();
@@ -2406,6 +2586,20 @@ function analyzeCodexSession(pid, cwd, activeChildCount = 0, opts = {}) {
           pendingReasoning = '';
           latestState = { kind: 'tool_call', toolName };
         } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') {
+          if (p.output) {
+            for (let fi = feed.length - 1; fi >= Math.max(0, feed.length - 4); fi--) {
+              const fTools = feed[fi] && feed[fi].tools;
+              if (!Array.isArray(fTools)) continue;
+              const qt = fTools.find((t) => t.kind === 'question' && !t.answered);
+              if (qt) {
+                applyQuestionToolResponse(
+                  qt,
+                  typeof p.output === 'string' ? p.output : JSON.stringify(p.output)
+                );
+                break;
+              }
+            }
+          }
           if (p.call_id) pendingCalls.delete(p.call_id);
           if (pendingCalls.size === 0) {
             latestState = { kind: 'thinking' };

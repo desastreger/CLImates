@@ -33,10 +33,12 @@ const {
 } = require('./cli-intelligence');
 const { resolveSystemThemeState, watchDesktopSettings } = require('./system-theme');
 const {
+  HOURLY_QUOTA_PROBE_MS,
   getPaths: getQuotaPaths,
   ensureAntigravityStatuslineHook,
   computeAllowanceSnapshot,
-  refreshAntigravityQuotaLive,
+  evaluateAndPersistQuotaAlerts,
+  refreshAllServicesQuotaLive,
 } = require('./quota-tracker');
 const {
   pollExternalTerminals,
@@ -172,6 +174,8 @@ let procPollTimer = null;
 let extPollTimer = null;
 let extPollInFlight = false;
 let quotaPollTimer = null;
+let quotaHourlyTimer = null;
+let quotaAlertCheckTimer = null;
 let quotaFsWatcher = null;
 let quotaWatchDebounce = null;
 let latestQuotaSnapshot = null;
@@ -685,11 +689,7 @@ function refreshTrayMenu() {
     {
       label: '↻ Refresh Plan Allowance',
       click: async () => {
-        const snap = await refreshAntigravityQuotaLive();
-        latestQuotaSnapshot = snap;
-        lastQuotaSig = '';
-        sendToRenderer('quota:update', snap);
-        refreshTrayMenu();
+        await runMultiServiceQuotaProbe();
       },
     },
     { type: 'separator' },
@@ -926,7 +926,18 @@ async function syncExternalTerminalsOnce({ silentInitialNotify = false } = {}) {
   extPollInFlight = true;
   try {
     const excludePids = [process.pid, ptyWorker ? ptyWorker.pid : 0].filter(Boolean);
-    const list = await pollExternalTerminals({ excludePids });
+    const climatesViewingActive =
+      Boolean(
+        mainWindow &&
+          !mainWindow.isDestroyed() &&
+          mainWindow.isFocused() &&
+          workspaceConfig.windowMode !== 'rail' &&
+          (workspaceConfig.windowMode !== 'dock' || workspaceConfig.dockConsoleOpen !== false)
+      );
+    const list = await pollExternalTerminals({
+      excludePids,
+      focusedExtId: climatesViewingActive ? focusedTerminalId : null,
+    });
 
     const seenIds = new Set();
     const changed = [];
@@ -1007,9 +1018,62 @@ function computeQuotaSignature(snap) {
     gw: [gw.remainingPct, Math.floor(gw.resetsInSec / 60), gw.usage.totalTokens],
     p5: [p5.remainingPct, p5.usage.totalTokens],
     pw: [pw.remainingPct, pw.usage.totalTokens],
-    cx: snap.codex ? [snap.codex.remainingPct, snap.codex.creditsBalance] : null,
-    cl: snap.claude ? snap.claude.tokens7d : 0,
+    cx: snap.codex
+      ? [snap.codex.remainingPct, Math.floor((snap.codex.resetsInSec || 0) / 60), snap.codex.creditsBalance]
+      : null,
+    cl: snap.claude ? [snap.claude.tokens7d, snap.claude.remainingPct] : null,
+    hp: snap.hourlyProbe ? snap.hourlyProbe.lastProbeAtMs : 0,
+    al: snap.recentAlerts ? snap.recentAlerts.length : 0,
   });
+}
+
+function dispatchQuotaAlerts(alerts, snap = latestQuotaSnapshot) {
+  if (!Array.isArray(alerts) || alerts.length === 0) return;
+  for (const alert of alerts) {
+    if (!alert) continue;
+    sendToRenderer('quota:alert', { alert, quota: snap });
+    if (remoteServer && remoteServer.running) {
+      remoteServer.broadcastQuotaAlert(alert, snap);
+    }
+    if (!IS_SMOKE_TEST && workspaceConfig.desktopNotifications !== false && Notification.isSupported()) {
+      try {
+        const notif = new Notification({
+          title: alert.title || 'CLImates · Token Quota Alert',
+          body: alert.body || '',
+          silent: false,
+        });
+        notif.on('click', () => {
+          showAndFocusWindow();
+          if (workspaceConfig.windowMode === 'rail') {
+            applyWindowMode('dock');
+          }
+          sendToRenderer('quota:alert', { alert, quota: snap, openPopover: true });
+        });
+        notif.show();
+      } catch {
+        // ignore notification errors on headless displays
+      }
+    }
+  }
+}
+
+async function runMultiServiceQuotaProbe() {
+  try {
+    const { snapshot, newAlerts } = await refreshAllServicesQuotaLive();
+    latestQuotaSnapshot = snapshot;
+    lastQuotaSig = computeQuotaSignature(snapshot);
+    sendToRenderer('quota:update', snapshot);
+    if (remoteServer && remoteServer.running) {
+      remoteServer.broadcastQuotaUpdate(snapshot);
+    }
+    refreshTrayMenu();
+    if (newAlerts && newAlerts.length > 0) {
+      dispatchQuotaAlerts(newAlerts, snapshot);
+    }
+    return snapshot;
+  } catch {
+    return latestQuotaSnapshot || syncQuotaAllowance({ forceEmit: false });
+  }
 }
 
 function syncQuotaAllowance({ forceEmit = false } = {}) {
@@ -1056,16 +1120,42 @@ function startQuotaPolling() {
     // Fallback to interval polling if fs.watch unavailable
   }
 
-  // Trigger live backend quota check on boot if missing or older than 20 minutes
-  if (!process.argv.includes('--smoke-test')) {
-    const isStale = !initial || !initial.hasLiveQuota || Date.now() - (initial.updatedAtMs || 0) > 20 * 60 * 1000;
+  // Hourly live backend quota probing across all active services (Antigravity, Codex, Claude)
+  if (!IS_SMOKE_TEST) {
+    if (quotaHourlyTimer) clearInterval(quotaHourlyTimer);
+    quotaHourlyTimer = setInterval(() => {
+      runMultiServiceQuotaProbe();
+    }, HOURLY_QUOTA_PROBE_MS);
+
+    if (quotaAlertCheckTimer) clearInterval(quotaAlertCheckTimer);
+    quotaAlertCheckTimer = setInterval(() => {
+      try {
+        const snap = computeAllowanceSnapshot();
+        const { triggeredAlerts } = evaluateAndPersistQuotaAlerts(undefined, snap);
+        if (triggeredAlerts.length > 0) {
+          const fresh = syncQuotaAllowance({ forceEmit: true });
+          dispatchQuotaAlerts(triggeredAlerts, fresh);
+        }
+      } catch {
+        // ignore
+      }
+    }, 60 * 1000);
+
+    const lastProbeMs =
+      (initial && initial.hourlyProbe && initial.hourlyProbe.lastProbeAtMs) || 0;
+    const isStale =
+      !initial ||
+      !initial.hasLiveQuota ||
+      Date.now() - lastProbeMs > 55 * 60 * 1000 ||
+      (initial.codex && initial.codex.source !== 'live_rpc');
     if (isStale) {
-      refreshAntigravityQuotaLive().then((snap) => {
-        latestQuotaSnapshot = snap;
-        lastQuotaSig = computeQuotaSignature(snap);
-        sendToRenderer('quota:update', snap);
-        refreshTrayMenu();
-      });
+      runMultiServiceQuotaProbe();
+    } else {
+      const { triggeredAlerts } = evaluateAndPersistQuotaAlerts(undefined, initial);
+      if (triggeredAlerts.length > 0) {
+        const fresh = syncQuotaAllowance({ forceEmit: true });
+        dispatchQuotaAlerts(triggeredAlerts, fresh);
+      }
     }
   }
 }
@@ -1230,6 +1320,19 @@ function startX11Bridge() {
   }
 }
 
+function resolveDefaultSubmitKey(summary, text, explicitSubmitKey = '') {
+  if (explicitSubmitKey === 'Return' || explicitSubmitKey === 'alt+m') {
+    return explicitSubmitKey;
+  }
+  const trimmed = String(text || '').trim();
+  const isAntigravity =
+    summary && (summary.cliBrand === 'antigravity' || summary.fgCommand === 'agy');
+  if (isAntigravity && trimmed && !/^[yn]$/i.test(trimmed)) {
+    return 'alt+m';
+  }
+  return 'Return';
+}
+
 function sendX11BridgeMessage(payload) {
   if (!x11Bridge && process.platform === 'linux') {
     startX11Bridge();
@@ -1342,12 +1445,7 @@ function registerIpcHandlers() {
   });
 
   handleTrusted('quota:refresh', async () => {
-    const snap = await refreshAntigravityQuotaLive();
-    latestQuotaSnapshot = snap;
-    lastQuotaSig = computeQuotaSignature(snap);
-    sendToRenderer('quota:update', snap);
-    refreshTrayMenu();
-    return snap;
+    return runMultiServiceQuotaProbe();
   });
 
   onTrusted('external:focus-window', (_event, { id } = {}) => {
@@ -1385,13 +1483,14 @@ function registerIpcHandlers() {
 
   handleTrusted(
     'external:send-input',
-    async (_event, { id, text = '', key = '', submit = true } = {}) => {
+    async (_event, { id, text = '', key = '', submit = true, submitKey = '' } = {}) => {
       const rec = externalTerminals.get(id);
       if (!rec || !rec.summary || !rec.summary.xid) return false;
       if (key && !SAFE_X11_KEYS.has(key)) return false;
       acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
       const climatesXid = getWindowXid() || 0;
       const keepTop = workspaceConfig.windowMode === 'window';
+      const resolvedSubmitKey = resolveDefaultSubmitKey(rec.summary, text, submitKey);
 
       if (key) {
         sendX11BridgeMessage({
@@ -1408,6 +1507,7 @@ function registerIpcHandlers() {
           returnXid: climatesXid,
           text: String(text || '').slice(0, 32768),
           submit: Boolean(submit),
+          submitKey: resolvedSubmitKey,
           keepReturnOnTop: keepTop,
         });
       }
@@ -1684,9 +1784,17 @@ function registerIpcHandlers() {
     focusedTerminalId = typeof id === 'string' ? id : null;
     if (focusedTerminalId) {
       const entry = terminals.get(focusedTerminalId);
-      if (entry && entry.tracker.status === 'completed') {
+      if (entry && entry.tracker.needsAttention) {
         entry.tracker.acknowledge();
-        emitStatusIfChanged(entry);
+        emitStatusIfChanged(entry, true);
+      }
+      const ext = externalTerminals.get(focusedTerminalId);
+      if (ext && ext.summary && ext.summary.needsAttention) {
+        acknowledgeExternalTerminal(
+          focusedTerminalId,
+          ext.summary.stepCursor || 999999999
+        );
+        syncExternalTerminalsOnce();
       }
     }
   });
@@ -2014,15 +2122,7 @@ function ensureRemoteServer() {
     getPresets: () => workspaceConfig.presets || DEFAULT_PRESETS,
     getQuota: () => latestQuotaSnapshot || syncQuotaAllowance({ forceEmit: false }),
     refreshQuota: async () => {
-      const snap = await refreshAntigravityQuotaLive();
-      latestQuotaSnapshot = snap;
-      lastQuotaSig = computeQuotaSignature(snap);
-      sendToRenderer('quota:update', snap);
-      if (remoteServer && remoteServer.running) {
-        remoteServer.broadcastQuotaUpdate(snap);
-      }
-      refreshTrayMenu();
-      return snap;
+      return runMultiServiceQuotaProbe();
     },
     scanExternal: async () => {
       const list = await syncExternalTerminalsOnce({ silentInitialNotify: true });
@@ -2160,7 +2260,10 @@ function ensureRemoteServer() {
       syncExternalTerminalsOnce();
       updateWindowTitle();
     },
-    sendExternalInput: async (id, { type = 'text', text = '', key = '', submit = true } = {}) => {
+    sendExternalInput: async (
+      id,
+      { type = 'text', text = '', key = '', submit = true, submitKey = '' } = {}
+    ) => {
       const rec = externalTerminals.get(id);
       if (!rec || !rec.summary || !rec.summary.xid) return false;
       if (key && !SAFE_X11_KEYS.has(key)) return false;
@@ -2169,6 +2272,7 @@ function ensureRemoteServer() {
         mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
       const returnXid = climatesFocused ? getWindowXid() || 0 : 0;
       const keepTop = Boolean(climatesFocused && workspaceConfig.windowMode === 'window');
+      const resolvedSubmitKey = resolveDefaultSubmitKey(rec.summary, text, submitKey);
 
       if (key || type === 'key') {
         sendX11BridgeMessage({
@@ -2185,6 +2289,7 @@ function ensureRemoteServer() {
           returnXid,
           text: String(text || '').slice(0, 32768),
           submit: Boolean(submit),
+          submitKey: resolvedSubmitKey,
           keepReturnOnTop: keepTop,
         });
       }
@@ -2213,9 +2318,14 @@ function ensureRemoteServer() {
     },
     onRemoteFocus: (id) => {
       const entry = terminals.get(id);
-      if (entry && entry.tracker.status === 'completed') {
+      if (entry && entry.tracker.needsAttention) {
         entry.tracker.acknowledge();
-        emitStatusIfChanged(entry);
+        emitStatusIfChanged(entry, true);
+      }
+      const ext = externalTerminals.get(id);
+      if (ext && ext.summary && ext.summary.needsAttention) {
+        acknowledgeExternalTerminal(id, ext.summary.stepCursor || 999999999);
+        syncExternalTerminalsOnce();
       }
     },
   });
@@ -2607,6 +2717,8 @@ app.on('before-quit', () => {
   if (procPollTimer) clearInterval(procPollTimer);
   if (extPollTimer) clearInterval(extPollTimer);
   if (quotaPollTimer) clearInterval(quotaPollTimer);
+  if (quotaHourlyTimer) clearInterval(quotaHourlyTimer);
+  if (quotaAlertCheckTimer) clearInterval(quotaAlertCheckTimer);
   if (quotaFsWatcher) {
     try {
       quotaFsWatcher.close();

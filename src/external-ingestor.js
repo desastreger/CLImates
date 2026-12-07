@@ -59,6 +59,8 @@ const SAFE_X11_KEYS = new Set([
   'ctrl+e',
   'ctrl+a',
   'ctrl+k',
+  'shift+Insert',
+  'alt+m',
 ]);
 
 function isValidXid(xid) {
@@ -250,7 +252,7 @@ function collectDescendants(rootPid, childrenMap) {
 /**
  * Discover and inspect all existing external OS terminals (with deep X-ray for Antigravity, Codex, and Claude Code).
  */
-async function pollExternalTerminals({ excludePids = [] } = {}) {
+async function pollExternalTerminals({ excludePids = [], focusedExtId = null } = {}) {
   if (process.platform !== 'linux') return [];
 
   const [{ windows, activeXid }, { procs, childrenMap, excludedAll }] = await Promise.all([
@@ -368,6 +370,8 @@ async function pollExternalTerminals({ excludePids = [] } = {}) {
     }
 
     const isOsWindowFocused = xid > 0 && xid === activeXid;
+    const isClimatesViewing = Boolean(focusedExtId && focusedExtId === extId);
+    const isActivelyViewed = isOsWindowFocused || isClimatesViewing;
     let status = 'idle';
     let statusReason = 'Idle';
     let needsAttention = false;
@@ -382,16 +386,28 @@ async function pollExternalTerminals({ excludePids = [] } = {}) {
       lastLine = cliInfo.previewLine || '';
       feed = cliInfo.feed || [];
 
-      if (isOsWindowFocused && cliInfo.phase === 'turn_done' && cliInfo.stepCursor > 0) {
+      if (isActivelyViewed && cliInfo.phase === 'turn_done' && cliInfo.stepCursor > 0) {
         st.ackedStep = cliInfo.stepCursor;
       }
 
-      if (cliInfo.phase === 'question' || cliInfo.phase === 'approval') {
-        status = 'needs_action';
+      const isStepAcked = st.ackedStep >= cliInfo.stepCursor && cliInfo.stepCursor > 0;
+
+      if (cliInfo.phase === 'scheduled') {
+        status = 'idle';
         statusReason = cliInfo.reason;
-        needsAttention = true;
+        needsAttention = false;
+      } else if (cliInfo.phase === 'question' || cliInfo.phase === 'approval') {
+        if (isStepAcked) {
+          status = 'idle';
+          statusReason = cliInfo.reason;
+          needsAttention = false;
+        } else {
+          status = 'needs_action';
+          statusReason = cliInfo.reason;
+          needsAttention = true;
+        }
       } else if (cliInfo.phase === 'error') {
-        if (st.ackedStep >= cliInfo.stepCursor && cliInfo.stepCursor > 0) {
+        if (isStepAcked) {
           status = 'idle';
           statusReason = `${cliInfo.cliShort}: Ready`;
         } else {
@@ -405,7 +421,7 @@ async function pollExternalTerminals({ excludePids = [] } = {}) {
         needsAttention = false;
         isMidTurn = true;
       } else if (cliInfo.phase === 'turn_done') {
-        if ((st.ackedStep >= cliInfo.stepCursor && cliInfo.stepCursor > 0) || isOsWindowFocused) {
+        if (isStepAcked || isActivelyViewed) {
           status = 'idle';
           statusReason = `${cliInfo.cliShort}: Ready`;
           needsAttention = false;
@@ -429,17 +445,23 @@ async function pollExternalTerminals({ excludePids = [] } = {}) {
     } else if (!snap.isAtShellPrompt) {
       const quietMs = ptsMtimeMs ? now - ptsMtimeMs : 5000;
       const inTtyWait = snap.wchan === 'n_tty_read' || snap.wchan === 'wait_woken';
+      const hasNewOutputSinceAck = !st.ackedAt || (ptsMtimeMs || 0) > st.ackedAt;
       if (
         inTtyWait &&
         !snap.isPassiveViewer &&
         snap.category !== 'server' &&
         quietMs >= 1500 &&
+        hasNewOutputSinceAck &&
         now - st.ackedAt >= 2000 &&
-        !isOsWindowFocused
+        !isActivelyViewed
       ) {
         status = 'needs_action';
         statusReason = 'Waiting for input';
         needsAttention = true;
+      } else if (inTtyWait && !hasNewOutputSinceAck) {
+        status = 'idle';
+        statusReason = 'Ready';
+        needsAttention = false;
       } else {
         status = 'running';
         statusReason =
@@ -555,9 +577,14 @@ function focusExternalWindow(xid, { safeBounds = null } = {}) {
   return true;
 }
 
-function sendInputToExternalWindow(xid, { text = '', key = '', submit = true }, clipboard) {
+function sendInputToExternalWindow(
+  xid,
+  { text = '', key = '', submit = true, submitKey = 'Return' },
+  clipboard
+) {
   if (!isValidXid(xid)) return false;
   const safeXid = String(Number(xid));
+  const effSubmitKey = submitKey === 'alt+m' ? 'alt+m' : 'Return';
 
   if (key) {
     if (!SAFE_X11_KEYS.has(key)) return false;
@@ -572,7 +599,7 @@ function sendInputToExternalWindow(xid, { text = '', key = '', submit = true }, 
   if (!text && submit) {
     execFile(
       'xdotool',
-      ['windowactivate', '--sync', safeXid, 'key', '--clearmodifiers', 'Return'],
+      ['windowactivate', '--sync', safeXid, 'key', '--clearmodifiers', effSubmitKey],
       () => {}
     );
     return true;
@@ -585,7 +612,7 @@ function sendInputToExternalWindow(xid, { text = '', key = '', submit = true }, 
 
   const args = ['windowactivate', '--sync', safeXid, 'key', '--clearmodifiers', 'ctrl+shift+v'];
   if (submit) {
-    args.push('key', '--clearmodifiers', 'Return');
+    args.push('key', '--clearmodifiers', effSubmitKey);
   }
 
   execFile('xdotool', args, () => {
@@ -790,8 +817,12 @@ function resolveSystemTerminalBinary() {
   for (const c of candidates) {
     try {
       if (fs.existsSync(c)) {
-        const real = fs.realpathSync(c);
-        return { bin: real || c, name: path.basename(real || c).toLowerCase() };
+        let real = fs.realpathSync(c) || c;
+        if (real.endsWith('.wrapper')) {
+          const unwrapped = real.slice(0, -'.wrapper'.length);
+          if (fs.existsSync(unwrapped)) real = unwrapped;
+        }
+        return { bin: real, name: path.basename(real).toLowerCase() };
       }
     } catch {
       // continue
@@ -824,8 +855,8 @@ function buildTerminalLaunchArgs(termName, validCwd, hasCmd) {
   }
   if (termName.includes('xfce4-terminal')) {
     return hasCmd
-      ? ['--working-directory', validCwd, '-x', '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET]
-      : ['--working-directory', validCwd];
+      ? ['--disable-server', '--working-directory', validCwd, '-x', '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET]
+      : ['--disable-server', '--working-directory', validCwd];
   }
   if (termName.includes('gnome-terminal')) {
     return hasCmd

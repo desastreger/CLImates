@@ -6,7 +6,10 @@ const os = require('os');
 const path = require('path');
 
 const FIVE_HOURS_MS = 5 * 3600 * 1000;
+const TWENTY_FOUR_HOURS_MS = 24 * 3600 * 1000;
 const SEVEN_DAYS_MS = 7 * 86400 * 1000;
+const HOURLY_QUOTA_PROBE_MS = 60 * 60 * 1000;
+const SIGNIFICANT_UNTOUCHED_PCT_DEFAULT = 35;
 
 // Incremental caches keyed by file path -> { sig, mtimeMs, ... }
 const agyTranscriptUsageCache = new Map();
@@ -14,6 +17,19 @@ const codexQuotaFileCache = new Map();
 const claudeUsageFileCache = new Map();
 
 let refreshInFlight = null;
+let codexRefreshInFlight = null;
+let claudeRefreshInFlight = null;
+let allServicesRefreshInFlight = null;
+
+function writeAtomicJsonFile(targetPath, obj) {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(obj, null, 2) + '\n', {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  fs.renameSync(tmpPath, targetPath);
+}
 
 function quoteShellTokenIfNeeded(val) {
   const s = String(val || '').replace(/[\r\n\x00]/g, '');
@@ -37,6 +53,9 @@ function getPaths(homeDir = os.homedir()) {
     sessionsDir,
     agyHookScript: path.join(hooksDir, 'agy-statusline.js'),
     agyQuotaFile: path.join(telemetryDir, 'antigravity-quota.json'),
+    codexQuotaFile: path.join(telemetryDir, 'codex-quota.json'),
+    claudeQuotaFile: path.join(telemetryDir, 'claude-quota.json'),
+    quotaAlertsFile: path.join(telemetryDir, 'quota-alerts.json'),
     probeConvIdFile: path.join(telemetryDir, 'probe-conversation-id.txt'),
     agySettingsFile: path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
     agyBrainDir: path.join(homeDir, '.gemini', 'antigravity-cli', 'brain'),
@@ -163,6 +182,15 @@ function ensureAntigravityStatuslineHook(homeDir = os.homedir()) {
       return { installed: false, reason: 'no_agy_settings' };
     }
 
+    const tmpRoot = os.tmpdir();
+    if (
+      homeDir === os.homedir() &&
+      paths.climatesDir &&
+      (paths.climatesDir === tmpRoot || paths.climatesDir.startsWith(tmpRoot + path.sep))
+    ) {
+      return { installed: false, reason: 'temp_config_override_skip' };
+    }
+
     const rawSettings = fs.readFileSync(paths.agySettingsFile, 'utf8');
     const settings = JSON.parse(rawSettings);
     const curSl = settings.statusLine;
@@ -175,7 +203,8 @@ function ensureAntigravityStatuslineHook(homeDir = os.homedir()) {
     const isEmptyOrOurs =
       !curCmd ||
       curCmd.includes('climates/hooks/agy-statusline.js') ||
-      curCmd.includes('termdeck/hooks/agy-statusline.js');
+      curCmd.includes('termdeck/hooks/agy-statusline.js') ||
+      /\/hooks\/agy-statusline\.js(?:\s|$|'|")/.test(curCmd);
 
     if (!isEmptyOrOurs) {
       return { installed: false, reason: 'custom_user_statusline_present', command: curCmd };
@@ -415,188 +444,344 @@ function buildBucketAllowance({
   };
 }
 
-function readLatestCodexQuota(codexSessionsDir, nowMs) {
-  if (!fs.existsSync(codexSessionsDir)) return null;
-  const candidates = [];
-  try {
-    const years = fs.readdirSync(codexSessionsDir).sort().reverse().slice(0, 2);
-    for (const y of years) {
-      const yPath = path.join(codexSessionsDir, y);
-      if (!fs.statSync(yPath).isDirectory()) continue;
-      const months = fs.readdirSync(yPath).sort().reverse().slice(0, 3);
-      for (const m of months) {
-        const mPath = path.join(yPath, m);
-        if (!fs.statSync(mPath).isDirectory()) continue;
-        const days = fs.readdirSync(mPath).sort().reverse().slice(0, 6);
-        for (const d of days) {
-          const dPath = path.join(mPath, d);
-          if (!fs.statSync(dPath).isDirectory()) continue;
-          for (const f of fs.readdirSync(dPath)) {
-            if (!f.endsWith('.jsonl')) continue;
-            const full = path.join(dPath, f);
-            const st = fs.statSync(full);
-            candidates.push({ full, mtimeMs: st.mtimeMs, size: st.size });
+function normalizeCodexWindow(winObj, nowMs, fallbackMins = 10080) {
+  if (!winObj || typeof winObj !== 'object') return null;
+  const rawResets =
+    winObj.resetsAt != null
+      ? Number(winObj.resetsAt)
+      : winObj.resets_at != null
+        ? Number(winObj.resets_at)
+        : 0;
+  const resetsAtMs = rawResets > 1e12 ? rawResets : rawResets > 0 ? rawResets * 1000 : 0;
+  const resetPassed = resetsAtMs > 0 && nowMs >= resetsAtMs;
+  const rawUsed =
+    winObj.usedPercent != null
+      ? Number(winObj.usedPercent)
+      : winObj.used_percent != null
+        ? Number(winObj.used_percent)
+        : 0;
+  const usedPct =
+    !resetPassed && Number.isFinite(rawUsed) ? Math.max(0, Math.min(100, rawUsed)) : 0;
+  const remainingPct = Math.max(0, Math.min(100, Math.round((100 - usedPct) * 10) / 10));
+  const mins =
+    Number(winObj.windowDurationMins || winObj.window_minutes || fallbackMins) || fallbackMins;
+  const windowDurationMs = Math.max(60 * 1000, mins * 60 * 1000);
+  const label =
+    mins <= 360
+      ? `${Math.round(mins / 60)}h Window`
+      : mins <= 10080
+        ? 'Weekly Window'
+        : `${Math.round(mins / 1440)}d Window`;
+  return {
+    label,
+    windowDurationMins: mins,
+    windowDurationMs,
+    remainingPct,
+    usedPct: Math.round(usedPct * 10) / 10,
+    resetsAtMs: resetPassed ? 0 : resetsAtMs,
+    resetsInSec:
+      !resetPassed && resetsAtMs > nowMs ? Math.round((resetsAtMs - nowMs) / 1000) : 0,
+  };
+}
+
+function formatCodexRateLimitsRecord(rl, updatedAtMs, nowMs, source = 'session_log') {
+  if (!rl || typeof rl !== 'object') return null;
+  const primary = normalizeCodexWindow(rl.primary, nowMs, 10080);
+  const secondary = normalizeCodexWindow(rl.secondary, nowMs, 10080);
+  const mainWin = primary || secondary;
+  if (!mainWin) return null;
+
+  const creditsObj = rl.credits || null;
+  const creditsBalance =
+    creditsObj && creditsObj.balance != null && Number.isFinite(Number(creditsObj.balance))
+      ? Math.round(Number(creditsObj.balance) * 10) / 10
+      : null;
+  const rawPlan = rl.planType || rl.plan_type || '';
+
+  return {
+    provider: 'codex',
+    label: 'Codex',
+    source,
+    planTier: rawPlan ? `OpenAI ${String(rawPlan).toUpperCase()}` : 'Codex',
+    windowLabel: mainWin.label,
+    windowDurationMs: mainWin.windowDurationMs,
+    remainingPct: mainWin.remainingPct,
+    usedPct: mainWin.usedPct,
+    resetsAtMs: mainWin.resetsAtMs,
+    resetsInSec: mainWin.resetsInSec,
+    primary,
+    secondary,
+    creditsBalance,
+    updatedAtMs: updatedAtMs || nowMs,
+  };
+}
+
+function readLatestCodexQuota(codexSessionsDir, nowMs, codexQuotaFile = '') {
+  let liveCandidate = null;
+  if (codexQuotaFile && fs.existsSync(codexQuotaFile)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(codexQuotaFile, 'utf8'));
+      if (raw && raw.rateLimits) {
+        liveCandidate = formatCodexRateLimitsRecord(
+          raw.rateLimits,
+          Number(raw.updatedAtMs) || 0,
+          nowMs,
+          'live_rpc'
+        );
+      }
+    } catch {
+      liveCandidate = null;
+    }
+  }
+
+  let logCandidate = null;
+  if (fs.existsSync(codexSessionsDir)) {
+    const candidates = [];
+    try {
+      const years = fs.readdirSync(codexSessionsDir).sort().reverse().slice(0, 2);
+      for (const y of years) {
+        const yPath = path.join(codexSessionsDir, y);
+        if (!fs.statSync(yPath).isDirectory()) continue;
+        const months = fs.readdirSync(yPath).sort().reverse().slice(0, 3);
+        for (const m of months) {
+          const mPath = path.join(yPath, m);
+          if (!fs.statSync(mPath).isDirectory()) continue;
+          const days = fs.readdirSync(mPath).sort().reverse().slice(0, 6);
+          for (const d of days) {
+            const dPath = path.join(mPath, d);
+            if (!fs.statSync(dPath).isDirectory()) continue;
+            for (const f of fs.readdirSync(dPath)) {
+              if (!f.endsWith('.jsonl')) continue;
+              const full = path.join(dPath, f);
+              const st = fs.statSync(full);
+              candidates.push({ full, mtimeMs: st.mtimeMs, size: st.size });
+            }
+            if (candidates.length >= 20) break;
           }
           if (candidates.length >= 20) break;
         }
         if (candidates.length >= 20) break;
       }
-      if (candidates.length >= 20) break;
+    } catch {
+      // ignore
     }
-  } catch {
-    return null;
-  }
 
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
-  for (const item of candidates.slice(0, 12)) {
-    const sig = `${item.mtimeMs}:${item.size}`;
-    let cached = codexQuotaFileCache.get(item.full);
-    if (!cached || cached.sig !== sig) {
-      let lastRateLimits = null;
-      try {
-        const fd = fs.openSync(item.full, 'r');
-        const readLen = Math.min(item.size, 131072);
-        const buf = Buffer.alloc(readLen);
-        fs.readSync(fd, buf, 0, readLen, item.size - readLen);
-        fs.closeSync(fd);
-        const lines = buf.toString('utf8').split('\n');
-        for (let i = lines.length - 1; i >= 0; i--) {
-          const ln = lines[i];
-          if (!ln.includes('"rate_limits"')) continue;
-          try {
-            const obj = JSON.parse(ln);
-            if (obj.payload && obj.payload.rate_limits) {
-              lastRateLimits = {
-                tsMs: Date.parse(obj.timestamp || '') || item.mtimeMs,
-                rateLimits: obj.payload.rate_limits,
-              };
-              break;
+    for (const item of candidates.slice(0, 12)) {
+      const sig = `${item.mtimeMs}:${item.size}`;
+      let cached = codexQuotaFileCache.get(item.full);
+      if (!cached || cached.sig !== sig) {
+        let lastRateLimits = null;
+        try {
+          const fd = fs.openSync(item.full, 'r');
+          const readLen = Math.min(item.size, 131072);
+          const buf = Buffer.alloc(readLen);
+          fs.readSync(fd, buf, 0, readLen, item.size - readLen);
+          fs.closeSync(fd);
+          const lines = buf.toString('utf8').split('\n');
+          for (let i = lines.length - 1; i >= 0; i--) {
+            const ln = lines[i];
+            if (!ln.includes('"rate_limits"')) continue;
+            try {
+              const obj = JSON.parse(ln);
+              if (obj.payload && obj.payload.rate_limits) {
+                lastRateLimits = {
+                  tsMs: Date.parse(obj.timestamp || '') || item.mtimeMs,
+                  rateLimits: obj.payload.rate_limits,
+                };
+                break;
+              }
+            } catch {
+              // continue
             }
-          } catch {
-            // continue
           }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
+        cached = { sig, found: lastRateLimits };
+        codexQuotaFileCache.set(item.full, cached);
       }
-      cached = { sig, found: lastRateLimits };
-      codexQuotaFileCache.set(item.full, cached);
-    }
 
-    if (cached.found && cached.found.rateLimits) {
-      const rl = cached.found.rateLimits;
-      const prim = rl.primary || null;
-      const resetsAtMs = prim && prim.resets_at ? Number(prim.resets_at) * 1000 : 0;
-      const resetPassed = resetsAtMs > 0 && nowMs >= resetsAtMs;
-      const usedPct = prim && !resetPassed ? Number(prim.used_percent || 0) : 0;
-      const remainingPct = Math.max(0, Math.min(100, Math.round((100 - usedPct) * 10) / 10));
-      const creditsBalance =
-        rl.credits && rl.credits.balance != null
-          ? Math.round(Number(rl.credits.balance) * 10) / 10
-          : null;
-
-      return {
-        provider: 'codex',
-        label: 'Codex',
-        planTier: rl.plan_type ? `OpenAI ${String(rl.plan_type).toUpperCase()}` : 'Codex',
-        remainingPct,
-        usedPct: Math.round(usedPct * 10) / 10,
-        resetsAtMs: resetPassed ? 0 : resetsAtMs,
-        resetsInSec: !resetPassed && resetsAtMs > nowMs ? Math.round((resetsAtMs - nowMs) / 1000) : 0,
-        creditsBalance,
-        updatedAtMs: cached.found.tsMs,
-      };
+      if (cached.found && cached.found.rateLimits) {
+        logCandidate = formatCodexRateLimitsRecord(
+          cached.found.rateLimits,
+          cached.found.tsMs,
+          nowMs,
+          'session_log'
+        );
+        break;
+      }
     }
   }
-  return null;
+
+  if (liveCandidate && logCandidate) {
+    return (liveCandidate.updatedAtMs || 0) >= (logCandidate.updatedAtMs || 0)
+      ? liveCandidate
+      : logCandidate;
+  }
+  return liveCandidate || logCandidate;
 }
 
-function readRecentClaudeUsage(claudeProjectsDir, nowMs) {
-  if (!fs.existsSync(claudeProjectsDir)) return null;
-  const sevenDaysAgo = nowMs - SEVEN_DAYS_MS;
-  const fiveHoursAgo = nowMs - FIVE_HOURS_MS;
+function normalizeClaudeBucket(rawWin, label, windowDurationMs, nowMs) {
+  if (!rawWin || typeof rawWin !== 'object') return null;
+  const rawResets =
+    rawWin.resetsAtMs != null
+      ? Number(rawWin.resetsAtMs)
+      : rawWin.resets_at != null
+        ? Number(rawWin.resets_at)
+        : 0;
+  const resetsAtMs = rawResets > 1e12 ? rawResets : rawResets > 0 ? rawResets * 1000 : 0;
+  const resetPassed = resetsAtMs > 0 && nowMs >= resetsAtMs;
+  let usedPct = 0;
+  if (!resetPassed) {
+    if (rawWin.usedPct != null) usedPct = Number(rawWin.usedPct);
+    else if (rawWin.used_percentage != null) usedPct = Number(rawWin.used_percentage);
+    else if (rawWin.remainingPct != null) usedPct = 100 - Number(rawWin.remainingPct);
+  }
+  usedPct = Number.isFinite(usedPct) ? Math.max(0, Math.min(100, usedPct)) : 0;
+  const remainingPct = Math.max(0, Math.min(100, Math.round((100 - usedPct) * 10) / 10));
+  return {
+    label,
+    windowDurationMs,
+    remainingPct,
+    usedPct: Math.round(usedPct * 10) / 10,
+    resetsAtMs: resetPassed ? 0 : resetsAtMs,
+    resetsInSec:
+      !resetPassed && resetsAtMs > nowMs ? Math.round((resetsAtMs - nowMs) / 1000) : 0,
+  };
+}
+
+function readRecentClaudeUsage(claudeProjectsDir, nowMs, claudeQuotaFile = '') {
+  let liveClaude = null;
+  if (claudeQuotaFile && fs.existsSync(claudeQuotaFile)) {
+    try {
+      liveClaude = JSON.parse(fs.readFileSync(claudeQuotaFile, 'utf8'));
+    } catch {
+      liveClaude = null;
+    }
+  }
+
   let turns7d = 0;
   let total7d = 0;
   let total5h = 0;
   let latestMs = 0;
 
-  try {
-    for (const proj of fs.readdirSync(claudeProjectsDir)) {
-      const pDir = path.join(claudeProjectsDir, proj);
-      let stDir;
-      try {
-        stDir = fs.statSync(pDir);
-      } catch {
-        continue;
-      }
-      if (!stDir.isDirectory()) continue;
+  if (fs.existsSync(claudeProjectsDir)) {
+    const sevenDaysAgo = nowMs - SEVEN_DAYS_MS;
+    const fiveHoursAgo = nowMs - FIVE_HOURS_MS;
 
-      for (const f of fs.readdirSync(pDir)) {
-        if (!f.endsWith('.jsonl')) continue;
-        const full = path.join(pDir, f);
-        let st;
+    try {
+      for (const proj of fs.readdirSync(claudeProjectsDir)) {
+        const pDir = path.join(claudeProjectsDir, proj);
+        let stDir;
         try {
-          st = fs.statSync(full);
+          stDir = fs.statSync(pDir);
         } catch {
           continue;
         }
-        if (st.mtimeMs > latestMs) latestMs = st.mtimeMs;
-        if (st.mtimeMs < sevenDaysAgo) continue;
+        if (!stDir.isDirectory()) continue;
 
-        const sig = `${st.mtimeMs}:${st.size}`;
-        let cached = claudeUsageFileCache.get(full);
-        if (!cached || cached.sig !== sig) {
-          const recs = [];
+        for (const f of fs.readdirSync(pDir)) {
+          if (!f.endsWith('.jsonl')) continue;
+          const full = path.join(pDir, f);
+          let st;
           try {
-            const raw = fs.readFileSync(full, 'utf8');
-            for (const ln of raw.split('\n')) {
-              if (!ln.includes('"usage"')) continue;
-              try {
-                const obj = JSON.parse(ln);
-                const u = obj.message && obj.message.usage;
-                if (!u) continue;
-                const ts = Date.parse(obj.timestamp || '') || st.mtimeMs;
-                const tok =
-                  (Number(u.input_tokens) || 0) +
-                  (Number(u.cache_creation_input_tokens) || 0) +
-                  (Number(u.cache_read_input_tokens) || 0) +
-                  (Number(u.output_tokens) || 0);
-                if (tok > 0) recs.push({ ts, tok });
-              } catch {
-                // ignore
-              }
-            }
+            st = fs.statSync(full);
           } catch {
-            // ignore
+            continue;
           }
-          cached = { sig, recs };
-          claudeUsageFileCache.set(full, cached);
-        }
+          if (st.mtimeMs > latestMs) latestMs = st.mtimeMs;
+          if (st.mtimeMs < sevenDaysAgo) continue;
 
-        for (const r of cached.recs) {
-          if (r.ts >= sevenDaysAgo) {
-            turns7d++;
-            total7d += r.tok;
+          const sig = `${st.mtimeMs}:${st.size}`;
+          let cached = claudeUsageFileCache.get(full);
+          if (!cached || cached.sig !== sig) {
+            const recs = [];
+            try {
+              const raw = fs.readFileSync(full, 'utf8');
+              for (const ln of raw.split('\n')) {
+                if (!ln.includes('"usage"')) continue;
+                try {
+                  const obj = JSON.parse(ln);
+                  const u = obj.message && obj.message.usage;
+                  if (!u) continue;
+                  const ts = Date.parse(obj.timestamp || '') || st.mtimeMs;
+                  const tok =
+                    (Number(u.input_tokens) || 0) +
+                    (Number(u.cache_creation_input_tokens) || 0) +
+                    (Number(u.cache_read_input_tokens) || 0) +
+                    (Number(u.output_tokens) || 0);
+                  if (tok > 0) recs.push({ ts, tok });
+                } catch {
+                  // ignore
+                }
+              }
+            } catch {
+              // ignore
+            }
+            cached = { sig, recs };
+            claudeUsageFileCache.set(full, cached);
           }
-          if (r.ts >= fiveHoursAgo) {
-            total5h += r.tok;
+
+          for (const r of cached.recs) {
+            if (r.ts >= sevenDaysAgo) {
+              turns7d++;
+              total7d += r.tok;
+            }
+            if (r.ts >= fiveHoursAgo) {
+              total5h += r.tok;
+            }
           }
         }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    return null;
   }
 
-  if (turns7d === 0) return null;
+  const fiveHourBucket =
+    liveClaude && liveClaude.rateLimits
+      ? normalizeClaudeBucket(
+          liveClaude.rateLimits.five_hour || liveClaude.rateLimits.fiveHour,
+          'Claude · 5-Hour Window',
+          FIVE_HOURS_MS,
+          nowMs
+        )
+      : null;
+  const weeklyBucket =
+    liveClaude && liveClaude.rateLimits
+      ? normalizeClaudeBucket(
+          liveClaude.rateLimits.seven_day || liveClaude.rateLimits.weekly,
+          'Claude · Weekly Window',
+          SEVEN_DAYS_MS,
+          nowMs
+        )
+      : null;
+  const hasLiveQuota = Boolean(fiveHourBucket || weeklyBucket);
+
+  if (turns7d === 0 && !hasLiveQuota) return null;
   return {
     provider: 'claude',
     label: 'Claude Code',
+    loggedIn: liveClaude ? Boolean(liveClaude.loggedIn) : turns7d > 0,
+    hasLiveQuota,
+    planTier: (liveClaude && liveClaude.planTier) || 'Claude Code',
+    buckets: hasLiveQuota ? { fiveHour: fiveHourBucket, weekly: weeklyBucket } : null,
+    remainingPct: weeklyBucket
+      ? weeklyBucket.remainingPct
+      : fiveHourBucket
+        ? fiveHourBucket.remainingPct
+        : null,
+    resetsInSec: weeklyBucket
+      ? weeklyBucket.resetsInSec
+      : fiveHourBucket
+        ? fiveHourBucket.resetsInSec
+        : 0,
     turns7d,
     tokens5h: total5h,
     tokens7d: total7d,
-    updatedAtMs: latestMs,
+    updatedAtMs: Math.max(latestMs, (liveClaude && Number(liveClaude.updatedAtMs)) || 0),
   };
 }
 
@@ -669,8 +854,23 @@ function computeAllowanceSnapshot(homeDir = os.homedir(), nowMs = Date.now()) {
   const bottleneck =
     gemini5h.remainingPct <= geminiWeekly.remainingPct ? gemini5h : geminiWeekly;
 
-  const codex = readLatestCodexQuota(paths.codexSessionsDir, nowMs);
-  const claude = readRecentClaudeUsage(paths.claudeProjectsDir, nowMs);
+  const codex = readLatestCodexQuota(paths.codexSessionsDir, nowMs, paths.codexQuotaFile);
+  const claude = readRecentClaudeUsage(paths.claudeProjectsDir, nowMs, paths.claudeQuotaFile);
+  const alertsState = loadQuotaAlertsState(paths.quotaAlertsFile);
+
+  const activeServices = [];
+  if (hasLiveQuota) activeServices.push('antigravity');
+  if (codex) activeServices.push('codex');
+  if (claude && (claude.hasLiveQuota || claude.loggedIn || claude.turns7d > 0)) {
+    activeServices.push('claude');
+  }
+
+  const lastProbeAtMs = Number(alertsState.lastHourlyProbeAtMs) || (rawAgy ? rawAgy.updatedAtMs || 0 : 0);
+  const recentAlerts = Array.isArray(alertsState.history)
+    ? alertsState.history
+        .filter((a) => a && nowMs - (Number(a.createdAtMs) || 0) <= 36 * 3600 * 1000)
+        .slice(0, 6)
+    : [];
 
   return {
     computedAtMs: nowMs,
@@ -690,6 +890,13 @@ function computeAllowanceSnapshot(homeDir = os.homedir(), nowMs = Date.now()) {
     },
     codex,
     claude,
+    hourlyProbe: {
+      intervalMs: HOURLY_QUOTA_PROBE_MS,
+      lastProbeAtMs,
+      nextProbeAtMs: lastProbeAtMs > 0 ? lastProbeAtMs + HOURLY_QUOTA_PROBE_MS : nowMs + HOURLY_QUOTA_PROBE_MS,
+      activeServices,
+    },
+    recentAlerts,
   };
 }
 
@@ -850,9 +1057,676 @@ if m and not saved_conv_id:
   return refreshInFlight;
 }
 
+function loadQuotaAlertsState(quotaAlertsFile) {
+  try {
+    if (quotaAlertsFile && fs.existsSync(quotaAlertsFile)) {
+      const parsed = JSON.parse(fs.readFileSync(quotaAlertsFile, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return {
+          lastHourlyProbeAtMs: Number(parsed.lastHourlyProbeAtMs) || 0,
+          buckets: parsed.buckets && typeof parsed.buckets === 'object' ? parsed.buckets : {},
+          sentKeys: parsed.sentKeys && typeof parsed.sentKeys === 'object' ? parsed.sentKeys : {},
+          history: Array.isArray(parsed.history) ? parsed.history : [],
+        };
+      }
+    }
+  } catch {
+    // ignore corrupt state
+  }
+  return {
+    lastHourlyProbeAtMs: 0,
+    buckets: {},
+    sentKeys: {},
+    history: [],
+  };
+}
+
+function formatCompactTokensShort(n) {
+  const num = Number(n) || 0;
+  if (num >= 1e9) return `${(num / 1e9).toFixed(1)}B`;
+  if (num >= 1e6) return `${(num / 1e6).toFixed(1)}M`;
+  if (num >= 1e3) return `${Math.round(num / 1e3)}k`;
+  return String(Math.round(num));
+}
+
+function formatDurationShort(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${Math.max(1, m)}m`;
+}
+
+/**
+ * Normalize all active service quota windows into a flat list for alert evaluation.
+ */
+function collectServiceQuotaWindows(snapshot) {
+  const list = [];
+  if (!snapshot || typeof snapshot !== 'object') return list;
+
+  if (snapshot.hasLiveQuota && snapshot.buckets) {
+    const agyTier = snapshot.planTier || 'Antigravity';
+    const bList = [
+      snapshot.buckets.gemini5h,
+      snapshot.buckets.geminiWeekly,
+      snapshot.buckets.partner5h,
+      snapshot.buckets.partnerWeekly,
+    ].filter(Boolean);
+    for (const b of bList) {
+      list.push({
+        key: `antigravity:${b.id}`,
+        service: 'Antigravity',
+        planTier: agyTier,
+        bucketId: b.id,
+        label: b.label,
+        windowDurationMs: Number(b.windowDurationMs) || FIVE_HOURS_MS,
+        remainingPct: Number(b.remainingPct ?? 100),
+        usedPct: Number(b.usedPct ?? 0),
+        resetsAtMs: Number(b.resetsAtMs) || 0,
+        resetsInSec: Number(b.resetsInSec) || 0,
+        estRemainingTokens:
+          b.estRemainingTotalTokens != null ? Number(b.estRemainingTotalTokens) : null,
+      });
+    }
+  }
+
+  if (snapshot.codex && typeof snapshot.codex === 'object') {
+    const cx = snapshot.codex;
+    const p = cx.primary || {
+      label: cx.windowLabel || 'Primary Window',
+      windowDurationMs: Number(cx.windowDurationMs) || SEVEN_DAYS_MS,
+      remainingPct: cx.remainingPct,
+      usedPct: cx.usedPct,
+      resetsAtMs: cx.resetsAtMs,
+      resetsInSec: cx.resetsInSec,
+    };
+    if (p && p.remainingPct != null) {
+      list.push({
+        key: 'codex:primary',
+        service: 'OpenAI Codex',
+        planTier: cx.planTier || 'Codex',
+        bucketId: 'primary',
+        label: `Codex · ${p.label || 'Primary Window'}`,
+        windowDurationMs: Number(p.windowDurationMs) || SEVEN_DAYS_MS,
+        remainingPct: Number(p.remainingPct),
+        usedPct: Number(p.usedPct ?? Math.max(0, 100 - Number(p.remainingPct))),
+        resetsAtMs: Number(p.resetsAtMs) || 0,
+        resetsInSec: Number(p.resetsInSec) || 0,
+        estRemainingTokens: null,
+      });
+    }
+    if (cx.secondary && cx.secondary.remainingPct != null) {
+      const s = cx.secondary;
+      list.push({
+        key: 'codex:secondary',
+        service: 'OpenAI Codex',
+        planTier: cx.planTier || 'Codex',
+        bucketId: 'secondary',
+        label: `Codex · ${s.label || 'Secondary Window'}`,
+        windowDurationMs: Number(s.windowDurationMs) || SEVEN_DAYS_MS,
+        remainingPct: Number(s.remainingPct),
+        usedPct: Number(s.usedPct ?? Math.max(0, 100 - Number(s.remainingPct))),
+        resetsAtMs: Number(s.resetsAtMs) || 0,
+        resetsInSec: Number(s.resetsInSec) || 0,
+        estRemainingTokens: null,
+      });
+    }
+  }
+
+  if (snapshot.claude && snapshot.claude.hasLiveQuota && snapshot.claude.buckets) {
+    const cl = snapshot.claude;
+    for (const [bKey, bObj] of [
+      ['5h', cl.buckets.fiveHour],
+      ['weekly', cl.buckets.weekly],
+    ]) {
+      if (!bObj || bObj.remainingPct == null) continue;
+      list.push({
+        key: `claude:${bKey}`,
+        service: 'Claude Code',
+        planTier: cl.planTier || 'Claude Code',
+        bucketId: bKey,
+        label: bObj.label || `Claude · ${bKey}`,
+        windowDurationMs: Number(bObj.windowDurationMs) || FIVE_HOURS_MS,
+        remainingPct: Number(bObj.remainingPct),
+        usedPct: Number(bObj.usedPct ?? Math.max(0, 100 - Number(bObj.remainingPct))),
+        resetsAtMs: Number(bObj.resetsAtMs) || 0,
+        resetsInSec: Number(bObj.resetsInSec) || 0,
+        estRemainingTokens: null,
+      });
+    }
+  }
+
+  return list;
+}
+
+/**
+ * Pure quota alert evaluator across all active services:
+ *  1) Limit Reset (`limit_reset`): fires once when a previously used bucket resets.
+ *  2) Reset <= 24h With Significant Untouched Tokens (`expiring_unused`): fires once per reset cycle
+ *     when a >=24h quota window enters its final 24 hours with >= significantRemainingPct untouched.
+ */
+function evaluateQuotaAlerts(
+  prevState,
+  snapshot,
+  nowMs = Date.now(),
+  { significantRemainingPct = SIGNIFICANT_UNTOUCHED_PCT_DEFAULT } = {}
+) {
+  const base = prevState && typeof prevState === 'object' ? prevState : {};
+  const prevBuckets = base.buckets && typeof base.buckets === 'object' ? base.buckets : {};
+  const prevSent = base.sentKeys && typeof base.sentKeys === 'object' ? base.sentKeys : {};
+  const prevHistory = Array.isArray(base.history) ? base.history : [];
+
+  const nextBuckets = { ...prevBuckets };
+  const nextSent = {};
+  const pruneCutoff = nowMs - 14 * 86400 * 1000;
+  for (const [k, ts] of Object.entries(prevSent)) {
+    if (Number(ts) >= pruneCutoff) {
+      nextSent[k] = Number(ts);
+    }
+  }
+
+  const triggeredAlerts = [];
+  const windows = collectServiceQuotaWindows(snapshot);
+
+  for (const win of windows) {
+    const prev = prevBuckets[win.key] || null;
+    // Normalize reset cycle timestamp to 10-minute bucket so +-seconds jitter never duplicates alerts
+    const cycleKey =
+      win.resetsAtMs > 0 ? String(Math.round(win.resetsAtMs / (10 * 60 * 1000))) : 'idle';
+    const hasUsageNow = win.usedPct >= 5 || win.remainingPct <= 95;
+
+    let didReset = false;
+    if (prev && prev.hadUsageInCycle) {
+      const prevResetPassed =
+        prev.resetsAtMs > 0 &&
+        nowMs >= prev.resetsAtMs - 60 * 1000 &&
+        (win.resetsAtMs === 0 ||
+          win.resetsAtMs > prev.resetsAtMs + 5 * 60 * 1000 ||
+          win.remainingPct >= prev.remainingPct + 8 ||
+          win.remainingPct >= 97);
+      const jumpedBackUp = win.remainingPct >= (Number(prev.remainingPct) || 0) + 15;
+      if (prevResetPassed || jumpedBackUp) {
+        didReset = true;
+        const resetDedupeKey = `reset:${win.key}:${
+          prev.cycleKey && prev.cycleKey !== 'idle'
+            ? prev.cycleKey
+            : Math.floor(nowMs / (3600 * 1000))
+        }`;
+        if (!nextSent[resetDedupeKey]) {
+          nextSent[resetDedupeKey] = nowMs;
+          const tokHint =
+            win.estRemainingTokens != null && win.estRemainingTokens > 0
+              ? ` (~${formatCompactTokensShort(win.estRemainingTokens)} tokens)`
+              : '';
+          triggeredAlerts.push({
+            id: resetDedupeKey,
+            kind: 'limit_reset',
+            service: win.service,
+            bucketKey: win.key,
+            bucketId: win.bucketId,
+            label: win.label,
+            title: `${win.service} · Token Limit Reset`,
+            body: `${win.label} replenished to ${Math.round(win.remainingPct)}%${tokHint} (was ${Math.round(
+              Number(prev.remainingPct) || 0
+            )}%).`,
+            remainingPct: win.remainingPct,
+            estRemainingTokens: win.estRemainingTokens,
+            resetsAtMs: win.resetsAtMs,
+            resetsInSec: win.resetsInSec,
+            createdAtMs: nowMs,
+          });
+        }
+      }
+    }
+
+    // Condition 2: Limit will reset within 24 hours AND a significant share of tokens remains untouched
+    const isMultiDayWindow = win.windowDurationMs >= TWENTY_FOUR_HOURS_MS;
+    if (
+      isMultiDayWindow &&
+      win.resetsAtMs > nowMs &&
+      win.resetsInSec > 0 &&
+      win.resetsInSec <= 86400 &&
+      win.remainingPct >= significantRemainingPct
+    ) {
+      const expDedupeKey = `expiring24h:${win.key}:${cycleKey}`;
+      if (!nextSent[expDedupeKey]) {
+        nextSent[expDedupeKey] = nowMs;
+        const tokHint =
+          win.estRemainingTokens != null && win.estRemainingTokens > 0
+            ? ` (~${formatCompactTokensShort(win.estRemainingTokens)} tokens)`
+            : '';
+        triggeredAlerts.push({
+          id: expDedupeKey,
+          kind: 'expiring_unused',
+          service: win.service,
+          bucketKey: win.key,
+          bucketId: win.bucketId,
+          label: win.label,
+          title: `${win.service} · Unused Quota Resets Soon`,
+          body: `${win.label} resets in ${formatDurationShort(
+            win.resetsInSec
+          )} with ${win.remainingPct}% untouched${tokHint}.`,
+          remainingPct: win.remainingPct,
+          estRemainingTokens: win.estRemainingTokens,
+          resetsAtMs: win.resetsAtMs,
+          resetsInSec: win.resetsInSec,
+          createdAtMs: nowMs,
+        });
+      }
+    }
+
+    const sameCycle = Boolean(
+      prev && !didReset && prev.cycleKey === cycleKey && cycleKey !== 'idle'
+    );
+    nextBuckets[win.key] = {
+      service: win.service,
+      label: win.label,
+      remainingPct: win.remainingPct,
+      usedPct: win.usedPct,
+      resetsAtMs: win.resetsAtMs,
+      cycleKey,
+      hadUsageInCycle: sameCycle ? Boolean(prev.hadUsageInCycle || hasUsageNow) : hasUsageNow,
+      updatedAtMs: nowMs,
+    };
+  }
+
+  const nextHistory = [...triggeredAlerts, ...prevHistory].slice(0, 25);
+  return {
+    nextState: {
+      lastHourlyProbeAtMs: Number(base.lastHourlyProbeAtMs) || 0,
+      buckets: nextBuckets,
+      sentKeys: nextSent,
+      history: nextHistory,
+    },
+    triggeredAlerts,
+  };
+}
+
+function evaluateAndPersistQuotaAlerts(homeDir = os.homedir(), snapshot = null, nowMs = Date.now(), opts = {}) {
+  const paths = getPaths(homeDir);
+  const snap = snapshot || computeAllowanceSnapshot(homeDir, nowMs);
+  const prevState = loadQuotaAlertsState(paths.quotaAlertsFile);
+  if (opts.markHourlyProbe) {
+    prevState.lastHourlyProbeAtMs = nowMs;
+  }
+  const { nextState, triggeredAlerts } = evaluateQuotaAlerts(prevState, snap, nowMs, opts);
+  if (opts.markHourlyProbe) {
+    nextState.lastHourlyProbeAtMs = nowMs;
+  }
+  try {
+    writeAtomicJsonFile(paths.quotaAlertsFile, nextState);
+  } catch {
+    // ignore write failures in read-only environments
+  }
+  return { state: nextState, triggeredAlerts };
+}
+
+/**
+ * Zero-token live OpenAI Codex rate-limit probe via `codex app-server` stdio JSON-RPC (`account/rateLimits/read`).
+ */
+function refreshCodexQuotaLive(homeDir = os.homedir()) {
+  if (codexRefreshInFlight) return codexRefreshInFlight;
+  const paths = getPaths(homeDir);
+
+  codexRefreshInFlight = new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      codexRefreshInFlight = null;
+      resolve(val);
+    };
+
+    let child;
+    try {
+      child = spawn('codex', ['app-server'], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        env: {
+          ...process.env,
+          HOME: homeDir,
+          PATH: `${path.join(homeDir, '.local', 'bin')}:/usr/local/bin:/usr/bin:/bin:${
+            process.env.PATH || ''
+          }`,
+        },
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+
+    let stdoutBuf = '';
+    const killTimer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      finish(null);
+    }, 4500);
+
+    child.on('error', () => {
+      clearTimeout(killTimer);
+      finish(null);
+    });
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdoutBuf += chunk;
+      const lines = stdoutBuf.split('\n');
+      stdoutBuf = lines.pop();
+      for (const ln of lines) {
+        if (!ln.trim()) continue;
+        try {
+          const msg = JSON.parse(ln);
+          if (msg && msg.id === 2 && msg.result && msg.result.rateLimits) {
+            clearTimeout(killTimer);
+            const record = {
+              updatedAtMs: Date.now(),
+              source: 'codex_app_server',
+              ordinaryUsageAllowed: Boolean(msg.result.ordinaryUsageAllowed),
+              rateLimits: msg.result.rateLimits,
+            };
+            try {
+              writeAtomicJsonFile(paths.codexQuotaFile, record);
+            } catch {
+              // ignore
+            }
+            try {
+              child.kill('SIGTERM');
+            } catch {
+              // ignore
+            }
+            finish(record);
+            return;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    child.on('close', () => {
+      clearTimeout(killTimer);
+      finish(null);
+    });
+
+    try {
+      child.stdin.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { clientInfo: { name: 'climates', version: '1.0.0' } },
+        }) + '\n'
+      );
+      child.stdin.write(
+        JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} }) + '\n'
+      );
+      child.stdin.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'account/rateLimits/read',
+          params: {},
+        }) + '\n'
+      );
+    } catch {
+      clearTimeout(killTimer);
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      finish(null);
+    }
+  });
+
+  return codexRefreshInFlight;
+}
+
+/**
+ * Zero-token live Claude Code auth & subscription rate-limit probe.
+ * Checks `claude auth status` first (50ms); only opens a short-lived statusLine PTY if signed in.
+ */
+function refreshClaudeQuotaLive(homeDir = os.homedir()) {
+  if (claudeRefreshInFlight) return claudeRefreshInFlight;
+  const paths = getPaths(homeDir);
+
+  claudeRefreshInFlight = new Promise((resolve) => {
+    const env = {
+      ...process.env,
+      HOME: homeDir,
+      PATH: `${path.join(homeDir, '.local', 'bin')}:/usr/local/bin:/usr/bin:/bin:${
+        process.env.PATH || ''
+      }`,
+    };
+
+    let authChild;
+    try {
+      authChild = spawn('claude', ['auth', 'status'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env,
+      });
+    } catch {
+      claudeRefreshInFlight = null;
+      resolve(null);
+      return;
+    }
+
+    let authOut = '';
+    const authTimer = setTimeout(() => {
+      try {
+        authChild.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }, 2500);
+
+    authChild.stdout.setEncoding('utf8');
+    authChild.stdout.on('data', (c) => {
+      if (authOut.length < 16384) authOut += c;
+    });
+
+    authChild.on('error', () => {
+      clearTimeout(authTimer);
+      claudeRefreshInFlight = null;
+      resolve(null);
+    });
+
+    authChild.on('close', () => {
+      clearTimeout(authTimer);
+      let authJson = null;
+      const braceStart = authOut.indexOf('{');
+      const braceEnd = authOut.lastIndexOf('}');
+      if (braceStart !== -1 && braceEnd > braceStart) {
+        try {
+          authJson = JSON.parse(authOut.slice(braceStart, braceEnd + 1));
+        } catch {
+          authJson = null;
+        }
+      }
+
+      if (!authJson || !authJson.loggedIn) {
+        const record = {
+          updatedAtMs: Date.now(),
+          loggedIn: false,
+          authMethod: (authJson && authJson.authMethod) || 'none',
+          rateLimits: null,
+        };
+        try {
+          writeAtomicJsonFile(paths.claudeQuotaFile, record);
+        } catch {
+          // ignore
+        }
+        claudeRefreshInFlight = null;
+        resolve(record);
+        return;
+      }
+
+      // Signed in: capture statusLine rate_limits via short-lived PTY without sending any LLM message
+      const statusDumpFile = path.join(paths.telemetryDir, 'claude-statusline-raw.json');
+      const pyProbe = `
+import os, sys, pty, time, json, select, signal, fcntl, termios, struct, re
+
+dump_file = sys.argv[1]
+home_dir = sys.argv[2]
+if os.path.exists(dump_file):
+    try: os.remove(dump_file)
+    except Exception: pass
+
+trusted_dir = home_dir
+cj_path = os.path.join(home_dir, ".claude.json")
+if os.path.exists(cj_path):
+    try:
+        cj = json.load(open(cj_path))
+        for p, meta in (cj.get("projects") or {}).items():
+            if isinstance(meta, dict) and meta.get("hasTrustDialogAccepted") and os.path.isdir(p):
+                trusted_dir = p
+                break
+    except Exception:
+        pass
+
+settings = json.dumps({"statusLine": {"type": "command", "command": f"cat > {dump_file}"}})
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = "xterm-256color"
+    try:
+        os.chdir(trusted_dir)
+        os.execvp("claude", ["claude", "--settings", settings])
+    except Exception:
+        os._exit(1)
+
+try:
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
+except Exception:
+    pass
+
+end = time.time() + 3.6
+while time.time() < end:
+    if os.path.exists(dump_file) and os.path.getsize(dump_file) > 20:
+        break
+    r, _, _ = select.select([fd], [], [], 0.1)
+    if fd in r:
+        try:
+            if not os.read(fd, 8192): break
+        except OSError:
+            break
+
+try: os.kill(pid, signal.SIGTERM)
+except Exception: pass
+try: os.close(fd)
+except Exception: pass
+
+if os.path.exists(dump_file):
+    try:
+        d = json.load(open(dump_file))
+        tp = d.get("transcript_path")
+        if tp and os.path.exists(tp) and os.path.getsize(tp) == 0:
+            os.remove(tp)
+    except Exception:
+        pass
+`;
+      const pChild = spawn('python3', ['-c', pyProbe, statusDumpFile, homeDir], {
+        stdio: 'ignore',
+        env,
+      });
+      const pTimer = setTimeout(() => {
+        try {
+          pChild.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+      }, 5500);
+      pChild.on('close', () => {
+        clearTimeout(pTimer);
+        let rawSl = null;
+        try {
+          if (fs.existsSync(statusDumpFile)) {
+            rawSl = JSON.parse(fs.readFileSync(statusDumpFile, 'utf8'));
+            if (
+              rawSl &&
+              rawSl.transcript_path &&
+              fs.existsSync(rawSl.transcript_path) &&
+              fs.statSync(rawSl.transcript_path).size === 0
+            ) {
+              fs.unlinkSync(rawSl.transcript_path);
+            }
+          }
+        } catch {
+          rawSl = null;
+        }
+        const record = {
+          updatedAtMs: Date.now(),
+          loggedIn: true,
+          authMethod: authJson.authMethod || 'oauth',
+          planTier: authJson.subscriptionType
+            ? `Claude ${String(authJson.subscriptionType).toUpperCase()}`
+            : 'Claude Code',
+          rateLimits: (rawSl && rawSl.rate_limits) || null,
+        };
+        try {
+          writeAtomicJsonFile(paths.claudeQuotaFile, record);
+        } catch {
+          // ignore
+        }
+        claudeRefreshInFlight = null;
+        resolve(record);
+      });
+      pChild.on('error', () => {
+        clearTimeout(pTimer);
+        claudeRefreshInFlight = null;
+        resolve(null);
+      });
+    });
+  });
+
+  return claudeRefreshInFlight;
+}
+
+/**
+ * Probes all active/installed CLI services (Antigravity, OpenAI Codex, Claude Code) in parallel,
+ * records the hourly probe timestamp, evaluates reset & <24h unused-allowance notifications,
+ * and returns `{ snapshot, newAlerts }`.
+ */
+function refreshAllServicesQuotaLive(homeDir = os.homedir(), opts = {}) {
+  if (allServicesRefreshInFlight) return allServicesRefreshInFlight;
+
+  allServicesRefreshInFlight = (async () => {
+    try {
+      await Promise.allSettled([
+        refreshAntigravityQuotaLive(homeDir),
+        refreshCodexQuotaLive(homeDir),
+        refreshClaudeQuotaLive(homeDir),
+      ]);
+      const nowMs = Date.now();
+      const rawSnap = computeAllowanceSnapshot(homeDir, nowMs);
+      const { triggeredAlerts } = evaluateAndPersistQuotaAlerts(homeDir, rawSnap, nowMs, {
+        ...opts,
+        markHourlyProbe: true,
+      });
+      const snapshot = computeAllowanceSnapshot(homeDir, Date.now());
+      return { snapshot, newAlerts: triggeredAlerts };
+    } finally {
+      allServicesRefreshInFlight = null;
+    }
+  })();
+
+  return allServicesRefreshInFlight;
+}
+
 module.exports = {
+  HOURLY_QUOTA_PROBE_MS,
+  SIGNIFICANT_UNTOUCHED_PCT_DEFAULT,
   getPaths,
   ensureAntigravityStatuslineHook,
   computeAllowanceSnapshot,
+  collectServiceQuotaWindows,
+  evaluateQuotaAlerts,
+  evaluateAndPersistQuotaAlerts,
   refreshAntigravityQuotaLive,
+  refreshCodexQuotaLive,
+  refreshClaudeQuotaLive,
+  refreshAllServicesQuotaLive,
 };

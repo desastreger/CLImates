@@ -1670,20 +1670,113 @@
     return box;
   }
 
+  // Persistent optimistic selection state for interactive CLI question cards across transcript re-renders
+  const questionSelectionState = new Map(); // "${sessionId}::${questionKey}" -> { indices: Set<number>, submittedAt: number }
+
   function buildQuestionsInteractiveDom(questionTool, ctx) {
     const wrap = document.createElement('div');
     wrap.className = 'rt-question-card';
+    const sessionKey = (ctx && ctx.sessionId) || 'session';
 
-    for (const q of questionTool.questions || []) {
+    (questionTool.questions || []).forEach((q, qIdx) => {
       const qBlock = document.createElement('div');
       qBlock.className = 'rt-q-item';
+      const stateKey = `${sessionKey}::${q.question || qIdx}`;
+      const isMulti = Boolean(q.multiSelect);
 
-      if (q.question) {
-        const qTitle = document.createElement('div');
-        qTitle.className = 'rt-q-prompt';
-        qTitle.textContent = `❓ ${q.question}`;
-        qBlock.appendChild(qTitle);
+      if (q.answered && questionSelectionState.has(stateKey)) {
+        // Keep cache aligned once CLI confirms ground-truth answer
+        if (Array.isArray(q.selectedOptionIndices) && q.selectedOptionIndices.length > 0) {
+          questionSelectionState.set(stateKey, {
+            indices: new Set(q.selectedOptionIndices),
+            submittedAt: 0,
+            confirmed: true,
+          });
+        }
       }
+
+      const headerRow = document.createElement('div');
+      headerRow.className = 'rt-q-header';
+
+      const qTitle = document.createElement('div');
+      qTitle.className = 'rt-q-prompt';
+      qTitle.textContent = `❓ ${q.question || 'Select an option'}`;
+      headerRow.appendChild(qTitle);
+
+      const statusPill = document.createElement('span');
+      statusPill.className = 'rt-q-status-pill';
+      headerRow.appendChild(statusPill);
+      qBlock.appendChild(headerRow);
+
+      const btnRefs = [];
+
+      const syncVisualSelection = (animateIdx = -1) => {
+        const local = questionSelectionState.get(stateKey);
+        const confirmedSet = new Set(
+          Array.isArray(q.selectedOptionIndices) ? q.selectedOptionIndices : []
+        );
+        const activeSet =
+          confirmedSet.size > 0
+            ? confirmedSet
+            : local && local.indices instanceof Set
+              ? local.indices
+              : new Set();
+        const isAnswered = Boolean(q.answered);
+        const hasChoice = isAnswered || activeSet.size > 0;
+
+        qBlock.classList.toggle('has-selection', hasChoice);
+        qBlock.classList.toggle('is-answered', isAnswered);
+
+        if (isAnswered) {
+          statusPill.className = 'rt-q-status-pill is-confirmed';
+          const nums = Array.from(activeSet)
+            .sort((a, b) => a - b)
+            .map((i) => `#${i + 1}`)
+            .join(', ');
+          statusPill.textContent = nums ? `✓ Answered (${nums})` : '✓ Answered';
+        } else if (activeSet.size > 0) {
+          statusPill.className = 'rt-q-status-pill is-submitted';
+          const nums = Array.from(activeSet)
+            .sort((a, b) => a - b)
+            .map((i) => `#${i + 1}`)
+            .join(', ');
+          statusPill.textContent =
+            isMulti && !(local && local.submitted)
+              ? `Selected ${nums}`
+              : `✓ Choice ${nums} sent`;
+        } else {
+          statusPill.className = 'rt-q-status-pill';
+          statusPill.textContent = isMulti ? 'Select one or more' : 'Tap option to submit';
+        }
+
+        btnRefs.forEach(({ btn, numBadge, stateBadge, idx }) => {
+          const selected = activeSet.has(idx);
+          const confirmed = isAnswered && confirmedSet.has(idx);
+          btn.classList.toggle('is-selected', selected);
+          btn.classList.toggle('is-sent', selected);
+          btn.classList.toggle('is-confirmed', confirmed);
+          btn.classList.toggle('is-dimmed', hasChoice && !selected);
+          btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+
+          numBadge.textContent = selected ? `✓` : String(idx + 1);
+          if (confirmed) {
+            stateBadge.textContent = 'Answered';
+            stateBadge.className = 'rt-q-opt-badge is-confirmed';
+          } else if (selected) {
+            stateBadge.textContent = isMulti && !(local && local.submitted) ? 'Selected' : 'Sent ✓';
+            stateBadge.className = 'rt-q-opt-badge is-submitted';
+          } else {
+            stateBadge.textContent = '';
+            stateBadge.className = 'rt-q-opt-badge hidden';
+          }
+
+          if (animateIdx === idx) {
+            btn.classList.remove('just-submitted');
+            void btn.offsetWidth;
+            btn.classList.add('just-submitted');
+          }
+        });
+      };
 
       if (Array.isArray(q.options) && q.options.length > 0) {
         const optsWrap = document.createElement('div');
@@ -1701,21 +1794,75 @@
           labelSpan.className = 'rt-q-opt-text';
           labelSpan.textContent = optText;
 
-          btn.append(numBadge, labelSpan);
-          btn.title = `Send option ${idx + 1} to CLI`;
+          const stateBadge = document.createElement('span');
+          stateBadge.className = 'rt-q-opt-badge hidden';
+
+          btn.append(numBadge, labelSpan, stateBadge);
+          btn.title = `Submit option ${idx + 1} to CLI`;
           btn.addEventListener('click', () => {
-            if (ctx && typeof ctx.onSendInput === 'function') {
-              ctx.onSendInput(String(idx + 1), true);
-              btn.classList.add('is-sent');
+            if (!ctx || typeof ctx.onSendInput !== 'function') return;
+            if (isMulti) {
+              const prev = questionSelectionState.get(stateKey);
+              const nextSet =
+                prev && prev.indices instanceof Set ? new Set(prev.indices) : new Set();
+              if (nextSet.has(idx)) nextSet.delete(idx);
+              else nextSet.add(idx);
+              questionSelectionState.set(stateKey, {
+                indices: nextSet,
+                submittedAt: Date.now(),
+                submitted: false,
+              });
+              ctx.onSendInput(String(idx + 1), false, 'Return');
+              syncVisualSelection(idx);
+            } else {
+              questionSelectionState.set(stateKey, {
+                indices: new Set([idx]),
+                submittedAt: Date.now(),
+                submitted: true,
+              });
+              syncVisualSelection(idx);
+              ctx.onSendInput(String(idx + 1), true, 'Return');
             }
           });
+          btnRefs.push({ btn, numBadge, stateBadge, idx });
           optsWrap.appendChild(btn);
         });
         qBlock.appendChild(optsWrap);
+
+        if (isMulti && !q.answered) {
+          const confirmMultiBtn = document.createElement('button');
+          confirmMultiBtn.type = 'button';
+          confirmMultiBtn.className = 'rt-q-multi-submit-btn';
+          confirmMultiBtn.textContent = 'Submit Selected Options ↵';
+          confirmMultiBtn.addEventListener('click', () => {
+            if (!ctx || typeof ctx.onSendInput !== 'function') return;
+            const prev = questionSelectionState.get(stateKey);
+            questionSelectionState.set(stateKey, {
+              indices: prev && prev.indices instanceof Set ? prev.indices : new Set(),
+              submittedAt: Date.now(),
+              submitted: true,
+            });
+            syncVisualSelection();
+            ctx.onSendInput('', true, 'Return');
+          });
+          qBlock.appendChild(confirmMultiBtn);
+        }
       }
 
+      if (
+        q.answered &&
+        q.answerText &&
+        (!Array.isArray(q.selectedOptionIndices) || q.selectedOptionIndices.length === 0)
+      ) {
+        const customAns = document.createElement('div');
+        customAns.className = 'rt-q-custom-answer';
+        customAns.textContent = `✓ Answered: ${q.answerText}`;
+        qBlock.appendChild(customAns);
+      }
+
+      syncVisualSelection();
       wrap.appendChild(qBlock);
-    }
+    });
     return wrap;
   }
 
@@ -1836,19 +1983,34 @@
     return frag;
   }
 
-  function buildThinkingDom(thinkingText) {
-    if (!thinkingText) return null;
-    const details = document.createElement('details');
-    details.className = 'rt-thinking';
-    const sum = document.createElement('summary');
-    sum.className = 'rt-thinking-summary';
-    const preview = thinkingText.replace(/\s+/g, ' ').trim().slice(0, 72);
-    sum.textContent = `💭 Thought · ${preview}${thinkingText.length > 72 ? '…' : ''}`;
-    const body = document.createElement('div');
-    body.className = 'rt-thinking-body';
-    body.textContent = thinkingText;
-    details.append(sum, body);
-    return details;
+  function buildLiveWorkingIndicatorDom(summary) {
+    const row = document.createElement('div');
+    row.className = 'rt-live-working';
+    row.setAttribute('role', 'status');
+    row.setAttribute('aria-live', 'polite');
+
+    const dots = document.createElement('span');
+    dots.className = 'rt-working-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    dots.append(
+      document.createElement('span'),
+      document.createElement('span'),
+      document.createElement('span')
+    );
+
+    const reason = String((summary && summary.statusReason) || '');
+    const isThinking = !reason || /thinking|working/i.test(reason);
+
+    const label = document.createElement('span');
+    label.className = 'rt-working-label';
+    label.textContent = isThinking ? 'Thinking' : 'Working';
+
+    const sub = document.createElement('span');
+    sub.className = 'rt-working-sub';
+    sub.textContent = 'work in progress…';
+
+    row.append(dots, label, sub);
+    return row;
   }
 
   function buildFeedTurnCardDom(item, ctx) {
@@ -1879,11 +2041,6 @@
       header.appendChild(copyTurnBtn);
     }
     card.appendChild(header);
-
-    if (item.thinking) {
-      const th = buildThinkingDom(item.thinking);
-      if (th) card.appendChild(th);
-    }
 
     if (item.text) {
       const prose = document.createElement('div');
@@ -1983,10 +2140,19 @@
       containerEl.appendChild(histBtn);
     }
 
+    const isWorking = Boolean(
+      opts.isWorking ||
+        summary.isMidTurn ||
+        (summary.status === 'running' && summary.category !== 'server')
+    );
+
     // 3. Full Untruncated Conversation Feed
     if (feedItems.length > 0) {
       for (const item of feedItems) {
         containerEl.appendChild(buildFeedTurnCardDom(item, ctx));
+      }
+      if (isWorking) {
+        containerEl.appendChild(buildLiveWorkingIndicatorDom(summary));
       }
       return;
     }
@@ -2023,6 +2189,9 @@
       body.appendChild(p);
       card.append(head, body);
       containerEl.appendChild(card);
+    }
+    if (isWorking) {
+      containerEl.appendChild(buildLiveWorkingIndicatorDom(summary));
     }
   }
 

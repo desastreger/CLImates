@@ -1316,6 +1316,7 @@ class TailscaleRemoteServer {
             text: typeof msg.text === 'string' ? msg.text : '',
             key: typeof msg.key === 'string' ? msg.key : '',
             submit: msg.submit !== false,
+            submitKey: typeof msg.submitKey === 'string' ? msg.submitKey : '',
           });
           this._scheduleBurstFrames(id);
         }
@@ -1447,6 +1448,11 @@ class TailscaleRemoteServer {
   broadcastQuotaUpdate(quota) {
     if (!quota) return;
     this._broadcast({ type: 'quota:update', quota });
+  }
+
+  broadcastQuotaAlert(alert, quota = null) {
+    if (!alert) return;
+    this._broadcast({ type: 'quota:alert', alert, quota });
   }
 
   broadcastAttentionAlert(alert) {

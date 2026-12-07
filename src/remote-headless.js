@@ -10,10 +10,12 @@ const { inspectTerminalProcess } = require('./proc-inspector');
 const { TerminalStatusTracker } = require('./status-engine');
 const { inspectMainCliForShell } = require('./cli-intelligence');
 const {
+  HOURLY_QUOTA_PROBE_MS,
   getPaths: getQuotaPaths,
   ensureAntigravityStatuslineHook,
   computeAllowanceSnapshot,
-  refreshAntigravityQuotaLive,
+  evaluateAndPersistQuotaAlerts,
+  refreshAllServicesQuotaLive,
 } = require('./quota-tracker');
 const {
   pollExternalTerminals,
@@ -112,6 +114,7 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
   let extPollTimer = null;
   let extPollInFlight = false;
   let quotaPollTimer = null;
+  let quotaHourlyTimer = null;
   let quotaFsWatcher = null;
   let latestQuotaSnapshot = null;
   let lastQuotaSig = '';
@@ -423,10 +426,15 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     getPresets: () => presets,
     getQuota: () => latestQuotaSnapshot || syncQuotaOnce({ forceEmit: false }),
     refreshQuota: async () => {
-      const snap = await refreshAntigravityQuotaLive();
-      latestQuotaSnapshot = snap;
-      if (remoteServer) remoteServer.broadcastQuotaUpdate(snap);
-      return snap;
+      const { snapshot, newAlerts } = await refreshAllServicesQuotaLive();
+      latestQuotaSnapshot = snapshot;
+      if (remoteServer) {
+        remoteServer.broadcastQuotaUpdate(snapshot);
+        for (const alert of newAlerts || []) {
+          remoteServer.broadcastQuotaAlert(alert, snapshot);
+        }
+      }
+      return snapshot;
     },
     scanExternal: async () => syncExternalOnce({ silentInitial: true }),
     spawnOsTerminal: async (opts = {}) => {
@@ -545,11 +553,23 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
       }
       syncExternalOnce({ silentInitial: true });
     },
-    sendExternalInput: async (id, { type = 'text', text = '', key = '', submit = true } = {}) => {
+    sendExternalInput: async (
+      id,
+      { type = 'text', text = '', key = '', submit = true, submitKey = '' } = {}
+    ) => {
       const rec = externalTerminals.get(id);
       if (!rec || !rec.summary || !rec.summary.xid) return false;
       if (key && !SAFE_X11_KEYS.has(key)) return false;
       acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
+      const trimmed = String(text || '').trim();
+      const isAntigravity =
+        rec.summary.cliBrand === 'antigravity' || rec.summary.fgCommand === 'agy';
+      const resolvedSubmitKey =
+        submitKey === 'Return' || submitKey === 'alt+m'
+          ? submitKey
+          : isAntigravity && trimmed && !/^[yn]$/i.test(trimmed)
+            ? 'alt+m'
+            : 'Return';
       if (key || type === 'key') {
         const ok = sendX11Bridge({
           type: 'key',
@@ -568,6 +588,7 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
           returnXid: 0,
           text: String(text || '').slice(0, 32768),
           submit: Boolean(submit),
+          submitKey: resolvedSubmitKey,
           keepReturnOnTop: false,
         });
         setTimeout(() => syncExternalOnce({ silentInitial: true }), 520);
@@ -596,9 +617,14 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     onRemoteFocus: (id) => {
       focusedTerminalId = id;
       const entry = terminals.get(id);
-      if (entry && entry.tracker.status === 'completed') {
+      if (entry && entry.tracker.needsAttention) {
         entry.tracker.acknowledge();
-        emitNativeStatusIfChanged(entry);
+        emitNativeStatusIfChanged(entry, true);
+      }
+      const ext = externalTerminals.get(id);
+      if (ext && ext.summary && ext.summary.needsAttention) {
+        acknowledgeExternalTerminal(id, ext.summary.stepCursor || 999999999);
+        syncExternalOnce({ silentInitial: true });
       }
     },
   };
@@ -675,6 +701,35 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     syncQuotaOnce({ forceEmit: false });
   }, 5000);
 
+  const runHeadlessQuotaProbe = async () => {
+    try {
+      const { snapshot, newAlerts } = await refreshAllServicesQuotaLive();
+      latestQuotaSnapshot = snapshot;
+      if (remoteServer && remoteServer.running) {
+        remoteServer.broadcastQuotaUpdate(snapshot);
+        for (const alert of newAlerts || []) {
+          remoteServer.broadcastQuotaAlert(alert, snapshot);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  quotaHourlyTimer = setInterval(runHeadlessQuotaProbe, HOURLY_QUOTA_PROBE_MS);
+  if (
+    !process.env.CLIMATES_CONFIG_DIR ||
+    !process.env.CLIMATES_CONFIG_DIR.startsWith(os.tmpdir())
+  ) {
+    const cur = latestQuotaSnapshot;
+    const lastMs = (cur && cur.hourlyProbe && cur.hourlyProbe.lastProbeAtMs) || 0;
+    if (!lastMs || Date.now() - lastMs > 55 * 60 * 1000) {
+      runHeadlessQuotaProbe();
+    } else {
+      evaluateAndPersistQuotaAlerts(undefined, cur);
+    }
+  }
+
   try {
     const { telemetryDir } = getQuotaPaths();
     fs.mkdirSync(telemetryDir, { recursive: true });
@@ -735,6 +790,7 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     if (procPollTimer) clearInterval(procPollTimer);
     if (extPollTimer) clearInterval(extPollTimer);
     if (quotaPollTimer) clearInterval(quotaPollTimer);
+    if (quotaHourlyTimer) clearInterval(quotaHourlyTimer);
     if (quotaFsWatcher) {
       try {
         quotaFsWatcher.close();

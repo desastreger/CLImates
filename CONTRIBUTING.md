@@ -12,13 +12,13 @@ If you use **Codex/GPT, Claude Code, or another AI CLI**, here are the exact fil
    - `classifyMainCliProcess(pid, commHint)`: Detects which AI CLI binary is running inside a shell tree.
    - `analyzeCodexSession(pid, cwd, activeChildCount)`: Matches open sessions in `~/.codex/sessions/YYYY/MM/DD/*.jsonl`, extracts active tool calls / approval states / turn completion, and builds a safe shell-quoted `resumeCommand`.
    - `analyzeClaudeSession(pid, cwd, activeChildCount)`: Matches sessions in `~/.claude/projects/<encoded-cwd>/*.jsonl`, detects `tool_use` / `AskUserQuestion` / `ExitPlanMode` / `end_turn`, and builds a safe `claude --resume` command.
-   - **Adding a new CLI**: Add a branch in `classifyMainCliProcess` + `inspectMainCliForShell` returning `{ cliBrand, cliLabel, cliShort, sessionId, modelName, modelShort, contextTokens, contextPct, phase, reason, stepCursor, mtimeMs, previewLine, feed, resumeCommand }`.
+   - **Adding a new CLI**: Add a branch in `classifyMainCliProcess` + `inspectMainCliForShell` returning `{ cliBrand, cliLabel, cliShort, sessionId, modelName, modelShort, contextTokens, contextPct, phase, reason, stepCursor, mtimeMs, previewLine, feed, resumeCommand }` (supported `phase` values include `'idle_start'`, `'thinking'`, `'tool_running'`, `'question'`, `'approval'`, `'turn_done'`, `'scheduled'`, `'error'`, and `'aborted'`).
 
 2. **[`src/status-engine.js`](src/status-engine.js)** — **Live PTY Output & TUI Prompt Heuristics**
    - `PROMPT_RULES`: Regex patterns that detect interactive TUI approval prompts, `[y/N]` confirmations, and auth prompts directly from terminal output.
 
-3. **[`src/quota-tracker.js`](src/quota-tracker.js)** — **Usage & Rate-Limit Readers**
-   - Optional local log/session usage readers (`readLatestCodexQuota`, `readRecentClaudeUsage`) for the allowance drawer.
+3. **[`src/quota-tracker.js`](src/quota-tracker.js)** — **Hourly Zero-Token Quota Probers & Alert Evaluator**
+   - Zero-token hourly backend probers (`refreshAntigravityQuotaLive`, `refreshCodexQuotaLive` via `codex app-server`, `refreshClaudeQuotaLive` via `claude auth status` + `statusLine`), local usage readers (`readLatestCodexQuota`, `readRecentClaudeUsage`), and `evaluateQuotaAlerts` for limit-reset and `< 24h` unused-allowance notifications.
 
 ## Security Guidelines for Contributors
 

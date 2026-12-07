@@ -1671,12 +1671,170 @@
   }
 
   // Persistent optimistic selection state for interactive CLI question cards across transcript re-renders
-  const questionSelectionState = new Map(); // "${sessionId}::${questionKey}" -> { indices: Set<number>, submittedAt: number }
+  const questionSelectionState = new Map(); // "${sessionId}::${questionKey}" -> { indices: Set<number>, customText?: string, skipped?: boolean, writeInOpen?: boolean, writeInDraft?: string, submittedAt: number, submitted?: boolean }
+
+  function computeWriteInLeadPayload(optionsCount) {
+    const count = Math.max(0, Number(optionsCount) || 0);
+    const writeInNum = count + 1;
+    if (writeInNum >= 1 && writeInNum <= 9) {
+      return { leadChoice: String(writeInNum), leadKeys: [] };
+    }
+    return {
+      leadChoice: '',
+      leadKeys: [...Array(count).fill('Down'), 'Return'],
+    };
+  }
+
+  function findActivePendingQuestion(sessionId, summary) {
+    const s = summary || {};
+    const isWaitingOnQuestion =
+      s.phase === 'question' || /question waiting/i.test(String(s.statusReason || ''));
+    if (!isWaitingOnQuestion) return null;
+    const feed = Array.isArray(s.feed) ? s.feed : [];
+    for (let fIdx = feed.length - 1; fIdx >= 0; fIdx--) {
+      const item = feed[fIdx];
+      if (!item || !Array.isArray(item.tools)) continue;
+      for (let tIdx = item.tools.length - 1; tIdx >= 0; tIdx--) {
+        const tool = item.tools[tIdx];
+        if (!tool || tool.kind !== 'question' || !Array.isArray(tool.questions)) continue;
+        const qs = tool.questions;
+        const sessionKey = sessionId || s.id || 'session';
+        const activeIdx = qs.findIndex((q, qIdx) => {
+          if (q.answered) return false;
+          const local = questionSelectionState.get(`${sessionKey}::${q.question || qIdx}`);
+          return !(local && local.submitted);
+        });
+        if (activeIdx !== -1) {
+          return {
+            sessionKey,
+            tool,
+            questions: qs,
+            question: qs[activeIdx],
+            qIdx: activeIdx,
+            totalQs: qs.length,
+            stateKey: `${sessionKey}::${qs[activeIdx].question || activeIdx}`,
+          };
+        }
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * If a structured CLI question is actively waiting and the user types an answer
+   * (or option digit / "skip") into the bottom Studio composer, route it cleanly
+   * into the active question's Write-in / Choice / Skip slot.
+   */
+  function resolvePendingQuestionComposerIntercept(sessionId, summary, rawText) {
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) return null;
+    // Allow explicit slash commands (except /skip) to pass through untouched
+    if (/^\/[a-zA-Z0-9_-]+/.test(trimmed) && !/^\/skip$/i.test(trimmed)) {
+      return null;
+    }
+    const pending = findActivePendingQuestion(sessionId, summary);
+    if (!pending) return null;
+
+    const { question: q, qIdx, totalQs, stateKey } = pending;
+    const isIntermediate = qIdx < totalQs - 1;
+    const opts = Array.isArray(q.options) ? q.options : [];
+    const isAgy = Boolean(
+      summary && (summary.cliBrand === 'antigravity' || summary.fgCommand === 'agy')
+    );
+
+    if (/^(?:skip|\/skip)$/i.test(trimmed)) {
+      questionSelectionState.set(stateKey, {
+        indices: new Set(),
+        skipped: true,
+        customText: '',
+        writeInOpen: false,
+        writeInDraft: '',
+        submittedAt: Date.now(),
+        submitted: true,
+      });
+      return {
+        handled: true,
+        rawKey: 'Escape',
+        repeatCount: 1,
+        isIntermediateQuestion: isIntermediate,
+        triggersTurnResume: !isIntermediate,
+      };
+    }
+
+    if (!q.multiSelect && /^\d+$/.test(trimmed)) {
+      const choiceNum = Number(trimmed);
+      if (choiceNum >= 1 && choiceNum <= opts.length) {
+        questionSelectionState.set(stateKey, {
+          indices: new Set([choiceNum - 1]),
+          skipped: false,
+          customText: '',
+          writeInOpen: false,
+          writeInDraft: '',
+          submittedAt: Date.now(),
+          submitted: true,
+        });
+        if (isAgy && choiceNum <= 9) {
+          return {
+            handled: true,
+            text: String(choiceNum),
+            submit: false,
+            submitKey: 'Return',
+            isIntermediateQuestion: isIntermediate,
+            triggersTurnResume: !isIntermediate,
+          };
+        }
+        if (isAgy && choiceNum > 9) {
+          return {
+            handled: true,
+            text: '',
+            submit: true,
+            submitKey: 'Return',
+            leadKeys: Array(choiceNum - 1).fill('Down'),
+            isIntermediateQuestion: isIntermediate,
+            triggersTurnResume: !isIntermediate,
+          };
+        }
+        return {
+          handled: true,
+          text: String(choiceNum),
+          submit: true,
+          submitKey: 'Return',
+          isIntermediateQuestion: isIntermediate,
+          triggersTurnResume: !isIntermediate,
+        };
+      }
+    }
+
+    // Free-form custom answer -> route via Write-in (Option N + 1)
+    const { leadChoice, leadKeys } = computeWriteInLeadPayload(opts.length);
+    questionSelectionState.set(stateKey, {
+      indices: new Set(),
+      skipped: false,
+      customText: trimmed,
+      writeInOpen: false,
+      writeInDraft: '',
+      submittedAt: Date.now(),
+      submitted: true,
+    });
+    return {
+      handled: true,
+      text: trimmed,
+      submit: true,
+      submitKey: 'Return',
+      leadChoice,
+      leadKeys,
+      isIntermediateQuestion: isIntermediate,
+      triggersTurnResume: !isIntermediate,
+    };
+  }
 
   function buildQuestionsInteractiveDom(questionTool, ctx) {
     const wrap = document.createElement('div');
     wrap.className = 'rt-question-card';
     const sessionKey = (ctx && ctx.sessionId) || 'session';
+    const summary = (ctx && ctx.summary) || {};
+    const isAgy = Boolean(summary.cliBrand === 'antigravity' || summary.fgCommand === 'agy');
     const questions = Array.isArray(questionTool.questions) ? questionTool.questions : [];
     const totalQs = questions.length;
 
@@ -1694,9 +1852,22 @@
       // Sync cache when ground-truth transcript answers arrive
       questions.forEach((q, qIdx) => {
         const stateKey = getStateKey(q, qIdx);
-        if (q.answered && Array.isArray(q.selectedOptionIndices) && q.selectedOptionIndices.length > 0) {
+        if (q.answered) {
+          const isSkipped = Boolean(
+            q.skipped || /^user skipped$/i.test(String(q.answerText || '').trim())
+          );
+          const hasSelectedOpts =
+            !isSkipped &&
+            Array.isArray(q.selectedOptionIndices) &&
+            q.selectedOptionIndices.length > 0;
+          const customAns =
+            !isSkipped && !hasSelectedOpts && q.answerText ? String(q.answerText).trim() : '';
           questionSelectionState.set(stateKey, {
-            indices: new Set(q.selectedOptionIndices),
+            indices: new Set(hasSelectedOpts ? q.selectedOptionIndices : []),
+            skipped: isSkipped,
+            customText: customAns,
+            writeInOpen: false,
+            writeInDraft: '',
             submittedAt: 0,
             submitted: true,
             confirmed: true,
@@ -1708,13 +1879,20 @@
       const activeWizardIdx = allDone
         ? -1
         : questions.findIndex((q, idx) => !isQuestionLocallyOrConfirmedDone(q, idx));
+      const remainingUnansweredCount = questions.filter(
+        (q, idx) => !isQuestionLocallyOrConfirmedDone(q, idx)
+      ).length;
 
       questions.forEach((q, qIdx) => {
         const stateKey = getStateKey(q, qIdx);
         const isMulti = Boolean(q.multiSelect);
         const local = questionSelectionState.get(stateKey);
+        const confirmedSkipped = Boolean(
+          q.skipped || (q.answered && /^user skipped$/i.test(String(q.answerText || '').trim()))
+        );
+        const isSkipped = Boolean(confirmedSkipped || (local && local.skipped));
         const confirmedSet = new Set(
-          Array.isArray(q.selectedOptionIndices) ? q.selectedOptionIndices : []
+          !confirmedSkipped && Array.isArray(q.selectedOptionIndices) ? q.selectedOptionIndices : []
         );
         const activeSet =
           confirmedSet.size > 0
@@ -1722,23 +1900,35 @@
             : local && local.indices instanceof Set
               ? local.indices
               : new Set();
+        const customAnswerText =
+          !isSkipped && confirmedSet.size === 0 && q.answered && q.answerText
+            ? String(q.answerText).trim()
+            : local && local.customText
+              ? String(local.customText).trim()
+              : '';
 
         // In multi-question mode while still answering, show one active question at a time:
-        // earlier answered questions collapse into crisp green summary rows; later pending questions wait their turn.
+        // earlier answered/skipped questions collapse into crisp summary rows; later pending questions wait their turn.
         if (!allDone && totalQs > 1) {
           if (qIdx < activeWizardIdx) {
             const doneRow = document.createElement('div');
-            doneRow.className = 'rt-q-wizard-done-row';
+            doneRow.className = `rt-q-wizard-done-row${isSkipped ? ' is-skipped' : ''}`;
             const badge = document.createElement('span');
-            badge.className = 'rt-q-status-pill is-confirmed';
-            badge.textContent = `✓ Q${qIdx + 1} Answered`;
+            badge.className = `rt-q-status-pill ${isSkipped ? 'is-skipped' : 'is-confirmed'}`;
+            badge.textContent = isSkipped
+              ? `⏭ Q${qIdx + 1} Skipped`
+              : customAnswerText
+                ? `✓ Q${qIdx + 1} Custom`
+                : `✓ Q${qIdx + 1} Answered`;
             const summaryTxt = document.createElement('span');
             summaryTxt.className = 'rt-q-wizard-done-text';
             const chosenLabels = Array.from(activeSet)
               .sort((a, b) => a - b)
               .map((i) => (q.options && q.options[i]) || `#${i + 1}`)
               .join(', ');
-            summaryTxt.textContent = chosenLabels || q.answerText || q.question || '';
+            summaryTxt.textContent = isSkipped
+              ? q.question || 'Skipped'
+              : customAnswerText || chosenLabels || q.answerText || q.question || '';
             doneRow.append(badge, summaryTxt);
             wrap.appendChild(doneRow);
             return;
@@ -1756,20 +1946,96 @@
 
         const qTitle = document.createElement('div');
         qTitle.className = 'rt-q-prompt';
-        const stepPrefix =
-          totalQs > 1 && !allDone ? `(${qIdx + 1}/${totalQs}) ` : '';
-        qTitle.textContent = `❓ ${stepPrefix}${q.question || 'Select an option'}`;
+        const stepPrefix = totalQs > 1 && !allDone ? `(${qIdx + 1}/${totalQs}) ` : '';
+        const multiSuffix =
+          isMulti && !/select all/i.test(String(q.question || ''))
+            ? ' (select all that apply)'
+            : '';
+        qTitle.textContent = `❓ ${stepPrefix}${q.question || 'Select an option'}${multiSuffix}`;
         headerRow.appendChild(qTitle);
+
+        const headerActions = document.createElement('div');
+        headerActions.className = 'rt-q-header-actions';
 
         const statusPill = document.createElement('span');
         statusPill.className = 'rt-q-status-pill';
-        headerRow.appendChild(statusPill);
+        headerActions.appendChild(statusPill);
+
+        const isDoneNow = isQuestionLocallyOrConfirmedDone(q, qIdx);
+        const triggerSkipSingle = () => {
+          if (!ctx || typeof ctx.onSendInput !== 'function') return;
+          const isIntermediate = qIdx < totalQs - 1;
+          questionSelectionState.set(stateKey, {
+            indices: new Set(),
+            skipped: true,
+            customText: '',
+            writeInOpen: false,
+            writeInDraft: '',
+            submittedAt: Date.now(),
+            submitted: true,
+          });
+          ctx.onSendInput('', false, 'Return', {
+            rawKey: 'Escape',
+            repeatCount: 1,
+            isIntermediateQuestion: isIntermediate,
+            triggersTurnResume: !isIntermediate,
+          });
+          renderWizard();
+        };
+
+        const triggerSkipAllRemaining = () => {
+          if (!ctx || typeof ctx.onSendInput !== 'function') return;
+          let skippedCount = 0;
+          questions.forEach((rq, rqIdx) => {
+            if (!isQuestionLocallyOrConfirmedDone(rq, rqIdx)) {
+              skippedCount += 1;
+              questionSelectionState.set(getStateKey(rq, rqIdx), {
+                indices: new Set(),
+                skipped: true,
+                customText: '',
+                writeInOpen: false,
+                writeInDraft: '',
+                submittedAt: Date.now(),
+                submitted: true,
+              });
+            }
+          });
+          if (skippedCount > 0) {
+            ctx.onSendInput('', false, 'Return', {
+              rawKey: 'Escape',
+              repeatCount: skippedCount,
+              isIntermediateQuestion: false,
+              triggersTurnResume: true,
+            });
+          }
+          renderWizard();
+        };
+
+        if (!isDoneNow) {
+          const hdrSkipBtn = document.createElement('button');
+          hdrSkipBtn.type = 'button';
+          hdrSkipBtn.className = 'rt-q-skip-btn is-compact';
+          hdrSkipBtn.textContent = '⏭ Skip';
+          hdrSkipBtn.title = 'Skip this question (Esc)';
+          hdrSkipBtn.addEventListener('click', triggerSkipSingle);
+          headerActions.appendChild(hdrSkipBtn);
+        }
+
+        headerRow.appendChild(headerActions);
         qBlock.appendChild(headerRow);
 
         const btnRefs = [];
+        let writeInBtnRef = null;
 
         const syncVisualSelection = (animateIdx = -1) => {
           const curLocal = questionSelectionState.get(stateKey);
+          const curSkipped = Boolean(confirmedSkipped || (curLocal && curLocal.skipped));
+          const curCustom =
+            !curSkipped && confirmedSet.size === 0 && q.answered && q.answerText
+              ? String(q.answerText).trim()
+              : curLocal && curLocal.customText
+                ? String(curLocal.customText).trim()
+                : '';
           const curActiveSet =
             confirmedSet.size > 0
               ? confirmedSet
@@ -1777,18 +2043,29 @@
                 ? curLocal.indices
                 : new Set();
           const isSubmitted = Boolean(q.answered || (curLocal && curLocal.submitted));
-          const hasChoice = isSubmitted || curActiveSet.size > 0;
+          const writeInOpen = Boolean(!isSubmitted && curLocal && curLocal.writeInOpen);
+          const hasChoice = isSubmitted || curActiveSet.size > 0 || writeInOpen;
 
           qBlock.classList.toggle('has-selection', hasChoice);
-          qBlock.classList.toggle('is-answered', isSubmitted);
+          qBlock.classList.toggle('is-answered', isSubmitted && !curSkipped);
+          qBlock.classList.toggle('is-skipped', curSkipped);
 
-          if (isSubmitted) {
+          if (curSkipped) {
+            statusPill.className = 'rt-q-status-pill is-skipped';
+            statusPill.textContent = '⏭ Skipped';
+          } else if (isSubmitted && curCustom) {
+            statusPill.className = 'rt-q-status-pill is-confirmed';
+            statusPill.textContent = '✓ Answered (Custom)';
+          } else if (isSubmitted) {
             statusPill.className = 'rt-q-status-pill is-confirmed';
             const nums = Array.from(curActiveSet)
               .sort((a, b) => a - b)
               .map((i) => `#${i + 1}`)
               .join(', ');
             statusPill.textContent = nums ? `✓ Answered (${nums})` : '✓ Answered';
+          } else if (writeInOpen) {
+            statusPill.className = 'rt-q-status-pill is-submitted';
+            statusPill.textContent = '✎ Writing custom answer';
           } else if (curActiveSet.size > 0) {
             statusPill.className = 'rt-q-status-pill is-submitted';
             const nums = Array.from(curActiveSet)
@@ -1803,11 +2080,11 @@
                 ? `Question ${qIdx + 1} of ${totalQs}`
                 : isMulti
                   ? 'Select one or more'
-                  : 'Tap option to answer';
+                  : 'Choose, write, or skip';
           }
 
           btnRefs.forEach(({ btn, numBadge, stateBadge, idx }) => {
-            const selected = curActiveSet.has(idx);
+            const selected = !curSkipped && !curCustom && curActiveSet.has(idx);
             const confirmed = isSubmitted && selected;
             btn.classList.toggle('is-selected', selected);
             btn.classList.toggle('is-sent', selected);
@@ -1833,67 +2110,268 @@
               btn.classList.add('just-submitted');
             }
           });
+
+          if (writeInBtnRef) {
+            const isWriteSelected = Boolean(!curSkipped && (curCustom || writeInOpen));
+            const isWriteConfirmed = Boolean(isSubmitted && curCustom);
+            writeInBtnRef.btn.classList.toggle('is-selected', isWriteSelected);
+            writeInBtnRef.btn.classList.toggle('is-confirmed', isWriteConfirmed);
+            writeInBtnRef.btn.classList.toggle('is-dimmed', hasChoice && !isWriteSelected);
+            writeInBtnRef.numBadge.textContent = isWriteConfirmed
+              ? '✓'
+              : writeInOpen
+                ? '✎'
+                : String((q.options ? q.options.length : 0) + 1);
+            if (isWriteConfirmed) {
+              writeInBtnRef.labelSpan.textContent = `Custom answer: ${curCustom}`;
+              writeInBtnRef.stateBadge.textContent = 'Answered';
+              writeInBtnRef.stateBadge.className = 'rt-q-opt-badge is-confirmed';
+            } else {
+              writeInBtnRef.labelSpan.textContent = writeInOpen
+                ? '✎ Write instead — type your answer below'
+                : '✎ Write instead… (type your own custom response)';
+              writeInBtnRef.stateBadge.textContent = writeInOpen ? 'Editing' : 'Custom';
+              writeInBtnRef.stateBadge.className = writeInOpen
+                ? 'rt-q-opt-badge is-submitted'
+                : 'rt-q-opt-badge is-hint';
+            }
+          }
         };
 
-        if (Array.isArray(q.options) && q.options.length > 0) {
-          const optsWrap = document.createElement('div');
-          optsWrap.className = 'rt-q-options';
-          q.options.forEach((optText, idx) => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'rt-q-opt-btn';
+        const optsList = Array.isArray(q.options) ? q.options : [];
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'rt-q-options';
 
-            const numBadge = document.createElement('span');
-            numBadge.className = 'rt-q-opt-num';
-            numBadge.textContent = String(idx + 1);
+        optsList.forEach((optText, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'rt-q-opt-btn';
 
-            const labelSpan = document.createElement('span');
-            labelSpan.className = 'rt-q-opt-text';
-            labelSpan.textContent = optText;
+          const numBadge = document.createElement('span');
+          numBadge.className = 'rt-q-opt-num';
+          numBadge.textContent = String(idx + 1);
 
-            const stateBadge = document.createElement('span');
-            stateBadge.className = 'rt-q-opt-badge hidden';
+          const labelSpan = document.createElement('span');
+          labelSpan.className = 'rt-q-opt-text';
+          labelSpan.textContent = optText;
 
-            btn.append(numBadge, labelSpan, stateBadge);
-            btn.title = `Submit option ${idx + 1}`;
-            btn.addEventListener('click', () => {
-              if (!ctx || typeof ctx.onSendInput !== 'function') return;
-              const isIntermediate = qIdx < totalQs - 1;
-              if (isMulti) {
-                const prev = questionSelectionState.get(stateKey);
-                const nextSet =
-                  prev && prev.indices instanceof Set ? new Set(prev.indices) : new Set();
-                if (nextSet.has(idx)) nextSet.delete(idx);
-                else nextSet.add(idx);
-                questionSelectionState.set(stateKey, {
-                  indices: nextSet,
-                  submittedAt: Date.now(),
-                  submitted: false,
+          const stateBadge = document.createElement('span');
+          stateBadge.className = 'rt-q-opt-badge hidden';
+
+          btn.append(numBadge, labelSpan, stateBadge);
+          btn.title = `Submit option ${idx + 1}`;
+          btn.addEventListener('click', () => {
+            if (!ctx || typeof ctx.onSendInput !== 'function') return;
+            const isIntermediate = qIdx < totalQs - 1;
+            if (isMulti) {
+              const prev = questionSelectionState.get(stateKey);
+              const nextSet =
+                prev && prev.indices instanceof Set ? new Set(prev.indices) : new Set();
+              if (nextSet.has(idx)) nextSet.delete(idx);
+              else nextSet.add(idx);
+              questionSelectionState.set(stateKey, {
+                indices: nextSet,
+                skipped: false,
+                customText: '',
+                writeInOpen: false,
+                writeInDraft: (prev && prev.writeInDraft) || '',
+                submittedAt: Date.now(),
+                submitted: false,
+              });
+              ctx.onSendInput(String(idx + 1), false, 'Return', { isIntermediateQuestion: true });
+              syncVisualSelection(idx);
+            } else {
+              questionSelectionState.set(stateKey, {
+                indices: new Set([idx]),
+                skipped: false,
+                customText: '',
+                writeInOpen: false,
+                writeInDraft: '',
+                submittedAt: Date.now(),
+                submitted: true,
+              });
+              if (isAgy && idx + 1 <= 9) {
+                ctx.onSendInput(String(idx + 1), false, 'Return', {
+                  isIntermediateQuestion: isIntermediate,
+                  triggersTurnResume: !isIntermediate,
                 });
-                ctx.onSendInput(String(idx + 1), false, 'Return', { isIntermediateQuestion: true });
-                syncVisualSelection(idx);
+              } else if (isAgy && idx + 1 > 9) {
+                ctx.onSendInput('', true, 'Return', {
+                  leadKeys: Array(idx).fill('Down'),
+                  isIntermediateQuestion: isIntermediate,
+                  triggersTurnResume: !isIntermediate,
+                });
               } else {
-                questionSelectionState.set(stateKey, {
-                  indices: new Set([idx]),
-                  submittedAt: Date.now(),
-                  submitted: true,
-                });
                 ctx.onSendInput(String(idx + 1), true, 'Return', {
                   isIntermediateQuestion: isIntermediate,
+                  triggersTurnResume: !isIntermediate,
                 });
-                if (totalQs > 1 && isIntermediate) {
-                  renderWizard();
-                } else {
-                  syncVisualSelection(idx);
-                }
               }
-            });
-            btnRefs.push({ btn, numBadge, stateBadge, idx });
-            optsWrap.appendChild(btn);
+              if (totalQs > 1 && isIntermediate) {
+                renderWizard();
+              } else {
+                syncVisualSelection(idx);
+              }
+            }
           });
-          qBlock.appendChild(optsWrap);
+          btnRefs.push({ btn, numBadge, stateBadge, idx });
+          optsWrap.appendChild(btn);
+        });
 
-          if (isMulti && !isQuestionLocallyOrConfirmedDone(q, qIdx)) {
+        // Option (N + 1): "Write instead…" custom free-form response row
+        if (!isDoneNow || customAnswerText) {
+          const writeBtn = document.createElement('button');
+          writeBtn.type = 'button';
+          writeBtn.className = 'rt-q-opt-btn is-writein-opt';
+
+          const wNumBadge = document.createElement('span');
+          wNumBadge.className = 'rt-q-opt-num';
+          wNumBadge.textContent = String(optsList.length + 1);
+
+          const wLabelSpan = document.createElement('span');
+          wLabelSpan.className = 'rt-q-opt-text';
+          wLabelSpan.textContent = '✎ Write instead… (type your own custom response)';
+
+          const wStateBadge = document.createElement('span');
+          wStateBadge.className = 'rt-q-opt-badge is-hint';
+          wStateBadge.textContent = 'Custom';
+
+          writeBtn.append(wNumBadge, wLabelSpan, wStateBadge);
+          writeBtn.title = 'Write a custom free-form answer instead of picking a preset option';
+          if (!isDoneNow) {
+            writeBtn.addEventListener('click', () => {
+              const prev = questionSelectionState.get(stateKey) || {};
+              const nextOpen = !prev.writeInOpen;
+              questionSelectionState.set(stateKey, {
+                indices: prev.indices instanceof Set ? prev.indices : new Set(),
+                skipped: false,
+                customText: '',
+                writeInOpen: nextOpen,
+                writeInDraft: prev.writeInDraft || '',
+                submittedAt: prev.submittedAt || 0,
+                submitted: false,
+              });
+              renderWizard();
+            });
+          }
+          writeInBtnRef = {
+            btn: writeBtn,
+            numBadge: wNumBadge,
+            labelSpan: wLabelSpan,
+            stateBadge: wStateBadge,
+          };
+          optsWrap.appendChild(writeBtn);
+        }
+
+        if (optsWrap.childNodes.length > 0) {
+          qBlock.appendChild(optsWrap);
+        }
+
+        // Inline Write-in Composer (when user clicked "Write instead…")
+        const curStateForEditor = questionSelectionState.get(stateKey);
+        if (!isDoneNow && curStateForEditor && curStateForEditor.writeInOpen) {
+          const writeBox = document.createElement('div');
+          writeBox.className = 'rt-q-writein-box';
+
+          const writeInput = document.createElement('textarea');
+          writeInput.className = 'rt-q-writein-input';
+          writeInput.rows = 2;
+          writeInput.placeholder =
+            'Type your custom answer… (Enter submits · Shift+Enter newline · Esc cancels)';
+          writeInput.value = curStateForEditor.writeInDraft || '';
+
+          const submitCustomWriteIn = () => {
+            if (!ctx || typeof ctx.onSendInput !== 'function') return;
+            const customVal = writeInput.value.trim();
+            if (!customVal) {
+              writeInput.focus();
+              return;
+            }
+            const isIntermediate = qIdx < totalQs - 1;
+            const { leadChoice, leadKeys } = computeWriteInLeadPayload(optsList.length);
+            questionSelectionState.set(stateKey, {
+              indices: new Set(),
+              skipped: false,
+              customText: customVal,
+              writeInOpen: false,
+              writeInDraft: '',
+              submittedAt: Date.now(),
+              submitted: true,
+            });
+            ctx.onSendInput(customVal, true, 'Return', {
+              leadChoice,
+              leadKeys,
+              isIntermediateQuestion: isIntermediate,
+              triggersTurnResume: !isIntermediate,
+            });
+            renderWizard();
+          };
+
+          const cancelCustomWriteIn = () => {
+            const prev = questionSelectionState.get(stateKey) || {};
+            questionSelectionState.set(stateKey, {
+              ...prev,
+              writeInOpen: false,
+            });
+            renderWizard();
+          };
+
+          writeInput.addEventListener('input', () => {
+            const prev = questionSelectionState.get(stateKey) || {};
+            prev.writeInDraft = writeInput.value;
+            questionSelectionState.set(stateKey, prev);
+          });
+
+          writeInput.addEventListener('keydown', (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              e.stopPropagation();
+              submitCustomWriteIn();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              cancelCustomWriteIn();
+            }
+          });
+
+          const writeActions = document.createElement('div');
+          writeActions.className = 'rt-q-writein-actions';
+
+          const btnCancelWrite = document.createElement('button');
+          btnCancelWrite.type = 'button';
+          btnCancelWrite.className = 'rt-q-skip-btn';
+          btnCancelWrite.textContent = 'Cancel';
+          btnCancelWrite.addEventListener('click', cancelCustomWriteIn);
+
+          const btnSubmitWrite = document.createElement('button');
+          btnSubmitWrite.type = 'button';
+          btnSubmitWrite.className = 'rt-q-multi-submit-btn';
+          btnSubmitWrite.textContent =
+            qIdx < totalQs - 1 ? 'Send & Next Question →' : 'Send Answer ↵';
+          btnSubmitWrite.addEventListener('click', submitCustomWriteIn);
+
+          writeActions.append(btnCancelWrite, btnSubmitWrite);
+          writeBox.append(writeInput, writeActions);
+          qBlock.appendChild(writeBox);
+
+          setTimeout(() => {
+            if (writeInput.isConnected) {
+              writeInput.focus();
+              writeInput.setSelectionRange(writeInput.value.length, writeInput.value.length);
+            }
+          }, 10);
+        }
+
+        // Bottom Action Footer: Multi-select Confirm + Skip Question + Skip All
+        if (!isDoneNow) {
+          const footerBar = document.createElement('div');
+          footerBar.className = 'rt-q-actions-bar';
+
+          const leftCluster = document.createElement('div');
+          leftCluster.className = 'rt-q-actions-left';
+
+          if (isMulti) {
             const confirmMultiBtn = document.createElement('button');
             confirmMultiBtn.type = 'button';
             confirmMultiBtn.className = 'rt-q-multi-submit-btn';
@@ -1905,25 +2383,46 @@
               const prev = questionSelectionState.get(stateKey);
               questionSelectionState.set(stateKey, {
                 indices: prev && prev.indices instanceof Set ? prev.indices : new Set(),
+                skipped: false,
+                customText: '',
+                writeInOpen: false,
+                writeInDraft: '',
                 submittedAt: Date.now(),
                 submitted: true,
               });
-              ctx.onSendInput('', true, 'Return', { isIntermediateQuestion: isIntermediate });
+              ctx.onSendInput('', true, 'Return', {
+                isIntermediateQuestion: isIntermediate,
+                triggersTurnResume: !isIntermediate,
+              });
               renderWizard();
             });
-            qBlock.appendChild(confirmMultiBtn);
+            leftCluster.appendChild(confirmMultiBtn);
           }
-        }
 
-        if (
-          q.answered &&
-          q.answerText &&
-          (!Array.isArray(q.selectedOptionIndices) || q.selectedOptionIndices.length === 0)
-        ) {
-          const customAns = document.createElement('div');
-          customAns.className = 'rt-q-custom-answer';
-          customAns.textContent = `✓ Answered: ${q.answerText}`;
-          qBlock.appendChild(customAns);
+          const rightCluster = document.createElement('div');
+          rightCluster.className = 'rt-q-actions-right';
+
+          const skipOneBtn = document.createElement('button');
+          skipOneBtn.type = 'button';
+          skipOneBtn.className = 'rt-q-skip-btn';
+          skipOneBtn.textContent =
+            totalQs > 1 ? `⏭ Skip question (${qIdx + 1}/${totalQs})` : '⏭ Skip question';
+          skipOneBtn.title = 'Skip this question without picking an option (Esc)';
+          skipOneBtn.addEventListener('click', triggerSkipSingle);
+          rightCluster.appendChild(skipOneBtn);
+
+          if (remainingUnansweredCount > 1) {
+            const skipAllBtn = document.createElement('button');
+            skipAllBtn.type = 'button';
+            skipAllBtn.className = 'rt-q-skip-btn';
+            skipAllBtn.textContent = `⏭ Skip all (${remainingUnansweredCount})`;
+            skipAllBtn.title = 'Skip all remaining questions';
+            skipAllBtn.addEventListener('click', triggerSkipAllRemaining);
+            rightCluster.appendChild(skipAllBtn);
+          }
+
+          footerBar.append(leftCluster, rightCluster);
+          qBlock.appendChild(footerBar);
         }
 
         syncVisualSelection();
@@ -2168,6 +2667,7 @@
 
     const ctx = {
       sessionId: opts.sessionId || summary.id || '',
+      summary,
       baseDir: summary.cwd || '',
       authorizedPathSet,
       loadAssetUrl: opts.loadAssetUrl,
@@ -2269,6 +2769,8 @@
     tokenizeInline,
     renderMarkdownInto,
     renderSessionTranscript,
+    resolvePendingQuestionComposerIntercept,
+    computeWriteInLeadPayload,
     openArtifactModal,
     scrollToBottom,
   };

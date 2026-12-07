@@ -1488,7 +1488,17 @@ function registerIpcHandlers() {
     'external:send-input',
     async (
       _event,
-      { id, text = '', key = '', submit = true, submitKey = '', imagePaths = [] } = {}
+      {
+        id,
+        text = '',
+        key = '',
+        submit = true,
+        submitKey = '',
+        imagePaths = [],
+        leadChoice = '',
+        leadKeys = [],
+        repeatCount = 1,
+      } = {}
     ) => {
       const rec = externalTerminals.get(id);
       if (!rec || !rec.summary || (!rec.summary.xid && !rec.summary.platformApp)) return false;
@@ -1500,11 +1510,26 @@ function registerIpcHandlers() {
       const safeImagePaths = Array.isArray(imagePaths)
         ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
         : [];
+      const safeLeadChoice = /^[1-9]$/.test(String(leadChoice || '').trim())
+        ? String(leadChoice).trim()
+        : '';
+      const safeLeadKeys = Array.isArray(leadKeys)
+        ? leadKeys.filter((k) => SAFE_X11_KEYS.has(k)).slice(0, 20)
+        : [];
+      const safeRepeatCount = Math.max(1, Math.min(12, Number(repeatCount) || 1));
 
       if (process.platform !== 'linux') {
         sendPlatformExternalInput(
           rec.summary,
-          { text: String(text || '').slice(0, 32768), key, submit: Boolean(submit), submitKey: resolvedSubmitKey },
+          {
+            text: String(text || '').slice(0, 32768),
+            key,
+            submit: Boolean(submit),
+            submitKey: resolvedSubmitKey,
+            leadChoice: safeLeadChoice,
+            leadKeys: safeLeadKeys,
+            repeatCount: safeRepeatCount,
+          },
           { returnHwnd: climatesXid, keepReturnOnTop: keepTop }
         );
       } else if (key) {
@@ -1513,15 +1538,24 @@ function registerIpcHandlers() {
           targetXid: rec.summary.xid,
           returnXid: climatesXid,
           key,
+          repeatCount: safeRepeatCount,
           keepReturnOnTop: keepTop,
         });
-      } else if (text || submit || safeImagePaths.length > 0) {
+      } else if (
+        text ||
+        submit ||
+        safeImagePaths.length > 0 ||
+        safeLeadChoice ||
+        safeLeadKeys.length > 0
+      ) {
         sendX11BridgeMessage({
           type: 'submit_text',
           targetXid: rec.summary.xid,
           returnXid: climatesXid,
           text: String(text || '').slice(0, 32768),
           imagePaths: safeImagePaths,
+          leadChoice: safeLeadChoice,
+          leadKeys: safeLeadKeys,
           submit: Boolean(submit),
           submitKey: resolvedSubmitKey,
           keepReturnOnTop: keepTop,
@@ -2301,7 +2335,17 @@ function ensureRemoteServer() {
     },
     sendExternalInput: async (
       id,
-      { type = 'text', text = '', key = '', submit = true, submitKey = '', imagePaths = [] } = {}
+      {
+        type = 'text',
+        text = '',
+        key = '',
+        submit = true,
+        submitKey = '',
+        imagePaths = [],
+        leadChoice = '',
+        leadKeys = [],
+        repeatCount = 1,
+      } = {}
     ) => {
       const rec = externalTerminals.get(id);
       if (!rec || !rec.summary || (!rec.summary.xid && !rec.summary.platformApp)) return false;
@@ -2315,6 +2359,13 @@ function ensureRemoteServer() {
       const safeImagePaths = Array.isArray(imagePaths)
         ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
         : [];
+      const safeLeadChoice = /^[1-9]$/.test(String(leadChoice || '').trim())
+        ? String(leadChoice).trim()
+        : '';
+      const safeLeadKeys = Array.isArray(leadKeys)
+        ? leadKeys.filter((k) => SAFE_X11_KEYS.has(k)).slice(0, 20)
+        : [];
+      const safeRepeatCount = Math.max(1, Math.min(12, Number(repeatCount) || 1));
 
       if (process.platform !== 'linux') {
         sendPlatformExternalInput(
@@ -2324,6 +2375,9 @@ function ensureRemoteServer() {
             key: key || (type === 'key' ? key : ''),
             submit: Boolean(submit),
             submitKey: resolvedSubmitKey,
+            leadChoice: safeLeadChoice,
+            leadKeys: safeLeadKeys,
+            repeatCount: safeRepeatCount,
           },
           { returnHwnd: returnXid, keepReturnOnTop: keepTop }
         );
@@ -2333,15 +2387,24 @@ function ensureRemoteServer() {
           targetXid: rec.summary.xid,
           returnXid,
           key,
+          repeatCount: safeRepeatCount,
           keepReturnOnTop: keepTop,
         });
-      } else if (text || submit || safeImagePaths.length > 0) {
+      } else if (
+        text ||
+        submit ||
+        safeImagePaths.length > 0 ||
+        safeLeadChoice ||
+        safeLeadKeys.length > 0
+      ) {
         sendX11BridgeMessage({
           type: 'submit_text',
           targetXid: rec.summary.xid,
           returnXid,
           text: String(text || '').slice(0, 32768),
           imagePaths: safeImagePaths,
+          leadChoice: safeLeadChoice,
+          leadKeys: safeLeadKeys,
           submit: Boolean(submit),
           submitKey: resolvedSubmitKey,
           keepReturnOnTop: keepTop,

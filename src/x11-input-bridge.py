@@ -260,6 +260,27 @@ class X11LiveBridge:
                 raw_submit_key = str(msg.get('submitKey') or 'Return').strip()
                 submit_key = raw_submit_key if raw_submit_key in SAFE_SUBMIT_KEYS else 'Return'
                 img_paths = msg.get('imagePaths') if isinstance(msg.get('imagePaths'), list) else []
+                lead_choice = str(msg.get('leadChoice') or '').strip()
+                lead_keys = msg.get('leadKeys') if isinstance(msg.get('leadKeys'), list) else []
+
+                if len(lead_choice) == 1 and lead_choice.isdigit() and lead_choice != '0':
+                    subprocess.run(
+                        ['xdotool', 'type', '--clearmodifiers', '--delay', '15', '--', lead_choice],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    time.sleep(0.095)
+                elif lead_keys:
+                    for lk in lead_keys[:20]:
+                        k_str = str(lk or '').strip()
+                        if k_str in SAFE_X11_KEYS:
+                            subprocess.run(
+                                ['xdotool', 'key', '--clearmodifiers', k_str],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            time.sleep(0.035)
+                    time.sleep(0.075)
 
                 if img_paths and HAS_XCLIP:
                     prev_before_img = _read_x11_clipboard()
@@ -341,12 +362,19 @@ class X11LiveBridge:
 
             elif kind == 'key':
                 key_name = str(msg.get('key') or '').strip()
+                try:
+                    repeat_count = max(1, min(12, int(msg.get('repeatCount') or 1)))
+                except Exception:
+                    repeat_count = 1
                 if key_name in SAFE_X11_KEYS:
-                    subprocess.run(
-                        ['xdotool', 'key', '--clearmodifiers', key_name],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
+                    for rep_i in range(repeat_count):
+                        subprocess.run(
+                            ['xdotool', 'key', '--clearmodifiers', key_name],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        if rep_i + 1 < repeat_count:
+                            time.sleep(0.075)
 
         if current_target:
             time.sleep(0.055)

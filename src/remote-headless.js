@@ -556,7 +556,17 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     },
     sendExternalInput: async (
       id,
-      { type = 'text', text = '', key = '', submit = true, submitKey = '', imagePaths = [] } = {}
+      {
+        type = 'text',
+        text = '',
+        key = '',
+        submit = true,
+        submitKey = '',
+        imagePaths = [],
+        leadChoice = '',
+        leadKeys = [],
+        repeatCount = 1,
+      } = {}
     ) => {
       const rec = externalTerminals.get(id);
       if (!rec || !rec.summary || (!rec.summary.xid && !rec.summary.platformApp)) return false;
@@ -574,12 +584,22 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
       const safeImagePaths = Array.isArray(imagePaths)
         ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
         : [];
+      const safeLeadChoice = /^[1-9]$/.test(String(leadChoice || '').trim())
+        ? String(leadChoice).trim()
+        : '';
+      const safeLeadKeys = Array.isArray(leadKeys)
+        ? leadKeys.filter((k) => SAFE_X11_KEYS.has(k)).slice(0, 20)
+        : [];
+      const safeRepeatCount = Math.max(1, Math.min(12, Number(repeatCount) || 1));
       if (process.platform !== 'linux') {
         const ok = sendPlatformExternalInput(rec.summary, {
           text: String(text || '').slice(0, 32768),
           key: key || (type === 'key' ? key : ''),
           submit: Boolean(submit),
           submitKey: resolvedSubmitKey,
+          leadChoice: safeLeadChoice,
+          leadKeys: safeLeadKeys,
+          repeatCount: safeRepeatCount,
         });
         setTimeout(() => syncExternalOnce({ silentInitial: true }), 520);
         return ok;
@@ -590,18 +610,27 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
           targetXid: rec.summary.xid,
           returnXid: 0,
           key,
+          repeatCount: safeRepeatCount,
           keepReturnOnTop: false,
         });
         setTimeout(() => syncExternalOnce({ silentInitial: true }), 350);
         return ok;
       }
-      if (text || submit || safeImagePaths.length > 0) {
+      if (
+        text ||
+        submit ||
+        safeImagePaths.length > 0 ||
+        safeLeadChoice ||
+        safeLeadKeys.length > 0
+      ) {
         const ok = sendX11Bridge({
           type: 'submit_text',
           targetXid: rec.summary.xid,
           returnXid: 0,
           text: String(text || '').slice(0, 32768),
           imagePaths: safeImagePaths,
+          leadChoice: safeLeadChoice,
+          leadKeys: safeLeadKeys,
           submit: Boolean(submit),
           submitKey: resolvedSubmitKey,
           keepReturnOnTop: false,

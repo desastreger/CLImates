@@ -958,12 +958,28 @@
           }
         },
         onSendInput: (choiceText, submit = true, submitKey = 'Return', meta = {}) => {
-          if (submit && !(meta && meta.isIntermediateQuestion)) {
+          const shouldShowWorking =
+            !(meta && meta.isIntermediateQuestion) &&
+            Boolean(submit || (meta && meta.triggersTurnResume));
+          if (shouldShowWorking) {
             rec.optimisticWorkingUntil = Date.now() + 5500;
             rec.optimisticBaseStep = (s && s.stepCursor) || 0;
             renderFeedContent(rec);
           }
-          sendInputToSession(rec, { text: choiceText, submit, submitKey });
+          if (meta && meta.rawKey) {
+            sendInputToSession(rec, {
+              key: meta.rawKey,
+              repeatCount: meta.repeatCount || 1,
+            });
+            return;
+          }
+          sendInputToSession(rec, {
+            text: choiceText,
+            submit,
+            submitKey,
+            leadChoice: (meta && meta.leadChoice) || '',
+            leadKeys: (meta && meta.leadKeys) || [],
+          });
         },
         plainTailText: plainTail,
         emptyFallbackTitle: rec.isExternal ? `OS Session (${s.pts || 'tty'})` : 'Session Status',
@@ -1055,7 +1071,17 @@
 
   async function sendInputToSession(
     rec,
-    { text = '', key = '', submit = false, submitKey = '', imagePaths = [], rawPtyData = null } = {}
+    {
+      text = '',
+      key = '',
+      submit = false,
+      submitKey = '',
+      imagePaths = [],
+      leadChoice = '',
+      leadKeys = [],
+      repeatCount = 1,
+      rawPtyData = null,
+    } = {}
   ) {
     if (!rec) return;
     const s = rec.summary || {};
@@ -1066,26 +1092,70 @@
         : isAgy && String(text || '').trim() && !/^[yn]$/i.test(String(text || '').trim())
           ? 'alt+m'
           : 'Return';
+    const safeRepeat = Math.max(1, Math.min(12, Number(repeatCount) || 1));
 
     if (!rec.isExternal) {
-      let payload = rawPtyData;
-      if (payload === null) {
-        if (key === 'Return') payload = '\r';
-        else if (key === 'alt+m') payload = '\x1bm';
-        else if (key === 'shift+Tab') payload = '\x1b[Z';
-        else if (key === 'ctrl+l') payload = '\x0c';
-        else if (key === 'Escape') payload = '\x1b';
-        else if (key === 'ctrl+c') payload = '\x03';
-        else if (submit && resolvedSubmitKey === 'alt+m') payload = `${text}\x1bm`;
-        else payload = submit ? `${text}\r` : text;
+      const writePtyChunk = async (chunk) => {
+        if (!chunk) return;
+        if (!sendWs({ type: 'pty:write', id: rec.id, data: chunk })) {
+          await apiFetch(`/api/v1/terminals/${encodeURIComponent(rec.id)}/input`, {
+            method: 'POST',
+            body: { data: chunk },
+          });
+        }
+      };
+
+      const ptyKeyMap = {
+        Return: '\r',
+        'alt+m': '\x1bm',
+        'shift+Tab': '\x1b[Z',
+        'ctrl+l': '\x0c',
+        Escape: '\x1b',
+        'ctrl+c': '\x03',
+        Up: '\x1b[A',
+        Down: '\x1b[B',
+        Left: '\x1b[D',
+        Right: '\x1b[C',
+      };
+
+      if (rawPtyData !== null) {
+        await writePtyChunk(rawPtyData);
+        return;
       }
-      if (!payload) return;
-      if (!sendWs({ type: 'pty:write', id: rec.id, data: payload })) {
-        await apiFetch(`/api/v1/terminals/${encodeURIComponent(rec.id)}/input`, {
-          method: 'POST',
-          body: { data: payload },
-        });
+
+      if (key) {
+        const kSeq = ptyKeyMap[key] || '';
+        if (!kSeq) return;
+        for (let i = 0; i < safeRepeat; i++) {
+          await writePtyChunk(kSeq);
+          if (i + 1 < safeRepeat) {
+            await new Promise((r) => setTimeout(r, 75));
+          }
+        }
+        return;
       }
+
+      if (/^[1-9]$/.test(String(leadChoice || '').trim())) {
+        await writePtyChunk(String(leadChoice).trim());
+        await new Promise((r) => setTimeout(r, 85));
+      } else if (Array.isArray(leadKeys) && leadKeys.length > 0) {
+        for (const lk of leadKeys.slice(0, 20)) {
+          const seq = ptyKeyMap[lk] || '';
+          if (seq) {
+            await writePtyChunk(seq);
+            await new Promise((r) => setTimeout(r, 35));
+          }
+        }
+        await new Promise((r) => setTimeout(r, 65));
+      }
+
+      const payload =
+        submit && resolvedSubmitKey === 'alt+m'
+          ? `${text}\x1bm`
+          : submit
+            ? `${text}\r`
+            : text;
+      await writePtyChunk(payload);
       return;
     }
 
@@ -1098,6 +1168,9 @@
         text,
         key,
         imagePaths,
+        leadChoice,
+        leadKeys,
+        repeatCount: safeRepeat,
         submit,
         submitKey: resolvedSubmitKey,
       })
@@ -1109,6 +1182,9 @@
           text,
           key,
           imagePaths,
+          leadChoice,
+          leadKeys,
+          repeatCount: safeRepeat,
           submit,
           submitKey: resolvedSubmitKey,
         },
@@ -1702,6 +1778,44 @@
       }
       dom.feedComposerInput.value = '';
       dom.feedComposerInput.style.height = 'auto';
+      if (
+        !payload.hadAttachments &&
+        imagePaths.length === 0 &&
+        window.ClimatesRichTranscript &&
+        typeof window.ClimatesRichTranscript.resolvePendingQuestionComposerIntercept === 'function'
+      ) {
+        const intercept = window.ClimatesRichTranscript.resolvePendingQuestionComposerIntercept(
+          rec.id,
+          rec.summary,
+          text
+        );
+        if (intercept && intercept.handled) {
+          if (intercept.triggersTurnResume && !intercept.isIntermediateQuestion) {
+            rec.optimisticWorkingUntil = Date.now() + 5500;
+            rec.optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+          }
+          dom.feedScroll.dataset.sig = '';
+          renderFeedContent(rec);
+          if (window.ClimatesRichTranscript) {
+            window.ClimatesRichTranscript.scrollToBottom(dom.feedScroll);
+          }
+          if (intercept.rawKey) {
+            await sendInputToSession(rec, {
+              key: intercept.rawKey,
+              repeatCount: intercept.repeatCount || 1,
+            });
+          } else {
+            await sendInputToSession(rec, {
+              text: intercept.text || '',
+              submit: Boolean(intercept.submit),
+              submitKey: intercept.submitKey || 'Return',
+              leadChoice: intercept.leadChoice || '',
+              leadKeys: intercept.leadKeys || [],
+            });
+          }
+          return;
+        }
+      }
       rec.optimisticWorkingUntil = Date.now() + 5500;
       rec.optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
       renderFeedContent(rec);

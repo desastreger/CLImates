@@ -295,36 +295,46 @@ function focusDarwinExternalWindow(summary) {
 
 function sendDarwinExternalInput(
   summary,
-  { text = '', key = '', submit = true, submitKey = 'Return' } = {},
+  { text = '', key = '', submit = true, submitKey = 'Return', leadChoice = '', leadKeys = [], repeatCount = 1 } = {},
   { keepReturnOnTop = false } = {}
 ) {
   if (!summary) return false;
   const appName = summary.platformApp || 'Terminal';
   const ttyPath = summary.pts ? `/dev/${summary.pts}` : '';
+  const safeRepeat = Math.max(1, Math.min(12, Number(repeatCount) || 1));
+  const safeLeadChoice = /^[1-9]$/.test(String(leadChoice || '').trim())
+    ? String(leadChoice).trim()
+    : '';
 
   // iTerm2 supports direct background TTY session injection without even stealing window focus!
   if (appName === 'iTerm2' && ttyPath) {
+    const keyMap = {
+      Return: '\r',
+      Escape: '\x1b',
+      Tab: '\t',
+      'shift+Tab': '\x1b[Z',
+      Up: '\x1b[A',
+      Down: '\x1b[B',
+      Left: '\x1b[D',
+      Right: '\x1b[C',
+      'ctrl+c': '\x03',
+      'ctrl+d': '\x04',
+      'ctrl+u': '\x15',
+      'ctrl+l': '\x0c',
+      'alt+m': '\x1bm',
+    };
     let payload = '';
     if (key) {
-      const keyMap = {
-        Return: '\r',
-        Escape: '\x1b',
-        Tab: '\t',
-        'shift+Tab': '\x1b[Z',
-        Up: '\x1b[A',
-        Down: '\x1b[B',
-        Left: '\x1b[D',
-        Right: '\x1b[C',
-        'ctrl+c': '\x03',
-        'ctrl+d': '\x04',
-        'ctrl+u': '\x15',
-        'ctrl+l': '\x0c',
-        'alt+m': '\x1bm',
-      };
-      payload = keyMap[key] || '';
+      const kSeq = keyMap[key] || '';
+      payload = kSeq ? kSeq.repeat(safeRepeat) : '';
     } else {
+      const leadPrefix = safeLeadChoice
+        ? safeLeadChoice
+        : Array.isArray(leadKeys)
+          ? leadKeys.slice(0, 20).map((k) => keyMap[k] || '').join('')
+          : '';
       const suffix = !submit ? '' : submitKey === 'alt+m' ? '\x1bm' : '\r';
-      payload = `${text}${suffix}`;
+      payload = `${leadPrefix}${text}${suffix}`;
     }
     if (!payload) return false;
     const as = `
@@ -346,23 +356,24 @@ end tell`;
 
   // Generic macOS Terminal.app / Ghostty / Kitty / Alacritty via pbcopy + System Events keystroke
   let keystrokeScript = '';
+  const asKeyMap = {
+    Return: 'key code 36',
+    Escape: 'key code 53',
+    Tab: 'key code 48',
+    'shift+Tab': 'key code 48 using {shift down}',
+    Up: 'key code 126',
+    Down: 'key code 125',
+    Left: 'key code 123',
+    Right: 'key code 124',
+    'ctrl+c': 'keystroke "c" using {control down}',
+    'ctrl+d': 'keystroke "d" using {control down}',
+    'ctrl+l': 'keystroke "l" using {control down}',
+    'alt+m': 'keystroke "m" using {option down}',
+  };
   if (key) {
-    const asKeyMap = {
-      Return: 'key code 36',
-      Escape: 'key code 53',
-      Tab: 'key code 48',
-      'shift+Tab': 'key code 48 using {shift down}',
-      Up: 'key code 126',
-      Down: 'key code 125',
-      Left: 'key code 123',
-      Right: 'key code 124',
-      'ctrl+c': 'keystroke "c" using {control down}',
-      'ctrl+d': 'keystroke "d" using {control down}',
-      'ctrl+l': 'keystroke "l" using {control down}',
-      'alt+m': 'keystroke "m" using {option down}',
-    };
-    keystrokeScript = asKeyMap[key] || '';
-    if (!keystrokeScript) return false;
+    const singleKeyStmt = asKeyMap[key] || '';
+    if (!singleKeyStmt) return false;
+    keystrokeScript = Array(safeRepeat).fill(singleKeyStmt).join('\ndelay 0.08\n');
   } else {
     try {
       const pb = spawn('pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
@@ -370,14 +381,23 @@ end tell`;
     } catch {
       // ignore
     }
+    const leadStmt = safeLeadChoice
+      ? `keystroke "${safeLeadChoice}"\ndelay 0.09\n`
+      : Array.isArray(leadKeys) && leadKeys.length > 0
+        ? leadKeys
+            .slice(0, 20)
+            .map((k) => asKeyMap[k] || '')
+            .filter(Boolean)
+            .join('\ndelay 0.04\n') + '\ndelay 0.08\n'
+        : '';
     const submitStmt = !submit
       ? ''
       : submitKey === 'alt+m'
         ? '\ndelay 0.14\nkeystroke "m" using {option down}'
         : '\ndelay 0.14\nkey code 36';
     keystrokeScript = text
-      ? `keystroke "v" using {command down}${submitStmt}`
-      : submitStmt;
+      ? `${leadStmt}keystroke "v" using {command down}${submitStmt}`
+      : `${leadStmt}${submitStmt}`;
   }
 
   const restoreStmt = keepReturnOnTop ? '\ndelay 0.08\ntell application "Electron" to activate' : '';
@@ -556,12 +576,16 @@ if ([Win32Focus]::IsIconic($h)) { [Win32Focus]::ShowWindow($h, 9) | Out-Null }
 
 function sendWin32ExternalInput(
   summary,
-  { text = '', key = '', submit = true, submitKey = 'Return' } = {},
+  { text = '', key = '', submit = true, submitKey = 'Return', leadChoice = '', leadKeys = [], repeatCount = 1 } = {},
   { returnHwnd = 0, keepReturnOnTop = false } = {}
 ) {
   const hwnd = Number(summary && summary.xid) || 0;
   if (!hwnd) return false;
   const psBin = findWindowsShell();
+  const safeRepeat = Math.max(1, Math.min(12, Number(repeatCount) || 1));
+  const safeLeadChoice = /^[1-9]$/.test(String(leadChoice || '').trim())
+    ? String(leadChoice).trim()
+    : '';
 
   const sendKeysMap = {
     Return: '{ENTER}',
@@ -580,12 +604,19 @@ function sendWin32ExternalInput(
     'alt+m': '%m',
   };
 
+  let leadSequence = '';
   let sendSequence = '';
   let b64Text = '';
   if (key) {
-    sendSequence = sendKeysMap[key] || '';
-    if (!sendSequence) return false;
+    const kToken = sendKeysMap[key] || '';
+    if (!kToken) return false;
+    sendSequence = kToken.repeat(safeRepeat);
   } else {
+    leadSequence = safeLeadChoice
+      ? safeLeadChoice
+      : Array.isArray(leadKeys)
+        ? leadKeys.slice(0, 20).map((k) => sendKeysMap[k] || '').join('')
+        : '';
     b64Text = text ? Buffer.from(String(text), 'utf8').toString('base64') : '';
     sendSequence = !submit ? '' : submitKey === 'alt+m' ? '%m' : '{ENTER}';
   }
@@ -608,6 +639,11 @@ if ([Win32Bridge]::IsIconic($target)) {
 }
 [Win32Bridge]::SetForegroundWindow($target) | Out-Null
 Start-Sleep -Milliseconds 55
+${
+  leadSequence
+    ? `[System.Windows.Forms.SendKeys]::SendWait('${leadSequence}')\nStart-Sleep -Milliseconds 95`
+    : ''
+}
 ${
   b64Text
     ? `$prev = Get-Clipboard -Raw -ErrorAction SilentlyContinue

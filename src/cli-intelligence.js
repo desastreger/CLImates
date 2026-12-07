@@ -604,9 +604,11 @@ function applyQuestionToolResponse(questionTool, rawResponseText) {
       });
     }
 
+    const isSkipped = /^user skipped$/i.test(String(ans || '').trim());
     q.answered = true;
+    q.skipped = isSkipped;
     q.answerText = ans;
-    q.selectedOptionIndices = selected;
+    q.selectedOptionIndices = isSkipped ? [] : selected;
     anyAnswered = true;
   });
 

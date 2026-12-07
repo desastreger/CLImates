@@ -1428,6 +1428,45 @@
             rec._localSentPrompts.splice(0, rec._localSentPrompts.length - 100);
           }
         }
+        if (
+          !payload.hadAttachments &&
+          imagePaths.length === 0 &&
+          window.ClimatesRichTranscript &&
+          typeof window.ClimatesRichTranscript.resolvePendingQuestionComposerIntercept ===
+            'function'
+        ) {
+          const intercept = window.ClimatesRichTranscript.resolvePendingQuestionComposerIntercept(
+            rec.id,
+            rec.summary,
+            text
+          );
+          if (intercept && intercept.handled) {
+            if (intercept.triggersTurnResume && !intercept.isIntermediateQuestion) {
+              rec._optimisticWorkingUntil = Date.now() + 5500;
+              rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+            }
+            rec._lastFeedSig = '';
+            updateExternalHostContent(rec);
+            if (window.ClimatesRichTranscript) {
+              window.ClimatesRichTranscript.scrollToBottom(feedScroll);
+            }
+            if (intercept.rawKey) {
+              window.climates.sendExternalInput(rec.id, {
+                key: intercept.rawKey,
+                repeatCount: intercept.repeatCount || 1,
+              });
+            } else {
+              window.climates.sendExternalInput(rec.id, {
+                text: intercept.text || '',
+                submit: Boolean(intercept.submit),
+                submitKey: intercept.submitKey || 'Return',
+                leadChoice: intercept.leadChoice || '',
+                leadKeys: intercept.leadKeys || [],
+              });
+            }
+            return;
+          }
+        }
         const submitKey = payload.forceReturnKey
           ? 'Return'
           : explicitSubmitKey ||
@@ -1694,15 +1733,27 @@
         onCopyText: (text) => window.climates.copyText(text),
         onOpenExternalUrl: (url) => window.climates.openExternal(url),
         onSendInput: (choiceText, submit = true, submitKey = 'Return', meta = {}) => {
-          if (submit && !(meta && meta.isIntermediateQuestion)) {
+          const shouldShowWorking =
+            !(meta && meta.isIntermediateQuestion) &&
+            Boolean(submit || (meta && meta.triggersTurnResume));
+          if (shouldShowWorking) {
             rec._optimisticWorkingUntil = Date.now() + 5500;
             rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
             updateExternalHostContent(rec);
+          }
+          if (meta && meta.rawKey) {
+            window.climates.sendExternalInput(rec.id, {
+              key: meta.rawKey,
+              repeatCount: meta.repeatCount || 1,
+            });
+            return;
           }
           window.climates.sendExternalInput(rec.id, {
             text: choiceText,
             submit,
             submitKey,
+            leadChoice: (meta && meta.leadChoice) || '',
+            leadKeys: (meta && meta.leadKeys) || [],
           });
         },
         emptyFallbackTitle: 'Live OS Terminal',

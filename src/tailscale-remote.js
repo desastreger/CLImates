@@ -1367,6 +1367,9 @@ class TailscaleRemoteServer {
             submit: msg.submit !== false,
             submitKey: typeof msg.submitKey === 'string' ? msg.submitKey : '',
             imagePaths: Array.isArray(msg.imagePaths) ? msg.imagePaths : [],
+            leadChoice: typeof msg.leadChoice === 'string' ? msg.leadChoice : '',
+            leadKeys: Array.isArray(msg.leadKeys) ? msg.leadKeys : [],
+            repeatCount: Number(msg.repeatCount) || 1,
           });
           this._scheduleBurstFrames(id);
         }

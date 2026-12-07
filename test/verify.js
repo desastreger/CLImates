@@ -1679,6 +1679,100 @@ async function testStudioCommandsAttachmentsAndCrossPlatform() {
     assert.strictEqual(toolFeedItem.tools[0].isError, true);
     assert(String(toolFeedItem.tools[0].output || '').includes('target content not found'));
 
+    // 4b. Question Skip (`User Skipped`) & Custom Write-in Answer Parsing + Composer Intercept
+    assert.deepStrictEqual(RichTranscript.computeWriteInLeadPayload(4), {
+      leadChoice: '5',
+      leadKeys: [],
+    });
+    assert.strictEqual(RichTranscript.computeWriteInLeadPayload(9).leadKeys.length, 10);
+
+    const mockWaitingSummary = {
+      id: 'ext-q-wait',
+      cliBrand: 'antigravity',
+      phase: 'question',
+      statusReason: 'AGY: Question waiting',
+      feed: [
+        {
+          kind: 'question',
+          tools: [
+            {
+              kind: 'question',
+              questions: [
+                { question: 'Pick database', options: ['Postgres', 'SQLite'], multiSelect: false },
+                { question: 'Pick cache', options: ['Redis', 'In-memory'], multiSelect: false },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const interceptQ1WriteIn = RichTranscript.resolvePendingQuestionComposerIntercept(
+      'ext-q-wait',
+      mockWaitingSummary,
+      'Use DuckDB embedded'
+    );
+    assert(interceptQ1WriteIn && interceptQ1WriteIn.handled);
+    assert.strictEqual(interceptQ1WriteIn.leadChoice, '3');
+    assert.strictEqual(interceptQ1WriteIn.text, 'Use DuckDB embedded');
+    assert.strictEqual(interceptQ1WriteIn.isIntermediateQuestion, true);
+    assert.strictEqual(interceptQ1WriteIn.triggersTurnResume, false);
+
+    const interceptQ2Skip = RichTranscript.resolvePendingQuestionComposerIntercept(
+      'ext-q-wait',
+      mockWaitingSummary,
+      'skip'
+    );
+    assert(interceptQ2Skip && interceptQ2Skip.handled);
+    assert.strictEqual(interceptQ2Skip.rawKey, 'Escape');
+    assert.strictEqual(interceptQ2Skip.isIntermediateQuestion, false);
+    assert.strictEqual(interceptQ2Skip.triggersTurnResume, true);
+
+    const skipConvId = 'c2222222-3333-4444-5555-666666666666';
+    const skipLogsDir = path.join(
+      fakeHome,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      skipConvId,
+      '.system_generated',
+      'logs'
+    );
+    fs.mkdirSync(skipLogsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skipLogsDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({
+          step_index: 0,
+          type: 'PLANNER_RESPONSE',
+          content: 'Two quick questions:',
+          tool_calls: [
+            {
+              name: 'ask_question',
+              args: {
+                questions: [
+                  { question: 'First?', options: ['Opt A', 'Opt B'], is_multi_select: false },
+                  { question: 'Second?', options: ['Opt C', 'Opt D'], is_multi_select: false },
+                ],
+              },
+            },
+          ],
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'GENERIC',
+          status: 'DONE',
+          content: 'A1: User Skipped\nA2: Custom write-in choice',
+        }),
+      ].join('\n') + '\n'
+    );
+    const skipParsed = parseAntigravityConversation(skipConvId);
+    const parsedQTool = skipParsed.feed[0].tools.find((t) => t.kind === 'question');
+    assert(parsedQTool, 'Expected parsed question tool');
+    assert.strictEqual(parsedQTool.questions[0].skipped, true);
+    assert.strictEqual(parsedQTool.questions[0].selectedOptionIndices.length, 0);
+    assert.strictEqual(parsedQTool.questions[1].skipped, false);
+    assert.strictEqual(parsedQTool.questions[1].answerText, 'Custom write-in choice');
+
     // 5. Attachment Staging + Sensitive File Denial + Tailscale /attach & /studio HTTP Round-Trip
     const pngBytes = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',

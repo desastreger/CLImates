@@ -2268,19 +2268,30 @@ function lockDownSessionPermissions() {
   if (!ses) return;
 
   const isTrustedMediaRequest = (permission, requestingUrl = '') => {
-    if (permission !== 'media') return false;
+    if (permission !== 'media' && permission !== 'display-capture') return false;
     const clean = String(requestingUrl || '').split('?')[0].split('#')[0];
     return clean === TRUSTED_RENDERER_URL;
   };
 
-  ses.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) => {
-    return isTrustedMediaRequest(permission, (details && details.requestingUrl) || requestingOrigin);
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    if (!mainWindow || mainWindow.isDestroyed() || webContents !== mainWindow.webContents) {
+      return false;
+    }
+    const url =
+      (details && details.requestingUrl) ||
+      (typeof webContents.getURL === 'function' ? webContents.getURL() : '') ||
+      requestingOrigin;
+    return isTrustedMediaRequest(permission, url);
   });
 
   ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const url =
+      (details && details.requestingUrl) ||
+      (webContents && typeof webContents.getURL === 'function' ? webContents.getURL() : '');
     const allowed =
-      webContents === mainWindow?.webContents &&
-      isTrustedMediaRequest(permission, details && details.requestingUrl);
+      Boolean(mainWindow && !mainWindow.isDestroyed()) &&
+      webContents === mainWindow.webContents &&
+      isTrustedMediaRequest(permission, url);
     callback(Boolean(allowed));
   });
 }
@@ -2360,6 +2371,23 @@ function createMainWindow() {
             tailscaleBtn: Boolean(document.getElementById('btnTopTailscale')),
             tailscaleModal: Boolean(document.getElementById('tailscaleModalOverlay')),
           })`);
+          // Also verify clicking "📺 Live Window" starts live desktop capture stream when an OS terminal is present
+          const liveCaptureCheck = await mainWindow.webContents.executeJavaScript(`(async () => {
+            const mirrorBtn = document.querySelector('.term-pane .tab-mirror:not(:disabled)');
+            if (!mirrorBtn) return { tested: false, ok: true };
+            mirrorBtn.click();
+            for (let i = 0; i < 12; i++) {
+              await new Promise((r) => setTimeout(r, 80));
+              const vid = document.querySelector('.term-pane video');
+              if (vid && vid.videoWidth > 0 && vid.videoHeight > 0) {
+                const feedBtn = document.querySelector('.term-pane .tab-feed');
+                if (feedBtn) feedBtn.click();
+                return { tested: true, ok: true, w: vid.videoWidth, h: vid.videoHeight };
+              }
+            }
+            const vid = document.querySelector('.term-pane video');
+            return { tested: true, ok: false, w: vid ? vid.videoWidth : 0 };
+          })()`);
           // Squeeze dock to MIN_DOCK_WIDTH (250px) and verify control bars wrap without horizontal clipping
           const prevW = workspaceConfig.dockWidth;
           workspaceConfig.dockWidth = MIN_DOCK_WIDTH;
@@ -2400,13 +2428,14 @@ function createMainWindow() {
             dockCheck.tailscaleBtn &&
             dockCheck.tailscaleModal &&
             narrowOverflow.length === 0 &&
+            liveCaptureCheck.ok &&
             (dockCheck.themeMode === 'light' || dockCheck.themeMode === 'dark') &&
             Boolean(dockCheck.sysAccent) &&
             railCheck.railItems >= 1 &&
             railCheck.railQuotaPill &&
             !railCheck.railHidden
           ) {
-            console.log('ELECTRON_SMOKE_OK', JSON.stringify({ dockCheck, railCheck }));
+            console.log('ELECTRON_SMOKE_OK', JSON.stringify({ dockCheck, railCheck, liveCaptureCheck }));
             clearX11StrutSync();
             if (stopDesktopSettingsWatch) {
     stopDesktopSettingsWatch();

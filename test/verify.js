@@ -2,7 +2,10 @@
 
 const assert = require('assert');
 const { spawn, execFileSync } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const { TerminalStatusTracker } = require('../src/status-engine');
@@ -11,14 +14,24 @@ const { pollExternalTerminals } = require('../src/external-ingestor');
 const {
   analyzeClaudeSession,
   analyzeCodexSession,
+  parseAntigravityConversation,
+  resolveAuthorizedSessionFile,
   shellQuote,
 } = require('../src/cli-intelligence');
+const RichTranscript = require('../src/renderer/rich-transcript');
 const { resolveSystemThemeState, parseWindowControls } = require('../src/system-theme');
 const {
   getPaths: getQuotaPaths,
   ensureAntigravityStatuslineHook,
   computeAllowanceSnapshot,
 } = require('../src/quota-tracker');
+const {
+  TailscaleRemoteServer,
+  ScrollbackBuffer,
+  isAllowedClientIp,
+  isTailscaleIpv4,
+} = require('../src/tailscale-remote');
+const { encodeQrMatrix, renderQrSvg, renderQrTerminal } = require('../src/qr-svg');
 
 async function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -532,6 +545,862 @@ async function testSystemThemeAdaptation() {
   );
 }
 
+function makeMaskedWsFrame(text) {
+  const payload = Buffer.from(text, 'utf8');
+  const mask = crypto.randomBytes(4);
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.from([0x81, 0x80 | len]);
+  } else {
+    header = Buffer.allocUnsafe(4);
+    header[0] = 0x81;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+  }
+  const masked = Buffer.allocUnsafe(len);
+  for (let i = 0; i < len; i++) masked[i] = payload[i] ^ mask[i & 3];
+  return Buffer.concat([header, mask, masked]);
+}
+
+function httpJsonRequest({ port, method = 'GET', reqPath = '/', headers = {}, body = null }) {
+  return new Promise((resolve, reject) => {
+    const payload = body ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        method,
+        path: reqPath,
+        headers: {
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}),
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try {
+            json = JSON.parse(raw);
+          } catch {
+            // non-json response
+          }
+          resolve({ statusCode: res.statusCode, headers: res.headers, raw, json });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function openRawWebSocket({ port, headers = {} }) {
+  return new Promise((resolve, reject) => {
+    const wsKey = crypto.randomBytes(16).toString('base64');
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      method: 'GET',
+      path: '/ws',
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': wsKey,
+        ...headers,
+      },
+    });
+    req.on('error', reject);
+    req.on('response', (res) => {
+      reject(new Error(`WS upgrade rejected with HTTP ${res.statusCode}`));
+    });
+    req.on('upgrade', (_res, socket, head) => {
+      let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+      const messages = [];
+      const listeners = [];
+      let closeCode = null;
+
+      const parseFrames = () => {
+        while (buf.length >= 2) {
+          const opcode = buf[0] & 0x0f;
+          let len = buf[1] & 0x7f;
+          let offset = 2;
+          if (len === 126) {
+            if (buf.length < 4) return;
+            len = buf.readUInt16BE(2);
+            offset = 4;
+          } else if (len === 127) {
+            if (buf.length < 10) return;
+            len = Number(buf.readBigUInt64BE(2));
+            offset = 10;
+          }
+          if (buf.length < offset + len) return;
+          const framePayload = buf.subarray(offset, offset + len);
+          buf = Buffer.from(buf.subarray(offset + len));
+          if (opcode === 0x01) {
+            const parsed = JSON.parse(framePayload.toString('utf8'));
+            messages.push(parsed);
+            for (const fn of listeners) fn(parsed);
+          } else if (opcode === 0x08 && framePayload.length >= 2) {
+            closeCode = framePayload.readUInt16BE(0);
+          }
+        }
+      };
+
+      parseFrames();
+      socket.on('data', (chunk) => {
+        buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+        parseFrames();
+      });
+
+      resolve({
+        socket,
+        messages,
+        getCloseCode: () => closeCode,
+        sendJson: (obj) => socket.write(makeMaskedWsFrame(JSON.stringify(obj))),
+        waitFor: (pred, timeoutMs = 4000) => {
+          const existing = messages.find(pred);
+          if (existing) return Promise.resolve(existing);
+          return new Promise((resWait, rejWait) => {
+            const timer = setTimeout(() => rejWait(new Error('WS waitFor timed out')), timeoutMs);
+            listeners.push((m) => {
+              if (pred(m)) {
+                clearTimeout(timer);
+                resWait(m);
+              }
+            });
+          });
+        },
+        close: () => socket.destroy(),
+      });
+    });
+    req.end();
+  });
+}
+
+async function testTailscaleRemoteAddOn() {
+  console.log('2f. Testing Tailscale Remote Add-on (IP allowlist, QR, Auth, CSRF, WS, & Headless CLI)...');
+
+  // 1. Strict Tailscale CGNAT & Loopback IP Allowlist
+  assert.strictEqual(isTailscaleIpv4('100.64.65.42'), true);
+  assert.strictEqual(isTailscaleIpv4('100.127.255.254'), true);
+  assert.strictEqual(isTailscaleIpv4('100.63.255.255'), false);
+  assert.strictEqual(isTailscaleIpv4('100.128.0.1'), false);
+  assert.strictEqual(isAllowedClientIp('127.0.0.1'), true);
+  assert.strictEqual(isAllowedClientIp('::ffff:100.64.65.42'), true);
+  assert.strictEqual(isAllowedClientIp('fd7a:115c:a1e0::cf01:41d8'), true);
+  assert.strictEqual(isAllowedClientIp('192.168.1.40'), false);
+  assert.strictEqual(isAllowedClientIp('10.0.0.12'), false);
+  assert.strictEqual(isAllowedClientIp('8.8.8.8'), false);
+
+  // 2. QR Code Matrix, SVG, & Terminal Half-Block Renderer
+  const testPairUrl = 'http://nachoserver.tail513d74.ts.net:7780/pair?token=clm_test_token_1234567890abcdef';
+  const qrMat = encodeQrMatrix(testPairUrl);
+  assert(qrMat.size >= 29 && qrMat.modules.length === qrMat.size, 'Expected valid QR matrix');
+  assert.strictEqual(qrMat.modules[qrMat.size - 8][8], 1, 'Expected QR dark module at (8, size-8)');
+  const svg = renderQrSvg(testPairUrl);
+  assert(svg.startsWith('<svg') && svg.includes('<path d="M'), 'Expected valid SVG QR output');
+  const termQr = renderQrTerminal(testPairUrl);
+  assert(termQr.includes('\x1b[47;30m'), 'Expected ANSI-styled terminal QR output');
+
+  // 3. Scrollback Ring Buffer
+  const sb = new ScrollbackBuffer(32);
+  sb.append('line1-aaaa\nline2-bbbb\nline3-cccc\nline4-dddd\n');
+  assert(sb.get().length <= 32, 'Scrollback must cap length at maxChars');
+  assert(sb.get().includes('line4-dddd'), 'Scrollback must retain newest output');
+
+  // 4. Live TailscaleRemoteServer HTTP/WS + Auth + CSRF + Token Rotation
+  const tempCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-remote-test-'));
+  const mockScrollback = new ScrollbackBuffer();
+  mockScrollback.append('Welcome to CLImates Shell\r\n');
+  const mockTerminals = new Map([
+    [
+      't-init',
+      {
+        id: 't-init',
+        isExternal: false,
+        title: 'Main Shell',
+        customTitle: 'Main Shell',
+        color: 'system',
+        note: '',
+        summary: {
+          id: 't-init',
+          cwd: '/tmp',
+          status: 'needs_action',
+          statusReason: 'AGY: Question waiting',
+          needsAttention: true,
+          fgCommand: 'agy',
+          cliBrand: 'antigravity',
+          cliShort: 'AGY',
+          feed: [{ kind: 'assistant', label: 'AGY', text: 'Ready to deploy?' }],
+        },
+      },
+    ],
+  ]);
+  const writtenInputs = [];
+
+  const server = new TailscaleRemoteServer({
+    configDir: tempCfg,
+    homeDir: '/tmp',
+    mode: 'integrated',
+    getNativeTerminals: () => Array.from(mockTerminals.values()),
+    getExternalTerminals: () => [],
+    getScrollback: () => mockScrollback.get(),
+    getPresets: () => [{ id: 'p1', name: 'Shell', command: '' }],
+    getQuota: () => ({ planTier: 'Pro', buckets: {} }),
+    refreshQuota: async () => ({ planTier: 'Pro', buckets: {} }),
+    scanExternal: async () => [],
+    createTerminal: async (opts) => {
+      const created = {
+        id: 't-new',
+        isExternal: false,
+        title: opts.title || 'Created',
+        customTitle: opts.title || 'Created',
+        color: 'system',
+        note: '',
+        summary: { id: 't-new', cwd: opts.cwd || '/tmp', status: 'idle', statusReason: 'Idle' },
+      };
+      mockTerminals.set('t-new', created);
+      server.broadcastTerminalCreated(created);
+      return created;
+    },
+    writeTerminal: (id, data) => {
+      writtenInputs.push({ id, data });
+      server.broadcastPtyData(id, `ECHO:${data}`);
+    },
+    resizeTerminal: () => {},
+    signalTerminal: () => {},
+    killTerminal: (id) => mockTerminals.delete(id),
+    updateTerminalMeta: (id, meta) => {
+      const rec = mockTerminals.get(id);
+      if (rec && meta.title) rec.customTitle = meta.title;
+      return rec;
+    },
+    acknowledgeTerminal: (id) => {
+      const rec = mockTerminals.get(id);
+      if (rec) rec.summary.needsAttention = false;
+    },
+    acknowledgeAll: () => {},
+    sendExternalInput: async () => true,
+    adoptExternal: async () => null,
+    captureExternalWindowFrame: async (extId) =>
+      extId === 'ext-pts-1' ? 'data:image/jpeg;base64,FAKEJPEG123' : null,
+  });
+
+  try {
+    const st = await server.start({ port: 0, bindLoopbackOnly: true });
+    const port = st.port;
+    assert(port > 0, 'Expected bound ephemeral port');
+
+    // Static UI & local xterm vendor asset check
+    const htmlRes = await httpJsonRequest({ port, reqPath: '/' });
+    assert.strictEqual(htmlRes.statusCode, 200);
+    assert(htmlRes.raw.includes('CLImates Remote'));
+    assert(htmlRes.headers['content-security-policy'].includes("default-src 'self'"));
+
+    const xtermAsset = await httpJsonRequest({ port, reqPath: '/vendor/xterm/xterm.js' });
+    assert.strictEqual(xtermAsset.statusCode, 200);
+    assert(xtermAsset.raw.length > 10000, 'Expected local xterm.js bundle to be served');
+
+    // Unauthenticated API must be blocked
+    const unauth = await httpJsonRequest({ port, reqPath: '/api/v1/state' });
+    assert.strictEqual(unauth.statusCode, 401);
+
+    // One-click Pairing URL -> sets HttpOnly cookie & 302 redirects to /
+    const pairRes = await httpJsonRequest({
+      port,
+      reqPath: `/pair?token=${encodeURIComponent(st.accessToken)}`,
+    });
+    assert.strictEqual(pairRes.statusCode, 302);
+    assert.strictEqual(pairRes.headers.location, '/');
+    const setCookie = (pairRes.headers['set-cookie'] || [])[0] || '';
+    assert(setCookie.includes('HttpOnly') && setCookie.includes('SameSite=Strict'));
+    const cookiePair = setCookie.split(';')[0];
+
+    // CSRF protection: Cookie POST without matching Origin must be rejected (403)
+    const csrfBlocked = await httpJsonRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/v1/terminals',
+      headers: { Cookie: cookiePair, Origin: 'http://evil.example.com' },
+      body: { title: 'Spoof' },
+    });
+    assert.strictEqual(csrfBlocked.statusCode, 403);
+
+    // Valid Cookie POST with matching Origin succeeds
+    const createOk = await httpJsonRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/v1/terminals',
+      headers: { Cookie: cookiePair, Host: `127.0.0.1:${port}`, Origin: `http://127.0.0.1:${port}` },
+      body: { title: 'Mobile Term', cwd: '/tmp' },
+    });
+    assert.strictEqual(createOk.statusCode, 201);
+    assert.strictEqual(createOk.json.terminal.id, 't-new');
+
+    // Android APK Bearer Token mode: WebSocket upgrade + scrollback replay + live write/data
+    const wsClient = await openRawWebSocket({
+      port,
+      headers: { Authorization: `Bearer ${st.accessToken}` },
+    });
+    const initMsg = await wsClient.waitFor((m) => m.type === 'init');
+    assert.strictEqual(initMsg.terminals.length, 2);
+    assert.strictEqual(initMsg.terminals[0].summary.feed[0].text, 'Ready to deploy?');
+
+    wsClient.sendJson({ type: 'pty:subscribe', id: 't-init', replay: true });
+    const sbMsg = await wsClient.waitFor((m) => m.type === 'pty:scrollback' && m.id === 't-init');
+    assert(sbMsg.data.includes('Welcome to CLImates Shell'));
+
+    wsClient.sendJson({ type: 'pty:write', id: 't-init', data: 'y\r' });
+    const echoMsg = await wsClient.waitFor((m) => m.type === 'pty:data' && m.id === 't-init');
+    assert.strictEqual(echoMsg.data, 'ECHO:y\r');
+    assert.strictEqual(writtenInputs.length, 1);
+
+    // Live OS Window Preview streaming over WebSocket (without closing/adopting OS window)
+    wsClient.sendJson({ type: 'external:watch', id: 'ext-pts-1' });
+    const frameMsg = await wsClient.waitFor((m) => m.type === 'external:frame' && m.id === 'ext-pts-1');
+    assert.strictEqual(frameMsg.dataUrl, 'data:image/jpeg;base64,FAKEJPEG123');
+    wsClient.sendJson({ type: 'external:watch', id: null });
+
+    // Abrupt mobile TCP RST (ECONNRESET) on preconnect socket & active WebSocket must never throw uncaught error
+    await new Promise((resolve) => {
+      const preSock = net.connect(port, '127.0.0.1', () => {
+        preSock.resetAndDestroy();
+        resolve();
+      });
+    });
+    const rstWs = await openRawWebSocket({
+      port,
+      headers: { Authorization: `Bearer ${st.accessToken}` },
+    });
+    await rstWs.waitFor((m) => m.type === 'init');
+    rstWs.socket.resetAndDestroy();
+    await sleep(80);
+    assert.strictEqual(server.wsClients.size, 1, 'Abruptly reset WS client must be cleaned up cleanly');
+
+    // Token rotation invalidates active sessions & closes WebSockets with 4001
+    server.rotateToken();
+    await sleep(120);
+    assert.strictEqual(wsClient.getCloseCode(), 4001);
+    wsClient.close();
+
+    const oldTokenCheck = await httpJsonRequest({
+      port,
+      reqPath: '/api/v1/state',
+      headers: { Authorization: `Bearer ${st.accessToken}` },
+    });
+    assert.strictEqual(oldTokenCheck.statusCode, 401);
+
+    // Bookmark Session Persistence across full server restarts
+    const freshStatus = server.getServerStatus({ includeSecrets: true });
+    const loginRes = await httpJsonRequest({
+      port,
+      method: 'POST',
+      reqPath: '/api/v1/auth/login',
+      body: { token: freshStatus.accessToken },
+    });
+    assert.strictEqual(loginRes.statusCode, 200);
+    const savedSid = loginRes.json.sessionToken;
+    const savedCookie = ((loginRes.headers['set-cookie'] || [])[0] || '').split(';')[0];
+    await server.stop();
+
+    const restartedServer = new TailscaleRemoteServer({
+      configDir: tempCfg,
+      homeDir: '/tmp',
+      mode: 'integrated',
+      getNativeTerminals: () => [],
+      getExternalTerminals: () => [],
+      getScrollback: () => '',
+      getPresets: () => [],
+      getQuota: () => null,
+      refreshQuota: async () => null,
+      scanExternal: async () => [],
+      createTerminal: async () => null,
+      writeTerminal: () => {},
+      resizeTerminal: () => {},
+      signalTerminal: () => {},
+      killTerminal: () => {},
+      updateTerminalMeta: () => null,
+      acknowledgeTerminal: () => {},
+      acknowledgeAll: () => {},
+      sendExternalInput: async () => false,
+      adoptExternal: async () => null,
+    });
+    const st2 = await restartedServer.start({ port: 0, bindLoopbackOnly: true });
+    const cookieSurvives = await httpJsonRequest({
+      port: st2.port,
+      reqPath: '/api/v1/state',
+      headers: { Cookie: savedCookie },
+    });
+    assert.strictEqual(cookieSurvives.statusCode, 200, 'Bookmarked session cookie must survive restart');
+    const restoreSurvives = await httpJsonRequest({
+      port: st2.port,
+      method: 'POST',
+      reqPath: '/api/v1/auth/restore',
+      headers: { Authorization: `Bearer ${savedSid}` },
+    });
+    assert.strictEqual(restoreSurvives.statusCode, 200, 'Session token restore must survive restart');
+    await restartedServer.stop();
+  } finally {
+    await server.stop();
+    fs.rmSync(tempCfg, { recursive: true, force: true });
+  }
+
+  // 5. Headless Daemon CLI (src/remote-headless.js) E2E Smoke Check
+  const headlessTempCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-headless-test-'));
+  const headlessScript = path.join(__dirname, '..', 'src', 'remote-headless.js');
+  const randomPort = 38000 + Math.floor(Math.random() * 15000);
+  const daemon = spawn(
+    process.execPath,
+    [headlessScript, '--local-only', '--port', String(randomPort), '--no-qr', '--json'],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, CLIMATES_CONFIG_DIR: headlessTempCfg },
+    }
+  );
+
+  try {
+    const bootStatus = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Headless daemon boot timed out')), 7000);
+      let out = '';
+      daemon.stdout.on('data', (d) => {
+        out += d.toString('utf8');
+        const nl = out.indexOf('\n');
+        if (nl !== -1) {
+          clearTimeout(timer);
+          resolve(JSON.parse(out.slice(0, nl)));
+        }
+      });
+      daemon.on('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Headless daemon exited prematurely (${code})`));
+      });
+    });
+
+    assert.strictEqual(bootStatus.running, true);
+    assert.strictEqual(bootStatus.mode, 'headless');
+    const stateRes = await httpJsonRequest({
+      port: bootStatus.port,
+      reqPath: '/api/v1/state',
+      headers: { Authorization: `Bearer ${bootStatus.accessToken}` },
+    });
+    assert.strictEqual(stateRes.statusCode, 200);
+    assert(
+      stateRes.json.terminals.length >= 1 || stateRes.json.externalTerminals.length >= 1,
+      'Expected headless server to expose active session(s)'
+    );
+  } finally {
+    daemon.kill('SIGTERM');
+    await sleep(200);
+    fs.rmSync(headlessTempCfg, { recursive: true, force: true });
+  }
+
+  console.log('   ✓ Tailscale Remote Add-on (HTTP, WS, Auth, CSRF, QR, & Headless CLI) passed');
+}
+
+async function testRichTranscriptArtifactsAndSecurity() {
+  console.log('2f. Testing untruncated transcripts, rich Markdown AST, artifacts, & path security...');
+
+  // 1. Markdown AST & XSS/scheme safety tests
+  const mdSample = [
+    '# System Report',
+    '',
+    '> [!TIP]',
+    '> Check `my_snake_case_var` and [cli-intelligence.js](file:///home/user/src/cli-intelligence.js#L10-L25).',
+    '',
+    '| Metric | Status | Value |',
+    '| :--- | :---: | ---: |',
+    '| Latency | `OK` | 12ms |',
+    '',
+    '````carousel',
+    '![Slide One](/tmp/demo1.png)',
+    'Caption 1',
+    '<!-- slide -->',
+    '```diff',
+    '- old line',
+    '+ new line',
+    '```',
+    '````',
+    '',
+    '- [x] Completed task',
+    '- [ ] Pending task with [evil](javascript:alert(1)) and <script>alert("xss")</script>',
+  ].join('\n');
+
+  const blocks = RichTranscript.parseMarkdownBlocks(mdSample);
+  assert(blocks.some((b) => b.type === 'heading' && b.level === 1), 'Expected H1 block');
+  assert(
+    blocks.some((b) => b.type === 'alert' && b.alertKind === 'TIP'),
+    'Expected GitHub [!TIP] alert block'
+  );
+  const tbl = blocks.find((b) => b.type === 'table');
+  assert(tbl && tbl.headers.length === 3 && tbl.rows.length === 1, 'Expected parsed GFM table');
+  assert.deepStrictEqual(tbl.aligns, ['left', 'center', 'right']);
+  const carousel = blocks.find((b) => b.type === 'carousel');
+  assert(carousel && carousel.slides.length === 2, 'Expected 2-slide carousel block');
+  const list = blocks.find((b) => b.type === 'list');
+  assert(list && list.items[0].checked === true && list.items[1].checked === false);
+
+  // Snake_case preservation & inline token checks
+  const snakeTokens = RichTranscript.tokenizeInline('Keep foo_bar_baz intact while _italic_ works');
+  assert(
+    !snakeTokens.some((t) => t.type === 'italic' && JSON.stringify(t).includes('bar')),
+    'snake_case identifiers must not be mangled into italics'
+  );
+  assert(
+    snakeTokens.some((t) => t.type === 'italic'),
+    'Word-boundary _italic_ must still tokenize'
+  );
+
+  // 2. Untruncated Antigravity transcript_full.jsonl + brain artifacts + allowlisted HTTP serving
+  const origHome = process.env.HOME;
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-rich-test-'));
+  const tempCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-rich-cfg-'));
+
+  try {
+    process.env.HOME = fakeHome;
+    const convId = 'f1111111-2222-3333-4444-555555555555';
+    const brainDir = path.join(fakeHome, '.gemini', 'antigravity-cli', 'brain', convId);
+    const logsDir = path.join(brainDir, '.system_generated', 'logs');
+    const upDir = path.join(brainDir, '.user_uploaded');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.mkdirSync(upDir, { recursive: true });
+
+    // Real 1x1 PNG header bytes
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex'
+    );
+    const uploadedPng = path.join(upDir, 'shot_1.png');
+    const brainChartPng = path.join(brainDir, 'architecture_chart.png');
+    fs.writeFileSync(uploadedPng, pngBytes);
+    fs.writeFileSync(brainChartPng, pngBytes);
+
+    const artifactMdPath = path.join(brainDir, 'rollout_walkthrough.md');
+    const artifactMdBody = `# Rollout Walkthrough\n\n![Architecture](${brainChartPng})\n\nFull details here.`;
+    fs.writeFileSync(artifactMdPath, artifactMdBody);
+    fs.writeFileSync(
+      `${artifactMdPath}.metadata.json`,
+      JSON.stringify({
+        summary: 'Complete visual rollout walkthrough with architecture diagram.',
+        userFacing: true,
+        requestFeedback: false,
+      })
+    );
+
+    // Sensitive files outside brain that must NEVER be readable
+    const sshDir = path.join(fakeHome, '.ssh');
+    fs.mkdirSync(sshDir, { recursive: true });
+    const fakeSshKey = path.join(sshDir, 'id_ed25519');
+    fs.writeFileSync(fakeSshKey, 'PRIVATE KEY SECRET');
+    const outsideTxt = path.join(fakeHome, 'unrelated_notes.md');
+    fs.writeFileSync(outsideTxt, 'UNRELATED PRIVATE NOTES');
+
+    const longParagraph = 'Detailed technical verification paragraph with **bold** and `code`. '.repeat(45); // > 3,000 chars
+    const stepsJsonl = [
+      JSON.stringify({
+        step_index: 1,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        content: `<USER_REQUEST>\nPlease review this screenshot:\n- Line A\n- Line B\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 1 image(s):\n- ${uploadedPng}\n</ADDITIONAL_METADATA>`,
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: 'SYSTEM',
+        type: 'CHECKPOINT',
+        status: 'DONE',
+        input_tokens: 480000,
+        output_tokens: 5200,
+        content: '# Resuming from a compaction\n\nSummary of earlier turns.',
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        model: 'gemini-2.5-pro',
+        thinking: 'Inspecting layout constraints and preparing artifact.',
+        content: `## Full Untruncated Analysis\n\n${longParagraph}`,
+        tool_calls: [
+          {
+            name: 'update_steps',
+            args: {
+              steps: [
+                { title: 'Inspect screenshot', status: 'done' },
+                { title: 'Publish artifact', status: 'in_progress' },
+              ],
+            },
+          },
+          {
+            name: 'ask_question',
+            args: {
+              questions: [
+                {
+                  question: 'Which deployment mode do you prefer?',
+                  options: ['(Recommended) Tailscale Direct', 'Local Loopback Only'],
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    ].join('\n') + '\n';
+
+    // Write truncated compact transcript AND full untruncated transcript_full.jsonl
+    fs.writeFileSync(
+      path.join(logsDir, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 1,
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>short</USER_REQUEST>',
+        truncated_fields: ['content'],
+      }) + '\n'
+    );
+    fs.writeFileSync(path.join(logsDir, 'transcript_full.jsonl'), stepsJsonl);
+
+    const parsed = parseAntigravityConversation(convId, { useCache: false });
+    assert.strictEqual(parsed.feed.length, 3);
+    assert(
+      parsed.feed[0].text.includes('- Line A\n- Line B'),
+      'Multi-line user prompt newlines must be preserved'
+    );
+    assert(
+      parsed.feed[0].attachments && parsed.feed[0].attachments[0].path.endsWith('shot_1.png'),
+      'Uploaded image from <ADDITIONAL_METADATA> must be attached'
+    );
+    assert.strictEqual(parsed.feed[1].kind, 'compaction', 'CHECKPOINT must render as compaction block');
+    assert(parsed.feed[1].summaryMeta.includes('→'), 'Compaction token ratio badge expected');
+    assert(
+      parsed.feed[2].text.length > 2800,
+      `Assistant response must NOT be truncated (got ${parsed.feed[2].text.length} chars)`
+    );
+    assert.strictEqual(parsed.feed[2].kind, 'question');
+    assert(parsed.artifacts.length === 3, `Expected 3 session artifacts/images, got ${parsed.artifacts.length}`);
+    assert.strictEqual(
+      parsed.artifacts.filter((a) => a.category === 'artifact').length,
+      1,
+      'Expected 1 markdown artifact category item'
+    );
+    assert.strictEqual(
+      parsed.artifacts.filter((a) => a.category === 'picture').length,
+      2,
+      'Expected 2 picture category items'
+    );
+
+    // Verify Claude Code compaction + uploads + inline base64 image materialization
+    const claudeSid = 'c1111111-2222-3333-4444-555555555555';
+    const claudeProjDir = path.join(fakeHome, '.claude', 'projects', '-workspace-claude-rich');
+    const claudeUpDir = path.join(fakeHome, '.claude', 'uploads', claudeSid);
+    fs.mkdirSync(claudeProjDir, { recursive: true });
+    fs.mkdirSync(claudeUpDir, { recursive: true });
+    const claudeUpImg = path.join(claudeUpDir, 'uploaded-wireframe.png');
+    fs.writeFileSync(claudeUpImg, pngBytes);
+    const claudeJsonl = path.join(claudeProjDir, `${claudeSid}.jsonl`);
+    fs.writeFileSync(
+      claudeJsonl,
+      [
+        JSON.stringify({
+          type: 'system',
+          subtype: 'compact_boundary',
+          compactMetadata: { trigger: 'auto', preTokens: 920000, postTokens: 14000 },
+        }),
+        JSON.stringify({
+          type: 'user',
+          isCompactSummary: true,
+          message: { role: 'user', content: 'Compacted summary of earlier Claude work.' },
+        }),
+        JSON.stringify({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Here is a pasted image:' },
+              {
+                type: 'image',
+                source: {
+                  type: 'base64',
+                  media_type: 'image/png',
+                  data: pngBytes.toString('base64'),
+                },
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: 'Reviewed wireframe and pasted image.' }],
+          },
+        }),
+      ].join('\n') + '\n'
+    );
+    const claudeParsed = analyzeClaudeSession(0, '/workspace/claude-rich', 0, {
+      filePathOverride: claudeJsonl,
+      useCache: false,
+    });
+    assert(
+      claudeParsed.feed.some((f) => f.kind === 'compaction' && f.summaryMeta.includes('920k')),
+      'Claude compact_boundary + isCompactSummary must produce compaction card'
+    );
+    assert(
+      claudeParsed.artifacts.filter((a) => a.category === 'picture').length === 2,
+      'Claude uploads + materialized base64 image must appear in picture drawer'
+    );
+    assert.strictEqual(resolveAuthorizedSessionFile(claudeParsed, claudeUpImg).ok, true);
+
+    // Verify Codex compaction + generated_images discovery
+    const codexSid = 'd1111111-2222-3333-4444-555555555555';
+    const codexGenDir = path.join(fakeHome, '.codex', 'generated_images', codexSid);
+    const codexSessDir = path.join(fakeHome, '.codex', 'sessions', '2026', '12', '07');
+    fs.mkdirSync(codexGenDir, { recursive: true });
+    fs.mkdirSync(codexSessDir, { recursive: true });
+    const codexGenImg = path.join(codexGenDir, 'exec-chart.png');
+    fs.writeFileSync(codexGenImg, pngBytes);
+    const codexJsonl = path.join(codexSessDir, `rollout-${codexSid}.jsonl`);
+    fs.writeFileSync(
+      codexJsonl,
+      [
+        JSON.stringify({
+          type: 'session_meta',
+          payload: { id: codexSid, cwd: '/workspace/codex-rich' },
+        }),
+        JSON.stringify({
+          type: 'compacted',
+          payload: { message: 'Codex compacted summary of initial architecture scan.' },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'assistant',
+            phase: 'final_answer',
+            content: [{ type: 'output_text', text: 'Generated chart complete.' }],
+          },
+        }),
+      ].join('\n') + '\n'
+    );
+    const codexParsed = analyzeCodexSession(0, '/workspace/codex-rich', 0, {
+      filePathOverride: codexJsonl,
+      useCache: false,
+    });
+    assert(
+      codexParsed.feed.some((f) => f.kind === 'compaction'),
+      'Codex compacted record must produce compaction card'
+    );
+    assert(
+      codexParsed.artifacts.some((a) => a.path.endsWith('exec-chart.png') && a.category === 'picture'),
+      'Codex generated_images must appear in picture drawer'
+    );
+    assert.strictEqual(resolveAuthorizedSessionFile(codexParsed, codexGenImg).ok, true);
+
+    // Direct allowlist unit checks
+    assert.strictEqual(resolveAuthorizedSessionFile(parsed, artifactMdPath).ok, true);
+    assert.strictEqual(resolveAuthorizedSessionFile(parsed, uploadedPng).ok, true);
+    assert.strictEqual(resolveAuthorizedSessionFile(parsed, fakeSshKey).ok, false);
+    assert.strictEqual(resolveAuthorizedSessionFile(parsed, outsideTxt).ok, false);
+    assert.strictEqual(resolveAuthorizedSessionFile(parsed, '/etc/passwd').ok, false);
+    assert.strictEqual(
+      resolveAuthorizedSessionFile(parsed, path.join(logsDir, 'transcript.jsonl')).ok,
+      false,
+      '.system_generated/logs must remain blocked from asset endpoint'
+    );
+
+    // HTTP endpoint integration tests via TailscaleRemoteServer
+    const sessionSummary = { id: 'ext-agy-1', ...parsed };
+    const srv = new TailscaleRemoteServer({
+      configDir: tempCfg,
+      homeDir: fakeHome,
+      mode: 'integrated',
+      getNativeTerminals: () => [],
+      getExternalTerminals: () => [sessionSummary],
+      getScrollback: () => '',
+      getPresets: () => [],
+      getQuota: () => null,
+      refreshQuota: async () => null,
+      scanExternal: async () => [sessionSummary],
+      createTerminal: async () => null,
+      writeTerminal: () => {},
+      resizeTerminal: () => {},
+      signalTerminal: () => {},
+      killTerminal: () => {},
+      updateTerminalMeta: () => null,
+      acknowledgeTerminal: () => {},
+      acknowledgeAll: () => {},
+      sendExternalInput: async () => true,
+      adoptExternal: async () => null,
+    });
+
+    const started = await srv.start({ port: 0, bindLoopbackOnly: true });
+    try {
+      const authHdr = { Authorization: `Bearer ${started.accessToken}` };
+
+      const artRes = await httpJsonRequest({
+        port: started.port,
+        reqPath: `/api/v1/sessions/ext-agy-1/artifact?path=${encodeURIComponent(artifactMdPath)}`,
+        headers: authHdr,
+      });
+      assert.strictEqual(artRes.statusCode, 200);
+      assert(artRes.json && artRes.json.content.includes('# Rollout Walkthrough'));
+
+      const imgRes = await httpJsonRequest({
+        port: started.port,
+        reqPath: `/api/v1/sessions/ext-agy-1/asset?path=${encodeURIComponent(uploadedPng)}`,
+        headers: authHdr,
+      });
+      assert.strictEqual(imgRes.statusCode, 200);
+      assert.strictEqual(imgRes.headers['content-type'], 'image/png');
+      assert(
+        String(imgRes.headers['content-security-policy'] || '').includes('sandbox'),
+        'Asset response must include sandboxed CSP'
+      );
+
+      const fullTransRes = await httpJsonRequest({
+        port: started.port,
+        reqPath: '/api/v1/sessions/ext-agy-1/transcript',
+        headers: authHdr,
+      });
+      assert.strictEqual(fullTransRes.statusCode, 200);
+      assert.strictEqual(fullTransRes.json.feed.length, 3);
+
+      const forbiddenPasswd = await httpJsonRequest({
+        port: started.port,
+        reqPath: `/api/v1/sessions/ext-agy-1/asset?path=${encodeURIComponent('/etc/passwd')}`,
+        headers: authHdr,
+      });
+      assert.strictEqual(forbiddenPasswd.statusCode, 403);
+
+      const forbiddenAuthFile = await httpJsonRequest({
+        port: started.port,
+        reqPath: `/api/v1/sessions/ext-agy-1/artifact?path=${encodeURIComponent(
+          path.join(tempCfg, 'remote-auth.json')
+        )}`,
+        headers: authHdr,
+      });
+      assert.strictEqual(forbiddenAuthFile.statusCode, 403);
+
+      const forbiddenUnrelated = await httpJsonRequest({
+        port: started.port,
+        reqPath: `/api/v1/sessions/ext-agy-1/artifact?path=${encodeURIComponent(outsideTxt)}`,
+        headers: authHdr,
+      });
+      assert.strictEqual(forbiddenUnrelated.statusCode, 403);
+    } finally {
+      await srv.stop();
+    }
+  } finally {
+    process.env.HOME = origHome;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+    fs.rmSync(tempCfg, { recursive: true, force: true });
+  }
+
+  console.log('   ✓ Untruncated transcripts, rich Markdown AST, artifacts, & path security passed');
+}
+
 async function testElectronSmoke() {
   console.log('3. Testing full Electron desktop app boot & DOM rendering...');
   const electronBin = path.join(__dirname, '..', 'node_modules', '.bin', 'electron');
@@ -554,6 +1423,8 @@ async function testElectronSmoke() {
     await testThreeMainClis();
     await testQuotaAllowanceTracker();
     await testSystemThemeAdaptation();
+    await testTailscaleRemoteAddOn();
+    await testRichTranscriptArtifactsAndSecurity();
     await testElectronSmoke();
     console.log('\nALL VERIFICATION CHECKS PASSED!');
     process.exit(0);

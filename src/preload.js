@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('climates', {
 
   // External OS Terminal Ingestion & Control
   scanExternalTerminals: () => ipcRenderer.invoke('external:scan'),
+  spawnExternalTerminal: (opts) => ipcRenderer.invoke('external:spawn', opts),
   getQuotaAllowance: () => ipcRenderer.invoke('quota:get'),
   refreshQuotaAllowance: () => ipcRenderer.invoke('quota:refresh'),
   focusExternalWindow: (id) => ipcRenderer.send('external:focus-window', { id }),
@@ -51,6 +52,21 @@ contextBridge.exposeInMainWorld('climates', {
   // Sandboxed Clipboard Access via Main Process
   copyText: (text) => ipcRenderer.send('clipboard:write', String(text || '')),
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),
+
+  // Allowlisted Session Transcript, Artifact, & Image Asset Readers
+  readSessionTranscript: (id) => ipcRenderer.invoke('session:read-transcript', { id }),
+  readSessionArtifact: (id, filePath) =>
+    ipcRenderer.invoke('session:read-artifact', { id, filePath }),
+  readSessionAsset: (id, filePath) => ipcRenderer.invoke('session:read-asset', { id, filePath }),
+
+  // Tailscale Remote Add-on Controls
+  getRemoteStatus: () => ipcRenderer.invoke('remote:get-status'),
+  setRemoteEnabled: (opts) => ipcRenderer.invoke('remote:set-enabled', opts),
+  rotateRemoteToken: () => ipcRenderer.invoke('remote:rotate-token'),
+  refreshRemoteTailscale: () => ipcRenderer.invoke('remote:refresh-tailscale'),
+  onRemoteState: (cb) => subscribe('remote:state', cb),
+  onRemoteCreated: (cb) => subscribe('terminals:remote-created', cb),
+  onRemoteMeta: (cb) => subscribe('terminals:remote-meta', cb),
 
   onWindowState: (cb) => subscribe('window:state', cb),
   onExternalSync: (cb) => subscribe('external:sync', cb),

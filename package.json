@@ -10,6 +10,8 @@
     "start": "electron .",
     "start:dock": "electron . --dock-left",
     "start:rail": "electron . --rail",
+    "start:remote": "electron . --remote",
+    "remote": "node src/remote-headless.js",
     "test": "node test/verify.js",
     "install-desktop": "node scripts/install-desktop.js"
   },

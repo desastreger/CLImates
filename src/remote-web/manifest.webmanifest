@@ -1,0 +1,17 @@
+{
+  "name": "CLImates Remote",
+  "short_name": "CLImates",
+  "description": "Review and interact with your CLIs over Tailscale.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#181a1f",
+  "theme_color": "#181a1f",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

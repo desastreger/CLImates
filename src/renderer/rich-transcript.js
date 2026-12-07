@@ -1,0 +1,2037 @@
+'use strict';
+
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.ClimatesRichTranscript = factory();
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  const ALERT_META = {
+    NOTE: { icon: 'ℹ', label: 'Note', cls: 'rt-alert-note' },
+    TIP: { icon: '💡', label: 'Tip', cls: 'rt-alert-tip' },
+    IMPORTANT: { icon: '✦', label: 'Important', cls: 'rt-alert-important' },
+    WARNING: { icon: '⚠', label: 'Warning', cls: 'rt-alert-warning' },
+    CAUTION: { icon: '🛑', label: 'Caution', cls: 'rt-alert-caution' },
+  };
+
+  const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
+  const PREVIEWABLE_DOC_EXT_RE =
+    /\.(?:md|markdown|txt|json|csv|tsv|ya?ml|toml|pdf|diff|patch|mermaid|mmd)$/i;
+
+  const assetDataCache = new Map(); // `${sessionId}:${path}` -> Promise<string>
+  const openDrawerBySession = new Map(); // sessionId -> 'artifact' | 'picture' | 'document' | null
+
+  function getShowToolsPref() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        return localStorage.getItem('climates_show_tool_calls') !== 'false';
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  }
+
+  function setShowToolsPref(val) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('climates_show_tool_calls', val ? 'true' : 'false');
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function formatByteSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return '';
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${n} B`;
+  }
+
+  function findScrollContainer(el) {
+    let cur = el && el.parentElement;
+    while (cur) {
+      if (
+        cur.classList &&
+        (cur.classList.contains('feed-scroll') ||
+          cur.classList.contains('ext-feed-scroll') ||
+          cur.classList.contains('rt-artifact-body'))
+      ) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function scrollToBottom(containerEl) {
+    if (!containerEl) return;
+    containerEl._pinBottomUntil = Date.now() + 950;
+    containerEl.scrollTop = containerEl.scrollHeight;
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        containerEl.scrollTop = containerEl.scrollHeight;
+        requestAnimationFrame(() => {
+          containerEl.scrollTop = containerEl.scrollHeight;
+        });
+      });
+    }
+  }
+
+  function keepPinnedOnMediaLoad(imgEl) {
+    if (!imgEl) return;
+    imgEl.addEventListener('load', () => {
+      const scroller = findScrollContainer(imgEl);
+      if (!scroller) return;
+      const distFromBottom =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+      if ((scroller._pinBottomUntil && Date.now() < scroller._pinBottomUntil) || distFromBottom < 280) {
+        scroller.scrollTop = scroller.scrollHeight;
+      }
+    });
+  }
+
+  function posixDirname(p) {
+    if (!p || typeof p !== 'string') return '';
+    const idx = p.lastIndexOf('/');
+    if (idx <= 0) return idx === 0 ? '/' : '';
+    return p.slice(0, idx);
+  }
+
+  function posixBasename(p) {
+    if (!p || typeof p !== 'string') return '';
+    const clean = p.split('#')[0].split('?')[0].replace(/\/+$/, '');
+    const idx = clean.lastIndexOf('/');
+    return idx >= 0 ? clean.slice(idx + 1) : clean;
+  }
+
+  function resolveLocalPath(rawHref, baseDir) {
+    if (!rawHref || typeof rawHref !== 'string') return null;
+    const trimmed = rawHref.trim();
+    if (!trimmed) return null;
+    if (/^(?:https?:|mailto:|javascript:|vbscript:|data:|blob:|conversation:|sidecar:)/i.test(trimmed)) {
+      return null;
+    }
+
+    let pathPart = trimmed;
+    let lineAnchor = '';
+    const hashIdx = pathPart.indexOf('#');
+    if (hashIdx !== -1) {
+      lineAnchor = pathPart.slice(hashIdx + 1);
+      pathPart = pathPart.slice(0, hashIdx);
+    }
+    pathPart = pathPart.split('?')[0];
+
+    if (pathPart.startsWith('file://')) {
+      pathPart = pathPart.slice(7);
+      try {
+        pathPart = decodeURIComponent(pathPart);
+      } catch {
+        // keep as-is
+      }
+    }
+
+    if (!pathPart) return null;
+    if (!pathPart.startsWith('/') && !pathPart.startsWith('~/')) {
+      if (!baseDir) return null;
+      const cleanRel = pathPart.replace(/^\.\//, '');
+      pathPart = `${baseDir.replace(/\/+$/, '')}/${cleanRel}`;
+    }
+
+    // Normalize simple ../ segments
+    if (pathPart.startsWith('/')) {
+      const parts = pathPart.split('/');
+      const stack = [];
+      for (const seg of parts) {
+        if (!seg || seg === '.') continue;
+        if (seg === '..') stack.pop();
+        else stack.push(seg);
+      }
+      pathPart = '/' + stack.join('/');
+    }
+
+    return {
+      filePath: pathPart,
+      lineAnchor: /^L\d+(?:-L?\d+)?$/i.test(lineAnchor) ? lineAnchor.replace(/^L/i, '').replace(/-L/i, '-') : '',
+    };
+  }
+
+  function sanitizeExternalUrl(rawHref) {
+    if (!rawHref || typeof rawHref !== 'string') return '';
+    const trimmed = rawHref.trim();
+    if (/^https?:\/\/[^\s<>"]+$/i.test(trimmed) || /^mailto:[^\s<>"]+$/i.test(trimmed)) {
+      return trimmed;
+    }
+    return '';
+  }
+
+  // ==========================================================================
+  // 1. PURE MARKDOWN BLOCK & INLINE AST PARSER (100% XSS-SAFE, NO RAW HTML)
+  // ==========================================================================
+
+  function splitTableCells(line) {
+    let s = line.trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+
+    const cells = [];
+    let cur = '';
+    let inCode = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '`' && s[i - 1] !== '\\') {
+        inCode = !inCode;
+        cur += ch;
+      } else if (ch === '\\' && s[i + 1] === '|') {
+        cur += '|';
+        i++;
+      } else if (ch === '|' && !inCode) {
+        cells.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+
+  function isTableDelimiterLine(line) {
+    if (!line || !line.includes('-')) return false;
+    const trimmed = line.trim();
+    if (!trimmed.includes('|')) return false;
+    const cells = splitTableCells(trimmed);
+    if (cells.length < 1) return false;
+    return cells.every((c) => /^:?-{3,}:?$/.test(c));
+  }
+
+  function parseTableAlignments(delimLine) {
+    return splitTableCells(delimLine).map((c) => {
+      const left = c.startsWith(':');
+      const right = c.endsWith(':');
+      if (left && right) return 'center';
+      if (right) return 'right';
+      if (left) return 'left';
+      return '';
+    });
+  }
+
+  function parseMarkdownBlocks(rawText) {
+    if (!rawText || typeof rawText !== 'string') return [];
+    const lines = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const blocks = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      // 1. Fenced Code Block or Carousel (supports 3, 4, or more backticks / tildes)
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})([^\n`]*)$/);
+      if (fenceMatch) {
+        const fenceChars = fenceMatch[1];
+        const fenceChar = fenceChars[0];
+        const fenceLen = fenceChars.length;
+        const lang = (fenceMatch[2] || '').trim().split(/\s+/)[0].toLowerCase();
+        const codeLines = [];
+        i++;
+        const closeRe = new RegExp(`^\\s*\\${fenceChar}{${fenceLen},}\\s*$`);
+        while (i < lines.length && !closeRe.test(lines[i])) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++; // consume closing fence
+        const rawCode = codeLines.join('\n');
+
+        if (lang === 'carousel') {
+          const slideChunks = rawCode.split(/^\s*<!--\s*slide\s*-->\s*$/im);
+          const slides = slideChunks
+            .map((chunk) => parseMarkdownBlocks(chunk.trim()))
+            .filter((b) => b.length > 0);
+          if (slides.length > 0) {
+            blocks.push({ type: 'carousel', slides });
+            continue;
+          }
+        }
+
+        blocks.push({
+          type: 'fence',
+          lang,
+          code: rawCode,
+        });
+        continue;
+      }
+
+      // 2. ATX Heading (# .. ######)
+      const headingMatch = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+      if (headingMatch) {
+        blocks.push({
+          type: 'heading',
+          level: headingMatch[1].length,
+          text: headingMatch[2],
+        });
+        i++;
+        continue;
+      }
+
+      // 3. Horizontal Rule (---, ***, ___)
+      if (/^\s{0,3}(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$/.test(line)) {
+        blocks.push({ type: 'hr' });
+        i++;
+        continue;
+      }
+
+      // 4. Blockquote or GitHub Alert (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
+      if (/^\s{0,3}>\s?/.test(line)) {
+        const quoteLines = [];
+        while (i < lines.length && /^\s{0,3}>\s?/.test(lines[i])) {
+          quoteLines.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
+          i++;
+        }
+        const firstLine = (quoteLines[0] || '').trim();
+        const alertMatch = firstLine.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
+        if (alertMatch) {
+          const alertKind = alertMatch[1].toUpperCase();
+          const inlineTitle = (alertMatch[2] || '').trim();
+          const bodyLines = inlineTitle
+            ? [inlineTitle, ...quoteLines.slice(1)]
+            : quoteLines.slice(1);
+          blocks.push({
+            type: 'alert',
+            alertKind,
+            blocks: parseMarkdownBlocks(bodyLines.join('\n')),
+          });
+        } else {
+          blocks.push({
+            type: 'blockquote',
+            blocks: parseMarkdownBlocks(quoteLines.join('\n')),
+          });
+        }
+        continue;
+      }
+
+      // 5. GFM Table (Header row containing '|' followed by delimiter row)
+      if (
+        line.includes('|') &&
+        i + 1 < lines.length &&
+        isTableDelimiterLine(lines[i + 1])
+      ) {
+        const headers = splitTableCells(line);
+        const aligns = parseTableAlignments(lines[i + 1]);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+          if (/^\s*(`{3,}|~{3,})/.test(lines[i])) break;
+          rows.push(splitTableCells(lines[i]));
+          i++;
+        }
+        blocks.push({
+          type: 'table',
+          headers,
+          aligns,
+          rows,
+        });
+        continue;
+      }
+
+      // 6. Ordered or Unordered List (with nested indentation & task checklists)
+      const listMatch = line.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+      if (listMatch) {
+        const baseIndent = listMatch[1].length;
+        const isOrdered = /^\d+\.$/.test(listMatch[2]);
+        const startNum = isOrdered ? parseInt(listMatch[2], 10) || 1 : 1;
+        const items = [];
+
+        while (i < lines.length) {
+          const curLine = lines[i];
+          if (!curLine.trim()) {
+            // Check if next non-empty line continues the list
+            if (
+              i + 1 < lines.length &&
+              /^(\s*)([-*+]|\d+\.)\s+/.test(lines[i + 1])
+            ) {
+              i++;
+              continue;
+            }
+            break;
+          }
+          if (/^\s*(`{3,}|~{3,}|#{1,6}\s|>)/.test(curLine)) break;
+
+          const itemMatch = curLine.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+          if (!itemMatch) break;
+          if (itemMatch[1].length < baseIndent) break;
+
+          if (itemMatch[1].length > baseIndent && items.length > 0) {
+            // Nested sub-list lines attached to previous item
+            const subLines = [];
+            while (i < lines.length) {
+              const nl = lines[i];
+              if (!nl.trim()) break;
+              const nm = nl.match(/^(\s*)/);
+              if ((nm ? nm[1].length : 0) <= baseIndent && /^(\s*)([-*+]|\d+\.)\s+/.test(nl)) {
+                break;
+              }
+              if ((nm ? nm[1].length : 0) < baseIndent) break;
+              subLines.push(nl.slice(Math.min(nl.length, baseIndent + 2)));
+              i++;
+            }
+            items[items.length - 1].subBlocks.push(
+              ...parseMarkdownBlocks(subLines.join('\n'))
+            );
+            continue;
+          }
+
+          let itemText = itemMatch[3];
+          let checked = null;
+          const taskMatch = itemText.match(/^\[([ xX\/-])\]\s+(.*)$/);
+          if (taskMatch) {
+            const flag = taskMatch[1].toLowerCase();
+            checked = flag === 'x' ? true : flag === '/' || flag === '-' ? 'progress' : false;
+            itemText = taskMatch[2];
+          }
+
+          const contLines = [itemText];
+          const subBlocks = [];
+          i++;
+
+          // Gather indented continuation lines or fenced blocks inside list item
+          while (i < lines.length) {
+            const nextL = lines[i];
+            if (!nextL.trim()) break;
+            if (/^(\s*)([-*+]|\d+\.)\s+/.test(nextL)) break;
+            if (/^\s{0,1}(#{1,6}\s|>)/.test(nextL)) break;
+
+            const innerFence = nextL.match(/^\s{2,}(`{3,}|~{3,})([^\n`]*)$/);
+            if (innerFence) {
+              const fChars = innerFence[1];
+              const fLang = (innerFence[2] || '').trim().split(/\s+/)[0].toLowerCase();
+              const fLines = [];
+              const closeInnerRe = new RegExp(`^\\s*\\${fChars[0]}{${fChars.length},}\\s*$`);
+              i++;
+              while (i < lines.length && !closeInnerRe.test(lines[i])) {
+                fLines.push(lines[i].replace(/^\s{2,4}/, ''));
+                i++;
+              }
+              if (i < lines.length) i++;
+              subBlocks.push({ type: 'fence', lang: fLang, code: fLines.join('\n') });
+              continue;
+            }
+
+            if (/^\s{2,}\S/.test(nextL)) {
+              contLines.push(nextL.trim());
+              i++;
+            } else {
+              break;
+            }
+          }
+
+          items.push({
+            checked,
+            text: contLines.join('\n'),
+            subBlocks,
+          });
+        }
+
+        blocks.push({
+          type: 'list',
+          ordered: isOrdered,
+          start: startNum,
+          items,
+        });
+        continue;
+      }
+
+      // 7. Paragraph (stops before fence, heading, quote, list, hr, or table)
+      const paraLines = [line];
+      i++;
+      while (i < lines.length) {
+        const nl = lines[i];
+        if (!nl.trim()) break;
+        if (/^\s*(`{3,}|~{3,})/.test(nl)) break;
+        if (/^\s{0,3}#{1,6}\s+/.test(nl)) break;
+        if (/^\s{0,3}>\s?/.test(nl)) break;
+        if (/^\s{0,3}(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$/.test(nl)) break;
+        if (/^(\s*)([-*+]|\d+\.)\s+/.test(nl)) break;
+        if (nl.includes('|') && i + 1 < lines.length && isTableDelimiterLine(lines[i + 1])) break;
+        paraLines.push(nl);
+        i++;
+      }
+      blocks.push({
+        type: 'paragraph',
+        text: paraLines.join('\n'),
+      });
+    }
+
+    return blocks;
+  }
+
+  /**
+   * Tokenize inline Markdown without allowing raw HTML tags or mangling snake_case_identifiers.
+   */
+  function tokenizeInline(text, depth = 0) {
+    if (!text) return [];
+    if (depth > 4) return [{ type: 'text', value: text }];
+
+    const tokens = [];
+    let pos = 0;
+
+    // Combined scanner for code spans, images, links, bold/italic, strikethrough, and bare URLs
+    const masterRe =
+      /(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\*\*\*([^\n*]+?)\*\*\*|\*\*([^\n*]+?)\*\*|~~([^\n~]+?)~~|\*([^\s*](?:[^\n*]*?[^\s*])?)\*|(?<![A-Za-z0-9])_([^\s_](?:[^\n_]*?[^\s_])?)_(?![A-Za-z0-9])|(https?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)}\]])/g;
+
+    let match;
+    while ((match = masterRe.exec(text)) !== null) {
+      if (match.index > pos) {
+        tokens.push({ type: 'text', value: text.slice(pos, match.index) });
+      }
+
+      if (match[1]) {
+        // Inline code span
+        tokens.push({ type: 'code', code: match[2] });
+      } else if (match[3] !== undefined && match[4] !== undefined) {
+        // Image ![alt](src)
+        tokens.push({ type: 'image', alt: match[3], src: match[4] });
+      } else if (match[5] !== undefined && match[6] !== undefined) {
+        // Link [label](href)
+        tokens.push({
+          type: 'link',
+          label: match[5],
+          children: tokenizeInline(match[5], depth + 1),
+          href: match[6],
+        });
+      } else if (match[7] !== undefined) {
+        tokens.push({ type: 'bold_italic', children: tokenizeInline(match[7], depth + 1) });
+      } else if (match[8] !== undefined) {
+        tokens.push({ type: 'bold', children: tokenizeInline(match[8], depth + 1) });
+      } else if (match[9] !== undefined) {
+        tokens.push({ type: 'strike', children: tokenizeInline(match[9], depth + 1) });
+      } else if (match[10] !== undefined) {
+        tokens.push({ type: 'italic', children: tokenizeInline(match[10], depth + 1) });
+      } else if (match[11] !== undefined) {
+        tokens.push({ type: 'italic', children: tokenizeInline(match[11], depth + 1) });
+      } else if (match[12] !== undefined) {
+        tokens.push({ type: 'autolink', href: match[12] });
+      }
+
+      pos = masterRe.lastIndex;
+    }
+
+    if (pos < text.length) {
+      tokens.push({ type: 'text', value: text.slice(pos) });
+    }
+
+    return tokens;
+  }
+
+  // ==========================================================================
+  // 2. BROWSER OVERLAY MODALS (ARTIFACT VIEWER SHEET & IMAGE LIGHTBOX)
+  // ==========================================================================
+
+  let modalsSingleton = null;
+
+  function ensureModals() {
+    if (typeof document === 'undefined') return null;
+    if (modalsSingleton) return modalsSingleton;
+
+    // 1. Image Lightbox Overlay
+    const lightbox = document.createElement('div');
+    lightbox.className = 'rt-lightbox hidden';
+    lightbox.setAttribute('role', 'dialog');
+    lightbox.setAttribute('aria-label', 'Image Preview');
+
+    const lbToolbar = document.createElement('div');
+    lbToolbar.className = 'rt-lightbox-bar';
+    const lbTitle = document.createElement('div');
+    lbTitle.className = 'rt-lightbox-title';
+    const lbActions = document.createElement('div');
+    lbActions.className = 'rt-lightbox-actions';
+
+    const lbZoomBtn = document.createElement('button');
+    lbZoomBtn.type = 'button';
+    lbZoomBtn.className = 'rt-btn';
+    lbZoomBtn.textContent = '🔍 1:1 Zoom';
+
+    const lbCloseBtn = document.createElement('button');
+    lbCloseBtn.type = 'button';
+    lbCloseBtn.className = 'rt-btn';
+    lbCloseBtn.textContent = '✕ Close';
+
+    lbActions.append(lbZoomBtn, lbCloseBtn);
+    lbToolbar.append(lbTitle, lbActions);
+
+    const lbStage = document.createElement('div');
+    lbStage.className = 'rt-lightbox-stage';
+    const lbImg = document.createElement('img');
+    lbImg.className = 'rt-lightbox-img';
+    lbStage.appendChild(lbImg);
+    lightbox.append(lbToolbar, lbStage);
+
+    const closeLightbox = () => {
+      lightbox.classList.add('hidden');
+      lbImg.classList.remove('is-zoomed');
+      lbImg.removeAttribute('src');
+    };
+
+    lbCloseBtn.addEventListener('click', closeLightbox);
+    lbZoomBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const zoomed = lbImg.classList.toggle('is-zoomed');
+      lbZoomBtn.textContent = zoomed ? '🔍 Fit Screen' : '🔍 1:1 Zoom';
+    });
+    lbImg.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const zoomed = lbImg.classList.toggle('is-zoomed');
+      lbZoomBtn.textContent = zoomed ? '🔍 Fit Screen' : '🔍 1:1 Zoom';
+    });
+    lbStage.addEventListener('click', closeLightbox);
+
+    // 2. Full Artifact Viewer Modal
+    const artModal = document.createElement('div');
+    artModal.className = 'rt-artifact-modal hidden';
+    artModal.setAttribute('role', 'dialog');
+    artModal.setAttribute('aria-label', 'Artifact Viewer');
+
+    const artSheet = document.createElement('div');
+    artSheet.className = 'rt-artifact-sheet';
+
+    const artHeader = document.createElement('div');
+    artHeader.className = 'rt-artifact-head';
+
+    const artTitleWrap = document.createElement('div');
+    artTitleWrap.className = 'rt-artifact-title-wrap';
+    const artNameEl = document.createElement('div');
+    artNameEl.className = 'rt-artifact-name';
+    const artPathEl = document.createElement('div');
+    artPathEl.className = 'rt-artifact-path';
+    artTitleWrap.append(artNameEl, artPathEl);
+
+    const artControls = document.createElement('div');
+    artControls.className = 'rt-artifact-controls';
+
+    const artToggleRawBtn = document.createElement('button');
+    artToggleRawBtn.type = 'button';
+    artToggleRawBtn.className = 'rt-btn';
+    artToggleRawBtn.textContent = 'Raw Source';
+
+    const artCopyBtn = document.createElement('button');
+    artCopyBtn.type = 'button';
+    artCopyBtn.className = 'rt-btn';
+    artCopyBtn.textContent = 'Copy';
+
+    const artCloseBtn = document.createElement('button');
+    artCloseBtn.type = 'button';
+    artCloseBtn.className = 'rt-btn';
+    artCloseBtn.textContent = '✕';
+
+    artControls.append(artToggleRawBtn, artCopyBtn, artCloseBtn);
+    artHeader.append(artTitleWrap, artControls);
+
+    const artBody = document.createElement('div');
+    artBody.className = 'rt-artifact-body';
+
+    artSheet.append(artHeader, artBody);
+    artModal.appendChild(artSheet);
+
+    const closeArtModal = () => {
+      artModal.classList.add('hidden');
+      artBody.innerHTML = '';
+    };
+
+    artCloseBtn.addEventListener('click', closeArtModal);
+    artModal.addEventListener('click', (e) => {
+      if (e.target === artModal) closeArtModal();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (!lightbox.classList.contains('hidden')) {
+          e.stopPropagation();
+          closeLightbox();
+        } else if (!artModal.classList.contains('hidden')) {
+          e.stopPropagation();
+          closeArtModal();
+        }
+      }
+    });
+
+    document.body.append(artModal, lightbox);
+
+    modalsSingleton = {
+      lightbox,
+      lbImg,
+      lbTitle,
+      lbZoomBtn,
+      artModal,
+      artNameEl,
+      artPathEl,
+      artBody,
+      artToggleRawBtn,
+      artCopyBtn,
+      openImage(src, caption) {
+        if (!src) return;
+        lbImg.classList.remove('is-zoomed');
+        lbZoomBtn.textContent = '🔍 1:1 Zoom';
+        lbImg.src = src;
+        lbTitle.textContent = caption || 'Image Preview';
+        lightbox.classList.remove('hidden');
+      },
+    };
+    return modalsSingleton;
+  }
+
+  async function resolveAssetSrc(ctx, filePath) {
+    if (!ctx || typeof ctx.loadAssetUrl !== 'function' || !filePath) return '';
+    const key = `${ctx.sessionId}:${filePath}`;
+    if (assetDataCache.has(key)) {
+      return assetDataCache.get(key);
+    }
+    const p = Promise.resolve(ctx.loadAssetUrl(ctx.sessionId, filePath)).catch(() => '');
+    assetDataCache.set(key, p);
+    const res = await p;
+    if (!res) assetDataCache.delete(key);
+    return res || '';
+  }
+
+  function copyWithButtonFeedback(ctx, text, btnEl, defaultLabel = 'Copy') {
+    if (ctx && typeof ctx.onCopyText === 'function') {
+      ctx.onCopyText(text);
+    } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    if (btnEl) {
+      btnEl.textContent = 'Copied ✓';
+      setTimeout(() => {
+        btnEl.textContent = defaultLabel;
+      }, 1300);
+    }
+  }
+
+  async function openArtifactModal(ctx, filePath, displayName = '') {
+    const modals = ensureModals();
+    if (!modals || !ctx || typeof ctx.readArtifact !== 'function') return;
+
+    modals.artNameEl.textContent = `📄 ${displayName || posixBasename(filePath) || 'Artifact'}`;
+    modals.artPathEl.textContent = filePath;
+    modals.artBody.innerHTML = '';
+    const loading = document.createElement('div');
+    loading.className = 'rt-loading';
+    loading.textContent = 'Loading artifact…';
+    modals.artBody.appendChild(loading);
+    modals.artToggleRawBtn.classList.add('hidden');
+    modals.artCopyBtn.classList.add('hidden');
+    modals.artModal.classList.remove('hidden');
+
+    try {
+      const res = await ctx.readArtifact(ctx.sessionId, filePath);
+      modals.artBody.innerHTML = '';
+
+      if (!res || !res.ok) {
+        const errEl = document.createElement('div');
+        errEl.className = 'rt-error-box';
+        errEl.textContent = (res && res.error) || 'Artifact could not be loaded.';
+        modals.artBody.appendChild(errEl);
+        return;
+      }
+
+      modals.artNameEl.textContent = `${res.kind === 'image' ? '🖼' : '📄'} ${res.name || displayName}`;
+      modals.artPathEl.textContent = res.path || filePath;
+
+      if (res.kind === 'image') {
+        const imgUrl = res.dataUrl || res.assetUrl || (await resolveAssetSrc(ctx, res.path || filePath));
+        const imgWrap = document.createElement('div');
+        imgWrap.className = 'rt-art-image-center';
+        const img = document.createElement('img');
+        img.className = 'rt-art-full-img';
+        img.src = imgUrl;
+        img.alt = res.name || '';
+        img.addEventListener('click', () => modals.openImage(imgUrl, res.name));
+        imgWrap.appendChild(img);
+        modals.artBody.appendChild(imgWrap);
+        return;
+      }
+
+      if (res.kind === 'pdf') {
+        const pdfUrl = res.dataUrl || res.assetUrl || (await resolveAssetSrc(ctx, res.path || filePath));
+        const note = document.createElement('div');
+        note.className = 'rt-prose';
+        const link = document.createElement('a');
+        link.href = pdfUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.className = 'rt-file-pill';
+        link.textContent = `📑 Open ${res.name} in PDF viewer ↗`;
+        note.appendChild(link);
+        modals.artBody.appendChild(note);
+        return;
+      }
+
+      const rawContent = String(res.content || '');
+      const artBaseDir = posixDirname(res.path || filePath);
+      const renderedEl = document.createElement('div');
+      renderedEl.className = 'rt-prose rt-artifact-prose';
+
+      const isMarkdown =
+        res.kind === 'markdown' || /\.(?:md|markdown)$/i.test(res.name || filePath);
+      if (isMarkdown) {
+        renderMarkdownInto(renderedEl, rawContent, { ...ctx, baseDir: artBaseDir });
+      } else {
+        renderedEl.appendChild(
+          buildCodeFenceDom({ lang: (res.name || '').split('.').pop() || 'text', code: rawContent }, ctx)
+        );
+      }
+
+      const rawPre = document.createElement('pre');
+      rawPre.className = 'rt-raw-source hidden';
+      rawPre.textContent = rawContent;
+
+      modals.artBody.append(renderedEl, rawPre);
+
+      let showingRaw = false;
+      modals.artToggleRawBtn.classList.toggle('hidden', !isMarkdown);
+      modals.artToggleRawBtn.textContent = 'Raw Source';
+      modals.artToggleRawBtn.onclick = () => {
+        showingRaw = !showingRaw;
+        renderedEl.classList.toggle('hidden', showingRaw);
+        rawPre.classList.toggle('hidden', !showingRaw);
+        modals.artToggleRawBtn.textContent = showingRaw ? 'Rendered View' : 'Raw Source';
+      };
+
+      modals.artCopyBtn.classList.remove('hidden');
+      modals.artCopyBtn.textContent = 'Copy';
+      modals.artCopyBtn.onclick = () => {
+        copyWithButtonFeedback(ctx, rawContent, modals.artCopyBtn, 'Copy');
+      };
+    } catch (err) {
+      modals.artBody.innerHTML = '';
+      const errEl = document.createElement('div');
+      errEl.className = 'rt-error-box';
+      errEl.textContent = err.message || 'Failed to read artifact.';
+      modals.artBody.appendChild(errEl);
+    }
+  }
+
+  // ==========================================================================
+  // 3. SAFE DOM BUILDERS FOR BLOCK & INLINE NODES
+  // ==========================================================================
+
+  function appendTextWithBreaks(parent, value) {
+    const parts = String(value || '').split('\n');
+    parts.forEach((part, idx) => {
+      if (part) parent.appendChild(document.createTextNode(part));
+      if (idx < parts.length - 1) parent.appendChild(document.createElement('br'));
+    });
+  }
+
+  function buildImageFigureDom(alt, rawSrc, ctx) {
+    const fig = document.createElement('figure');
+    fig.className = 'rt-img-card';
+
+    const img = document.createElement('img');
+    img.className = 'rt-inline-img';
+    img.alt = alt || posixBasename(rawSrc) || 'CLI Image';
+    img.loading = 'lazy';
+    keepPinnedOnMediaLoad(img);
+
+    const local = resolveLocalPath(rawSrc, ctx && ctx.baseDir);
+    const extUrl = !local ? sanitizeExternalUrl(rawSrc) : '';
+
+    if (local) {
+      resolveAssetSrc(ctx, local.filePath).then((resolvedUrl) => {
+        if (resolvedUrl) {
+          img.src = resolvedUrl;
+          img.addEventListener('click', () => {
+            const modals = ensureModals();
+            if (modals) modals.openImage(resolvedUrl, alt || posixBasename(local.filePath));
+          });
+        } else {
+          fig.classList.add('is-broken');
+        }
+      });
+    } else if (extUrl) {
+      img.src = extUrl;
+      img.addEventListener('click', () => {
+        const modals = ensureModals();
+        if (modals) modals.openImage(extUrl, alt || extUrl);
+      });
+    }
+
+    fig.appendChild(img);
+    if (alt) {
+      const cap = document.createElement('figcaption');
+      cap.className = 'rt-img-caption';
+      cap.textContent = alt;
+      fig.appendChild(cap);
+    }
+    return fig;
+  }
+
+  function renderInlineTokensInto(parent, tokens, ctx) {
+    for (const tok of tokens) {
+      switch (tok.type) {
+        case 'text':
+          appendTextWithBreaks(parent, tok.value);
+          break;
+
+        case 'code': {
+          const c = document.createElement('code');
+          c.className = 'rt-inline-code';
+          c.textContent = tok.code;
+          parent.appendChild(c);
+          break;
+        }
+
+        case 'bold': {
+          const b = document.createElement('strong');
+          renderInlineTokensInto(b, tok.children, ctx);
+          parent.appendChild(b);
+          break;
+        }
+
+        case 'italic': {
+          const em = document.createElement('em');
+          renderInlineTokensInto(em, tok.children, ctx);
+          parent.appendChild(em);
+          break;
+        }
+
+        case 'bold_italic': {
+          const b = document.createElement('strong');
+          const em = document.createElement('em');
+          renderInlineTokensInto(em, tok.children, ctx);
+          b.appendChild(em);
+          parent.appendChild(b);
+          break;
+        }
+
+        case 'strike': {
+          const del = document.createElement('del');
+          renderInlineTokensInto(del, tok.children, ctx);
+          parent.appendChild(del);
+          break;
+        }
+
+        case 'image': {
+          parent.appendChild(buildImageFigureDom(tok.alt, tok.src, ctx));
+          break;
+        }
+
+        case 'autolink': {
+          const safeHref = sanitizeExternalUrl(tok.href);
+          if (!safeHref) {
+            appendTextWithBreaks(parent, tok.href);
+            break;
+          }
+          const a = document.createElement('a');
+          a.className = 'rt-link';
+          a.href = safeHref;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = safeHref;
+          if (ctx && typeof ctx.onOpenExternalUrl === 'function') {
+            a.addEventListener('click', (e) => {
+              e.preventDefault();
+              ctx.onOpenExternalUrl(safeHref);
+            });
+          }
+          parent.appendChild(a);
+          break;
+        }
+
+        case 'link': {
+          const local = resolveLocalPath(tok.href, ctx && ctx.baseDir);
+          if (local) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'rt-file-pill';
+            const base = posixBasename(local.filePath) || local.filePath;
+            const isImg = IMAGE_EXT_RE.test(local.filePath);
+            const isPreviewDoc = PREVIEWABLE_DOC_EXT_RE.test(local.filePath);
+            const knownArtifact =
+              ctx &&
+              ctx.authorizedPathSet &&
+              ctx.authorizedPathSet.has(local.filePath);
+            const isBrainFile =
+              local.filePath.includes('/antigravity-cli/brain/') ||
+              local.filePath.includes('/.claude/plans/');
+
+            const canPreviewInModal = (isImg || isPreviewDoc) && (knownArtifact || isBrainFile);
+            btn.title = canPreviewInModal
+              ? `Preview ${local.filePath}`
+              : `${local.filePath}${local.lineAnchor ? ':' + local.lineAnchor : ''} (click to copy path)`;
+
+            const iconSpan = document.createElement('span');
+            iconSpan.className = 'rt-file-pill-icon';
+            iconSpan.textContent = isImg ? '🖼' : canPreviewInModal ? '📄' : '⌘';
+
+            const labelSpan = document.createElement('span');
+            labelSpan.textContent =
+              tok.label && tok.label !== local.filePath
+                ? `${tok.label}${local.lineAnchor && !tok.label.includes(':') ? ':' + local.lineAnchor : ''}`
+                : `${base}${local.lineAnchor ? ':' + local.lineAnchor : ''}`;
+
+            btn.append(iconSpan, labelSpan);
+            btn.addEventListener('click', () => {
+              if (canPreviewInModal) {
+                openArtifactModal(ctx, local.filePath, base);
+              } else {
+                const copyRef = local.lineAnchor
+                  ? `${local.filePath}:${local.lineAnchor}`
+                  : local.filePath;
+                copyWithButtonFeedback(ctx, copyRef, labelSpan, labelSpan.textContent);
+              }
+            });
+            parent.appendChild(btn);
+            break;
+          }
+
+          const safeExt = sanitizeExternalUrl(tok.href);
+          if (safeExt) {
+            const a = document.createElement('a');
+            a.className = 'rt-link';
+            a.href = safeExt;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            renderInlineTokensInto(a, tok.children, ctx);
+            if (ctx && typeof ctx.onOpenExternalUrl === 'function') {
+              a.addEventListener('click', (e) => {
+                e.preventDefault();
+                ctx.onOpenExternalUrl(safeExt);
+              });
+            }
+            parent.appendChild(a);
+          } else {
+            // Neutralize dangerous schemes like javascript: into plain text
+            renderInlineTokensInto(parent, tok.children, ctx);
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  function buildCodeFenceDom(block, ctx) {
+    const wrap = document.createElement('div');
+    const lang = block.lang || '';
+    const isDiff = lang === 'diff' || lang === 'patch';
+    const isMermaid = lang === 'mermaid' || lang === 'mmd';
+    wrap.className = `rt-code-block${isDiff ? ' is-diff' : ''}${isMermaid ? ' is-diagram' : ''}`;
+
+    const head = document.createElement('div');
+    head.className = 'rt-code-head';
+
+    const langBadge = document.createElement('span');
+    langBadge.className = 'rt-code-lang';
+    const lineCount = block.code ? block.code.split('\n').length : 0;
+    langBadge.textContent = isMermaid
+      ? `◈ Mermaid Diagram · ${lineCount} lines`
+      : `${lang || 'code'} · ${lineCount} line${lineCount === 1 ? '' : 's'}`;
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'rt-code-copy';
+    copyBtn.textContent = 'Copy';
+    copyBtn.addEventListener('click', () => {
+      copyWithButtonFeedback(ctx, block.code, copyBtn, 'Copy');
+    });
+
+    head.append(langBadge, copyBtn);
+
+    const pre = document.createElement('pre');
+    pre.className = 'rt-code-pre';
+
+    if (isDiff) {
+      const codeEl = document.createElement('code');
+      for (const dLine of block.code.split('\n')) {
+        const lineSpan = document.createElement('span');
+        lineSpan.className =
+          dLine.startsWith('+') && !dLine.startsWith('+++')
+            ? 'rt-diff-line rt-diff-add'
+            : dLine.startsWith('-') && !dLine.startsWith('---')
+              ? 'rt-diff-line rt-diff-del'
+              : dLine.startsWith('@@')
+                ? 'rt-diff-line rt-diff-hunk'
+                : 'rt-diff-line';
+        lineSpan.textContent = dLine + '\n';
+        codeEl.appendChild(lineSpan);
+      }
+      pre.appendChild(codeEl);
+    } else {
+      const codeEl = document.createElement('code');
+      codeEl.textContent = block.code;
+      pre.appendChild(codeEl);
+    }
+
+    wrap.append(head, pre);
+    return wrap;
+  }
+
+  function buildCarouselDom(block, ctx) {
+    const wrap = document.createElement('div');
+    wrap.className = 'rt-carousel';
+
+    let activeIdx = 0;
+    const total = block.slides.length;
+
+    const nav = document.createElement('div');
+    nav.className = 'rt-carousel-nav';
+
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'rt-btn';
+    prevBtn.textContent = '◀ Prev';
+
+    const counter = document.createElement('span');
+    counter.className = 'rt-carousel-count';
+
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'rt-btn';
+    nextBtn.textContent = 'Next ▶';
+
+    nav.append(prevBtn, counter, nextBtn);
+
+    const stage = document.createElement('div');
+    stage.className = 'rt-carousel-stage';
+
+    const slideEls = block.slides.map((slideBlocks) => {
+      const sEl = document.createElement('div');
+      sEl.className = 'rt-carousel-slide hidden';
+      renderBlocksInto(sEl, slideBlocks, ctx);
+      stage.appendChild(sEl);
+      return sEl;
+    });
+
+    const syncSlide = () => {
+      counter.textContent = `Slide ${activeIdx + 1} of ${total}`;
+      prevBtn.disabled = activeIdx === 0;
+      nextBtn.disabled = activeIdx === total - 1;
+      slideEls.forEach((el, idx) => el.classList.toggle('hidden', idx !== activeIdx));
+    };
+
+    prevBtn.addEventListener('click', () => {
+      if (activeIdx > 0) {
+        activeIdx--;
+        syncSlide();
+      }
+    });
+    nextBtn.addEventListener('click', () => {
+      if (activeIdx < total - 1) {
+        activeIdx++;
+        syncSlide();
+      }
+    });
+
+    syncSlide();
+    wrap.append(nav, stage);
+    return wrap;
+  }
+
+  function renderBlocksInto(container, blocks, ctx) {
+    for (const block of blocks) {
+      switch (block.type) {
+        case 'heading': {
+          const lvl = Math.max(1, Math.min(6, block.level));
+          const h = document.createElement(`h${lvl}`);
+          h.className = `rt-h rt-h${lvl}`;
+          renderInlineTokensInto(h, tokenizeInline(block.text), ctx);
+          container.appendChild(h);
+          break;
+        }
+
+        case 'paragraph': {
+          const p = document.createElement('p');
+          p.className = 'rt-p';
+          renderInlineTokensInto(p, tokenizeInline(block.text), ctx);
+          container.appendChild(p);
+          break;
+        }
+
+        case 'hr': {
+          const hr = document.createElement('hr');
+          hr.className = 'rt-hr';
+          container.appendChild(hr);
+          break;
+        }
+
+        case 'fence': {
+          container.appendChild(buildCodeFenceDom(block, ctx));
+          break;
+        }
+
+        case 'carousel': {
+          container.appendChild(buildCarouselDom(block, ctx));
+          break;
+        }
+
+        case 'alert': {
+          const meta = ALERT_META[block.alertKind] || ALERT_META.NOTE;
+          const box = document.createElement('div');
+          box.className = `rt-alert ${meta.cls}`;
+          const head = document.createElement('div');
+          head.className = 'rt-alert-title';
+          head.textContent = `${meta.icon} ${meta.label}`;
+          const body = document.createElement('div');
+          body.className = 'rt-alert-body';
+          renderBlocksInto(body, block.blocks, ctx);
+          box.append(head, body);
+          container.appendChild(box);
+          break;
+        }
+
+        case 'blockquote': {
+          const bq = document.createElement('blockquote');
+          bq.className = 'rt-blockquote';
+          renderBlocksInto(bq, block.blocks, ctx);
+          container.appendChild(bq);
+          break;
+        }
+
+        case 'table': {
+          const scrollWrap = document.createElement('div');
+          scrollWrap.className = 'rt-table-wrap';
+          const tbl = document.createElement('table');
+          tbl.className = 'rt-table';
+
+          const thead = document.createElement('thead');
+          const trHead = document.createElement('tr');
+          block.headers.forEach((hdrText, colIdx) => {
+            const th = document.createElement('th');
+            if (block.aligns[colIdx]) th.style.textAlign = block.aligns[colIdx];
+            renderInlineTokensInto(th, tokenizeInline(hdrText), ctx);
+            trHead.appendChild(th);
+          });
+          thead.appendChild(trHead);
+          tbl.appendChild(thead);
+
+          const tbody = document.createElement('tbody');
+          for (const row of block.rows) {
+            const tr = document.createElement('tr');
+            block.headers.forEach((_h, colIdx) => {
+              const td = document.createElement('td');
+              if (block.aligns[colIdx]) td.style.textAlign = block.aligns[colIdx];
+              renderInlineTokensInto(td, tokenizeInline(row[colIdx] || ''), ctx);
+              tr.appendChild(td);
+            });
+            tbody.appendChild(tr);
+          }
+          tbl.appendChild(tbody);
+          scrollWrap.appendChild(tbl);
+          container.appendChild(scrollWrap);
+          break;
+        }
+
+        case 'list': {
+          const listEl = document.createElement(block.ordered ? 'ol' : 'ul');
+          listEl.className = block.ordered ? 'rt-list rt-ol' : 'rt-list rt-ul';
+          if (block.ordered && block.start > 1) listEl.start = block.start;
+
+          for (const item of block.items) {
+            const li = document.createElement('li');
+            li.className = 'rt-li';
+            if (item.checked !== null) {
+              li.classList.add('rt-task-li');
+              const chk = document.createElement('span');
+              chk.className =
+                item.checked === true
+                  ? 'rt-task-box is-done'
+                  : item.checked === 'progress'
+                    ? 'rt-task-box is-progress'
+                    : 'rt-task-box';
+              chk.textContent =
+                item.checked === true ? '✓' : item.checked === 'progress' ? '●' : '○';
+              li.appendChild(chk);
+            }
+            const span = document.createElement('span');
+            span.className = 'rt-li-content';
+            renderInlineTokensInto(span, tokenizeInline(item.text), ctx);
+            li.appendChild(span);
+
+            if (item.subBlocks && item.subBlocks.length > 0) {
+              const subWrap = document.createElement('div');
+              subWrap.className = 'rt-li-sub';
+              renderBlocksInto(subWrap, item.subBlocks, ctx);
+              li.appendChild(subWrap);
+            }
+            listEl.appendChild(li);
+          }
+          container.appendChild(listEl);
+          break;
+        }
+      }
+    }
+  }
+
+  function renderMarkdownInto(container, markdownText, ctx = {}) {
+    const blocks = parseMarkdownBlocks(markdownText);
+    renderBlocksInto(container, blocks, ctx);
+    return container;
+  }
+
+  // ==========================================================================
+  // 4. STICKY CATEGORIZED TYPE DRAWERS, TOOL TOGGLE & COMPACTION CARDS
+  // ==========================================================================
+
+  function categorizeItems(artifacts) {
+    const groups = {
+      artifact: [],
+      picture: [],
+      document: [],
+    };
+    for (const item of artifacts || []) {
+      if (!item || !item.path) continue;
+      const cat =
+        item.category === 'picture' || item.kind === 'image'
+          ? 'picture'
+          : item.category === 'document' || item.kind === 'pdf' || item.kind === 'data'
+            ? 'document'
+            : 'artifact';
+      groups[cat].push(item);
+    }
+    return groups;
+  }
+
+  function countFeedTools(feedItems) {
+    let total = 0;
+    for (const f of feedItems || []) {
+      if (!f) continue;
+      if (Array.isArray(f.tools)) {
+        const nonQ = f.tools.filter((t) => t && t.kind !== 'question' && t.kind !== 'artifact');
+        total += nonQ.length;
+      } else if (f.kind === 'tool') {
+        total += 1;
+      }
+    }
+    return total;
+  }
+
+  function buildStickyControlDockDom(containerEl, artifacts, feedItems, ctx) {
+    const groups = categorizeItems(artifacts);
+    const toolCount = countFeedTools(feedItems);
+    const totalMedia =
+      groups.artifact.length + groups.picture.length + groups.document.length;
+
+    if (totalMedia === 0 && toolCount === 0 && (!feedItems || feedItems.length === 0)) {
+      return null;
+    }
+
+    const dock = document.createElement('div');
+    dock.className = 'rt-sticky-dock';
+
+    const bar = document.createElement('div');
+    bar.className = 'rt-toolbar-row';
+
+    const tabsWrap = document.createElement('div');
+    tabsWrap.className = 'rt-drawer-tabs';
+
+    const drawerSpecs = [
+      {
+        key: 'artifact',
+        icon: '📄',
+        label: 'Artifacts',
+        fullTitle: 'Artifacts & Plans',
+        items: groups.artifact,
+      },
+      {
+        key: 'picture',
+        icon: '🖼',
+        label: 'Pictures',
+        fullTitle: 'Pictures & Diagrams',
+        items: groups.picture,
+      },
+      {
+        key: 'document',
+        icon: '📎',
+        label: 'Documents',
+        fullTitle: 'Attached & Data Documents',
+        items: groups.document,
+      },
+    ];
+
+    const drawerHost = document.createElement('div');
+    drawerHost.className = 'rt-type-drawer hidden';
+
+    let activeDrawer = openDrawerBySession.get(ctx.sessionId) || null;
+    if (activeDrawer && groups[activeDrawer] && groups[activeDrawer].length === 0) {
+      activeDrawer = null;
+      openDrawerBySession.set(ctx.sessionId, null);
+    }
+
+    const tabBtns = new Map();
+
+    const renderOpenDrawer = () => {
+      for (const [k, btn] of tabBtns.entries()) {
+        btn.classList.toggle('is-open', k === activeDrawer);
+      }
+      if (!activeDrawer) {
+        drawerHost.classList.add('hidden');
+        drawerHost.innerHTML = '';
+        return;
+      }
+
+      const spec = drawerSpecs.find((s) => s.key === activeDrawer);
+      if (!spec || spec.items.length === 0) {
+        drawerHost.classList.add('hidden');
+        drawerHost.innerHTML = '';
+        return;
+      }
+
+      drawerHost.classList.remove('hidden');
+      drawerHost.innerHTML = '';
+
+      const dHead = document.createElement('div');
+      dHead.className = 'rt-drawer-head';
+      const dTitle = document.createElement('span');
+      dTitle.className = 'rt-drawer-title';
+      dTitle.textContent = `${spec.icon} ${spec.fullTitle} (${spec.items.length})`;
+
+      const dClose = document.createElement('button');
+      dClose.type = 'button';
+      dClose.className = 'rt-drawer-close';
+      dClose.textContent = '✕ Close';
+      dClose.addEventListener('click', () => {
+        activeDrawer = null;
+        openDrawerBySession.set(ctx.sessionId, null);
+        renderOpenDrawer();
+      });
+      dHead.append(dTitle, dClose);
+
+      const dBody = document.createElement('div');
+      dBody.className =
+        spec.key === 'picture' ? 'rt-drawer-grid is-pictures' : 'rt-drawer-grid is-docs';
+
+      for (const art of spec.items) {
+        if (spec.key === 'picture') {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'rt-art-thumb-card';
+          card.title = art.summary ? `${art.name} — ${art.summary}` : art.name;
+
+          const thumb = document.createElement('img');
+          thumb.className = 'rt-art-thumb-img';
+          thumb.alt = art.name;
+          resolveAssetSrc(ctx, art.path).then((url) => {
+            if (url) thumb.src = url;
+          });
+
+          const label = document.createElement('span');
+          label.className = 'rt-art-thumb-label';
+          label.textContent = art.name;
+
+          const meta = document.createElement('span');
+          meta.className = 'rt-art-thumb-meta';
+          const sz = formatByteSize(art.size);
+          meta.textContent = `${art.source === 'uploaded' ? 'Uploaded' : 'Generated'}${
+            sz ? ' · ' + sz : ''
+          }`;
+
+          card.append(thumb, label, meta);
+          card.addEventListener('click', async () => {
+            const url = await resolveAssetSrc(ctx, art.path);
+            const modals = ensureModals();
+            if (modals && url) {
+              modals.openImage(url, art.name);
+            } else {
+              openArtifactModal(ctx, art.path, art.name);
+            }
+          });
+          dBody.appendChild(card);
+        } else {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'rt-art-doc-card';
+          card.title = art.summary || art.path;
+
+          const top = document.createElement('div');
+          top.className = 'rt-art-doc-top';
+          const icon = document.createElement('span');
+          icon.textContent =
+            art.kind === 'pdf' ? '📑' : spec.key === 'document' ? '📎' : '📄';
+          const name = document.createElement('span');
+          name.className = 'rt-art-doc-name';
+          name.textContent = art.name;
+          const sz = formatByteSize(art.size);
+          top.append(icon, name);
+          if (sz) {
+            const szSpan = document.createElement('span');
+            szSpan.className = 'rt-art-doc-size';
+            szSpan.textContent = sz;
+            top.appendChild(szSpan);
+          }
+          card.appendChild(top);
+
+          if (art.summary) {
+            const sub = document.createElement('div');
+            sub.className = 'rt-art-doc-sub';
+            sub.textContent = art.summary;
+            card.appendChild(sub);
+          }
+
+          card.addEventListener('click', () => {
+            openArtifactModal(ctx, art.path, art.name);
+          });
+          dBody.appendChild(card);
+        }
+      }
+
+      drawerHost.append(dHead, dBody);
+    };
+
+    for (const spec of drawerSpecs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const count = spec.items.length;
+      btn.className = `rt-drawer-pill${count === 0 ? ' is-empty' : ''}`;
+      btn.disabled = count === 0;
+      btn.dataset.drawerType = spec.key;
+
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = `${spec.icon} ${spec.label}`;
+      const badgeSpan = document.createElement('span');
+      badgeSpan.className = 'rt-drawer-count';
+      badgeSpan.textContent = String(count);
+
+      btn.append(labelSpan, badgeSpan);
+      btn.title =
+        count > 0
+          ? `Toggle ${spec.fullTitle} drawer (${count})`
+          : `No ${spec.label.toLowerCase()} in this session`;
+
+      btn.addEventListener('click', () => {
+        if (count === 0) return;
+        activeDrawer = activeDrawer === spec.key ? null : spec.key;
+        openDrawerBySession.set(ctx.sessionId, activeDrawer);
+        renderOpenDrawer();
+      });
+
+      tabBtns.set(spec.key, btn);
+      tabsWrap.appendChild(btn);
+    }
+
+    // Tool Calls Display Toggle
+    const rightWrap = document.createElement('div');
+    rightWrap.className = 'rt-toolbar-right';
+
+    const toolToggleBtn = document.createElement('button');
+    toolToggleBtn.type = 'button';
+    toolToggleBtn.className = 'rt-tools-toggle-btn';
+
+    const syncToolToggleUi = () => {
+      const shown = getShowToolsPref();
+      containerEl.classList.toggle('rt-hide-tools', !shown);
+      toolToggleBtn.classList.toggle('is-on', shown);
+      toolToggleBtn.classList.toggle('is-off', !shown);
+      toolToggleBtn.textContent = shown
+        ? `⚙ Tools: ON${toolCount > 0 ? ` (${toolCount})` : ''}`
+        : `⚙ Tools: Hidden${toolCount > 0 ? ` (${toolCount})` : ''}`;
+      toolToggleBtn.title = shown
+        ? 'Click to hide tool calls and step checklists'
+        : 'Click to display tool calls and step checklists';
+    };
+
+    toolToggleBtn.addEventListener('click', () => {
+      const wasNearBottom =
+        containerEl.scrollHeight - containerEl.scrollTop - containerEl.clientHeight < 120;
+      const next = !getShowToolsPref();
+      setShowToolsPref(next);
+      syncToolToggleUi();
+      if (wasNearBottom) {
+        scrollToBottom(containerEl);
+      }
+    });
+
+    syncToolToggleUi();
+    rightWrap.appendChild(toolToggleBtn);
+
+    bar.append(tabsWrap, rightWrap);
+    dock.append(bar, drawerHost);
+    renderOpenDrawer();
+    return dock;
+  }
+
+  function buildCompactionCardDom(item, ctx) {
+    const card = document.createElement('article');
+    card.className = 'rt-turn-card kind-compaction';
+
+    const details = document.createElement('details');
+    details.className = 'rt-compaction-details';
+
+    const summary = document.createElement('summary');
+    summary.className = 'rt-compaction-summary';
+
+    const left = document.createElement('div');
+    left.className = 'rt-compaction-title-row';
+    const icon = document.createElement('span');
+    icon.textContent = '📦';
+    const title = document.createElement('span');
+    title.className = 'rt-compaction-label';
+    title.textContent = item.label || 'Context Compressed · Archived Summary';
+    left.append(icon, title);
+
+    if (item.summaryMeta) {
+      const badge = document.createElement('span');
+      badge.className = 'rt-compaction-badge';
+      badge.textContent = item.summaryMeta;
+      left.appendChild(badge);
+    }
+
+    const hint = document.createElement('span');
+    hint.className = 'rt-compaction-hint';
+    hint.textContent = 'Expand ▾';
+
+    summary.append(left, hint);
+    details.appendChild(summary);
+
+    if (item.text) {
+      const body = document.createElement('div');
+      body.className = 'rt-compaction-body rt-prose';
+      renderMarkdownInto(body, item.text, ctx);
+      details.appendChild(body);
+    }
+
+    details.addEventListener('toggle', () => {
+      hint.textContent = details.open ? 'Collapse ▴' : 'Expand ▾';
+    });
+
+    card.appendChild(details);
+    return card;
+  }
+
+  function buildAttachmentsGridDom(attachments, ctx) {
+    if (!Array.isArray(attachments) || attachments.length === 0) return null;
+    const grid = document.createElement('div');
+    grid.className = 'rt-turn-attachments';
+
+    for (const att of attachments) {
+      if (att.kind === 'image') {
+        const fig = buildImageFigureDom(att.name, att.path, ctx);
+        fig.classList.add('is-attachment');
+        grid.appendChild(fig);
+      } else {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rt-art-inline-callout';
+        const title = document.createElement('div');
+        title.className = 'rt-art-inline-title';
+        title.textContent = `📄 ${att.name} — Open Artifact ↗`;
+        btn.appendChild(title);
+        if (att.summary) {
+          const sum = document.createElement('div');
+          sum.className = 'rt-art-inline-sub';
+          sum.textContent = att.summary;
+          btn.appendChild(sum);
+        }
+        btn.addEventListener('click', () => openArtifactModal(ctx, att.path, att.name));
+        grid.appendChild(btn);
+      }
+    }
+    return grid;
+  }
+
+  function buildStepsChecklistDom(stepsTool) {
+    const box = document.createElement('div');
+    box.className = 'rt-steps-card';
+
+    const head = document.createElement('div');
+    head.className = 'rt-steps-head';
+    head.textContent = `📋 ${stepsTool.summary || 'Task Progress'}`;
+    box.appendChild(head);
+
+    const ul = document.createElement('div');
+    ul.className = 'rt-steps-list';
+    for (const s of stepsTool.steps || []) {
+      const row = document.createElement('div');
+      const st = s.status || 'pending';
+      row.className = `rt-step-row status-${st}`;
+      const badge = document.createElement('span');
+      badge.className = 'rt-step-icon';
+      badge.textContent =
+        st === 'done' || st === 'completed'
+          ? '✓'
+          : st === 'in_progress'
+            ? '●'
+            : st === 'failed'
+              ? '✕'
+              : '○';
+      const txt = document.createElement('span');
+      txt.className = 'rt-step-title';
+      txt.textContent = s.title;
+      row.append(badge, txt);
+      ul.appendChild(row);
+    }
+    box.appendChild(ul);
+    return box;
+  }
+
+  function buildQuestionsInteractiveDom(questionTool, ctx) {
+    const wrap = document.createElement('div');
+    wrap.className = 'rt-question-card';
+
+    for (const q of questionTool.questions || []) {
+      const qBlock = document.createElement('div');
+      qBlock.className = 'rt-q-item';
+
+      if (q.question) {
+        const qTitle = document.createElement('div');
+        qTitle.className = 'rt-q-prompt';
+        qTitle.textContent = `❓ ${q.question}`;
+        qBlock.appendChild(qTitle);
+      }
+
+      if (Array.isArray(q.options) && q.options.length > 0) {
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'rt-q-options';
+        q.options.forEach((optText, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'rt-q-opt-btn';
+
+          const numBadge = document.createElement('span');
+          numBadge.className = 'rt-q-opt-num';
+          numBadge.textContent = String(idx + 1);
+
+          const labelSpan = document.createElement('span');
+          labelSpan.className = 'rt-q-opt-text';
+          labelSpan.textContent = optText;
+
+          btn.append(numBadge, labelSpan);
+          btn.title = `Send option ${idx + 1} to CLI`;
+          btn.addEventListener('click', () => {
+            if (ctx && typeof ctx.onSendInput === 'function') {
+              ctx.onSendInput(String(idx + 1), true);
+              btn.classList.add('is-sent');
+            }
+          });
+          optsWrap.appendChild(btn);
+        });
+        qBlock.appendChild(optsWrap);
+      }
+
+      wrap.appendChild(qBlock);
+    }
+    return wrap;
+  }
+
+  function buildToolsSectionDom(tools, ctx, { expandedByDefault = false } = {}) {
+    if (!Array.isArray(tools) || tools.length === 0) return null;
+
+    const frag = document.createDocumentFragment();
+    const regularTools = [];
+
+    for (const t of tools) {
+      if (t.kind === 'steps' && Array.isArray(t.steps) && t.steps.length > 0) {
+        frag.appendChild(buildStepsChecklistDom(t));
+      } else if (t.kind === 'question' && Array.isArray(t.questions) && t.questions.length > 0) {
+        frag.appendChild(buildQuestionsInteractiveDom(t, ctx));
+      } else if (t.kind === 'artifact' && t.filePath) {
+        const artBtn = document.createElement('button');
+        artBtn.type = 'button';
+        artBtn.className = 'rt-art-inline-callout';
+        const title = document.createElement('div');
+        title.className = 'rt-art-inline-title';
+        title.textContent = `📄 Artifact: ${t.fileName || posixBasename(t.filePath)} — Preview ↗`;
+        artBtn.appendChild(title);
+        if (t.summary) {
+          const sub = document.createElement('div');
+          sub.className = 'rt-art-inline-sub';
+          sub.textContent = t.summary;
+          artBtn.appendChild(sub);
+        }
+        artBtn.addEventListener('click', () =>
+          openArtifactModal(ctx, t.filePath, t.fileName || posixBasename(t.filePath))
+        );
+        frag.appendChild(artBtn);
+      } else {
+        regularTools.push(t);
+      }
+    }
+
+    if (regularTools.length > 0) {
+      const details = document.createElement('details');
+      details.className = 'rt-tools-drawer';
+      if (expandedByDefault || regularTools.some((t) => t.isError)) {
+        details.open = true;
+      }
+
+      const summary = document.createElement('summary');
+      summary.className = 'rt-tools-summary';
+
+      const iconMap = {
+        command: '$',
+        file_edit: '✎',
+        file_write: '＋',
+        file_read: '📖',
+        search: '⌕',
+        subagent: '🤖',
+        generic: '⚙',
+      };
+
+      if (regularTools.length === 1) {
+        const t0 = regularTools[0];
+        summary.textContent = `${iconMap[t0.kind] || '⚙'} ${t0.summary || t0.name}${
+          t0.isError ? ' (failed)' : ''
+        }`;
+      } else {
+        const previewSummaries = regularTools
+          .slice(0, 2)
+          .map((t) => t.fileName || t.summary || t.name)
+          .join(', ');
+        summary.textContent = `⚙ ${regularTools.length} tool actions · ${previewSummaries}${
+          regularTools.length > 2 ? '…' : ''
+        }`;
+      }
+      details.appendChild(summary);
+
+      const list = document.createElement('div');
+      list.className = 'rt-tools-list';
+
+      for (const t of regularTools) {
+        const item = document.createElement('div');
+        item.className = `rt-tool-entry${t.isError ? ' is-error' : ''}`;
+
+        const head = document.createElement('div');
+        head.className = 'rt-tool-entry-head';
+        head.textContent = `${iconMap[t.kind] || '⚙'} ${t.summary || t.name}`;
+        item.appendChild(head);
+
+        if (t.command) {
+          const cmdPre = document.createElement('pre');
+          cmdPre.className = 'rt-tool-cmd';
+          cmdPre.textContent = `$ ${t.command}`;
+          item.appendChild(cmdPre);
+        } else if (t.filePath) {
+          const pathLine = document.createElement('div');
+          pathLine.className = 'rt-tool-path';
+          pathLine.textContent = `${t.filePath}${t.range ? ':' + t.range : ''}`;
+          item.appendChild(pathLine);
+        }
+
+        if (t.output) {
+          const outDetails = document.createElement('details');
+          outDetails.className = 'rt-tool-output-details';
+          if (t.isError) outDetails.open = true;
+          const outSum = document.createElement('summary');
+          outSum.textContent = t.isError ? '✕ Command error / output' : '▸ View command output';
+          const outPre = document.createElement('pre');
+          outPre.className = 'rt-tool-output';
+          outPre.textContent = t.output;
+          outDetails.append(outSum, outPre);
+          item.appendChild(outDetails);
+        }
+
+        list.appendChild(item);
+      }
+
+      details.appendChild(list);
+      frag.appendChild(details);
+    }
+
+    return frag;
+  }
+
+  function buildThinkingDom(thinkingText) {
+    if (!thinkingText) return null;
+    const details = document.createElement('details');
+    details.className = 'rt-thinking';
+    const sum = document.createElement('summary');
+    sum.className = 'rt-thinking-summary';
+    const preview = thinkingText.replace(/\s+/g, ' ').trim().slice(0, 72);
+    sum.textContent = `💭 Thought · ${preview}${thinkingText.length > 72 ? '…' : ''}`;
+    const body = document.createElement('div');
+    body.className = 'rt-thinking-body';
+    body.textContent = thinkingText;
+    details.append(sum, body);
+    return details;
+  }
+
+  function buildFeedTurnCardDom(item, ctx) {
+    if (item.kind === 'compaction') {
+      return buildCompactionCardDom(item, ctx);
+    }
+    const kind = item.kind || 'assistant';
+    const card = document.createElement('article');
+    card.className = `rt-turn-card kind-${kind}`;
+
+    const header = document.createElement('div');
+    header.className = 'rt-turn-head';
+
+    const role = document.createElement('span');
+    role.className = 'rt-turn-role';
+    role.textContent = item.label || kind;
+    header.appendChild(role);
+
+    if (item.text && item.text.length > 80) {
+      const copyTurnBtn = document.createElement('button');
+      copyTurnBtn.type = 'button';
+      copyTurnBtn.className = 'rt-turn-copy-btn';
+      copyTurnBtn.textContent = 'Copy';
+      copyTurnBtn.title = 'Copy raw message text';
+      copyTurnBtn.addEventListener('click', () => {
+        copyWithButtonFeedback(ctx, item.text, copyTurnBtn, 'Copy');
+      });
+      header.appendChild(copyTurnBtn);
+    }
+    card.appendChild(header);
+
+    if (item.thinking) {
+      const th = buildThinkingDom(item.thinking);
+      if (th) card.appendChild(th);
+    }
+
+    if (item.text) {
+      const prose = document.createElement('div');
+      prose.className = 'rt-prose';
+      renderMarkdownInto(prose, item.text, ctx);
+      card.appendChild(prose);
+    }
+
+    // Filter out attachments that are already rendered inline as `![...](path)` in `item.text`
+    if (Array.isArray(item.attachments) && item.attachments.length > 0) {
+      const textStr = item.text || '';
+      const extraAtts = item.attachments.filter((att) => {
+        if (att.kind === 'image' && att.path && textStr.includes(att.path)) {
+          return false;
+        }
+        return true;
+      });
+      if (extraAtts.length > 0) {
+        const attGrid = buildAttachmentsGridDom(extraAtts, ctx);
+        if (attGrid) card.appendChild(attGrid);
+      }
+    }
+
+    if (Array.isArray(item.tools) && item.tools.length > 0) {
+      const toolsFrag = buildToolsSectionDom(item.tools, ctx, {
+        expandedByDefault: false,
+      });
+      if (toolsFrag) card.appendChild(toolsFrag);
+    }
+
+    return card;
+  }
+
+  /**
+   * High-level session transcript renderer shared by Mobile/Web Feed and Desktop Transcript tab.
+   */
+  function renderSessionTranscript(containerEl, opts = {}) {
+    if (!containerEl) return;
+    const summary = opts.summary || {};
+    const artifacts = Array.isArray(opts.artifactsOverride || summary.artifacts)
+      ? opts.artifactsOverride || summary.artifacts
+      : [];
+    const feedItems = Array.isArray(opts.fullFeedOverride || summary.feed)
+      ? opts.fullFeedOverride || summary.feed
+      : [];
+
+    const authorizedPathSet = new Set();
+    for (const a of artifacts) {
+      if (a && a.path) authorizedPathSet.add(a.path);
+    }
+    for (const f of feedItems) {
+      for (const att of (f && f.attachments) || []) {
+        if (att && att.path) authorizedPathSet.add(att.path);
+      }
+    }
+
+    const ctx = {
+      sessionId: opts.sessionId || summary.id || '',
+      baseDir: summary.cwd || '',
+      authorizedPathSet,
+      loadAssetUrl: opts.loadAssetUrl,
+      readArtifact: opts.readArtifact,
+      onCopyText: opts.onCopyText,
+      onSendInput: opts.onSendInput,
+      onOpenExternalUrl: opts.onOpenExternalUrl,
+    };
+
+    containerEl.innerHTML = '';
+    containerEl.classList.toggle('rt-hide-tools', !getShowToolsPref());
+
+    // 1. Sticky Categorized Drawers (Artifacts, Pictures, Documents) + Tool Calls Toggle
+    const stickyDock = buildStickyControlDockDom(containerEl, artifacts, feedItems, ctx);
+    if (stickyDock) {
+      containerEl.appendChild(stickyDock);
+    }
+
+    // Optional top meta banner (e.g. Desktop OS terminal sub-header)
+    if (opts.headerBannerText) {
+      const banner = document.createElement('div');
+      banner.className = 'rt-session-banner';
+      banner.textContent = opts.headerBannerText;
+      containerEl.appendChild(banner);
+    }
+
+    // 2. Fallback button only for >6 MiB gigantic logs that exceeded the default full window
+    const hasOlder =
+      Boolean(summary.hasOlderHistory) && !Array.isArray(opts.fullFeedOverride);
+    if (hasOlder && typeof opts.onRequestFullHistory === 'function') {
+      const histBtn = document.createElement('button');
+      histBtn.type = 'button';
+      histBtn.className = 'rt-load-history-btn';
+      histBtn.disabled = Boolean(opts.loadingFullHistory);
+      histBtn.textContent = opts.loadingFullHistory
+        ? 'Loading earlier archived turns…'
+        : '↑ Load earlier archived turns';
+      histBtn.addEventListener('click', () => opts.onRequestFullHistory());
+      containerEl.appendChild(histBtn);
+    }
+
+    // 3. Full Untruncated Conversation Feed
+    if (feedItems.length > 0) {
+      for (const item of feedItems) {
+        containerEl.appendChild(buildFeedTurnCardDom(item, ctx));
+      }
+      return;
+    }
+
+    // 4. Fallback for plain non-AI shells or freshly opened terminals
+    if (opts.plainTailText) {
+      const card = document.createElement('div');
+      card.className = 'rt-turn-card kind-tail';
+      const head = document.createElement('div');
+      head.className = 'rt-turn-head';
+      const role = document.createElement('span');
+      role.className = 'rt-turn-role';
+      role.textContent = 'Recent Terminal Output';
+      head.appendChild(role);
+      const pre = document.createElement('pre');
+      pre.className = 'rt-tail-pre';
+      pre.textContent = opts.plainTailText;
+      card.append(head, pre);
+      containerEl.appendChild(card);
+    } else if (opts.emptyFallbackText) {
+      const card = document.createElement('div');
+      card.className = 'rt-turn-card kind-assistant';
+      const head = document.createElement('div');
+      head.className = 'rt-turn-head';
+      const role = document.createElement('span');
+      role.className = 'rt-turn-role';
+      role.textContent = opts.emptyFallbackTitle || 'Session Status';
+      head.appendChild(role);
+      const body = document.createElement('div');
+      body.className = 'rt-prose';
+      const p = document.createElement('p');
+      p.className = 'rt-p';
+      p.textContent = opts.emptyFallbackText;
+      body.appendChild(p);
+      card.append(head, body);
+      containerEl.appendChild(card);
+    }
+  }
+
+  return {
+    parseMarkdownBlocks,
+    tokenizeInline,
+    renderMarkdownInto,
+    renderSessionTranscript,
+    openArtifactModal,
+    scrollToBottom,
+  };
+});

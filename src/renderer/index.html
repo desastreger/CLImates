@@ -11,6 +11,7 @@
   <title>CLImates — Terminal Manager</title>
   <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./rich-transcript.css" />
 </head>
 <body>
   <!-- Slim Collapsed Left Edge Rail (58px wide mode) -->
@@ -43,6 +44,13 @@
     <div id="railTermsList" class="rail-terms-list"></div>
 
     <div class="rail-bottom">
+      <button
+        id="btnRailTailscale"
+        class="rail-ctrl-btn"
+        title="Tailscale Remote Server"
+      >
+        📡
+      </button>
       <button
         id="btnRailNewTerm"
         class="rail-ctrl-btn"
@@ -102,6 +110,13 @@
           title="Auto-collapse to Edge Rail when clicking outside CLImates"
         >
           ⚡ Auto
+        </button>
+        <button
+          id="btnDockTailscale"
+          class="dock-tool-btn"
+          title="Tailscale Remote Server (Review &amp; control CLIs from phone/browser)"
+        >
+          📡
         </button>
         <button
           id="btnUndockWindow"
@@ -345,12 +360,12 @@
           <div class="toolbar-divider"></div>
           <span class="toolbar-label">Grid:</span>
           <div class="layout-switcher" id="layoutSwitcher">
+            <button class="layout-btn" data-layout="auto" title="Adaptive Tile — Auto-fits open terminals (2 halves, 3 = 1 large + 2 small, 4 = 2×2)">Auto</button>
             <button class="layout-btn" data-layout="1x1" title="Single Focus (1×1)">1×1</button>
-            <button class="layout-btn" data-layout="1x2" title="Side-by-Side Split (1×2)">1×2</button>
-            <button class="layout-btn" data-layout="2x1" title="Stacked Split (2×1)">2×1</button>
-            <button class="layout-btn" data-layout="2x2" title="Quad Grid (2×2)">2×2</button>
-            <button class="layout-btn" data-layout="2x3" title="6-Pane Grid (2×3)">2×3</button>
-            <button class="layout-btn" data-layout="auto" title="Auto-Fit All Pinned Terminals">Auto</button>
+            <button class="layout-btn" data-layout="1x2" title="Side-by-Side Split (max 2)">1×2</button>
+            <button class="layout-btn" data-layout="2x1" title="Stacked Split (max 2)">2×1</button>
+            <button class="layout-btn" data-layout="2x2" title="Quad Grid (max 4)">2×2</button>
+            <button class="layout-btn" data-layout="2x3" title="6-Pane Grid (max 6)">2×3</button>
           </div>
         </div>
 
@@ -380,6 +395,14 @@
           >
             <span id="topQuotaDot" class="quota-top-dot health-emerald"></span>
             <span id="topQuotaText">✦ --%</span>
+          </button>
+          <button
+            id="btnTopTailscale"
+            class="toolbar-btn toolbar-ts-btn"
+            title="Tailscale Remote Server — Pair phone or remote browser"
+          >
+            <span id="topTailscaleDot" class="ts-live-dot"></span>
+            <span id="topTailscaleLabel">📡 Tailscale</span>
           </button>
           <button
             id="btnNewInFolder"
@@ -548,6 +571,68 @@
     </div>
   </div>
 
+  <!-- Tailscale Remote Server Pairing Modal -->
+  <div id="tailscaleModalOverlay" class="modal-overlay hidden">
+    <div class="dialog-modal ts-modal">
+      <div class="dialog-header">
+        <h3>📡 Tailscale Remote Add-on</h3>
+        <button id="btnCloseTailscaleModal" class="btn-icon-xs" type="button">✕</button>
+      </div>
+      <div class="dialog-body ts-modal-body">
+        <div class="ts-control-row">
+          <div class="ts-status-col">
+            <span id="tsStatusBadge" class="ts-status-pill is-stopped">○ Stopped</span>
+            <span id="tsBindDetail" class="ts-bind-detail">Binds strictly to Tailscale IP (100.x) &amp; 127.0.0.1</span>
+          </div>
+          <div class="ts-port-actions">
+            <label class="ts-port-field">
+              <span>Port</span>
+              <input id="tsPortInput" type="number" min="1024" max="65535" value="7780" />
+            </label>
+            <button id="btnRefreshTailscaleNet" class="toolbar-btn" type="button" title="Re-detect Tailscale interface">↻</button>
+            <button id="btnToggleTailscaleSrv" class="btn-primary-sm" type="button">Start Server</button>
+          </div>
+        </div>
+
+        <div id="tsErrorBox" class="ts-error-box hidden"></div>
+
+        <div id="tsPairingPanel" class="ts-pairing-panel">
+          <div class="ts-qr-box">
+            <img id="tsQrImage" alt="Tailscale Pairing QR Code" width="148" height="148" />
+            <span class="ts-qr-caption">Scan on phone (Tailscale active)</span>
+          </div>
+          <div class="ts-links-col">
+            <label class="form-field">
+              <span>Bookmark URL (Permanent — always the same after first pair)</span>
+              <div class="input-with-btn">
+                <input id="tsBookmarkUrlInput" type="text" readonly />
+                <button id="btnCopyBookmarkUrl" class="toolbar-btn" type="button">Copy</button>
+              </div>
+            </label>
+            <label class="form-field">
+              <span>First-Time Pairing URL (or scan QR once)</span>
+              <div class="input-with-btn">
+                <input id="tsPairUrlInput" type="text" readonly />
+                <button id="btnCopyPairUrl" class="toolbar-btn" type="button">Copy URL</button>
+              </div>
+            </label>
+            <label class="form-field">
+              <span>Access Token (for manual login or Android APK)</span>
+              <div class="input-with-btn">
+                <input id="tsTokenInput" type="password" readonly />
+                <button id="btnCopyTsToken" class="toolbar-btn" type="button">Copy</button>
+                <button id="btnRotateTsToken" class="toolbar-btn" type="button" title="Generate new token and disconnect active remote sessions">↻ Rotate</button>
+              </div>
+            </label>
+            <div class="ts-headless-hint">
+              Headless CLI mode (no desktop GUI needed): <code>npm run remote</code> or <code>climates --remote-only</code>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Shortcuts & Guide Modal -->
   <div id="helpModalOverlay" class="modal-overlay hidden">
     <div class="dialog-modal dialog-wide">
@@ -601,6 +686,7 @@
   <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
   <script src="../../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
   <script src="../../node_modules/@xterm/addon-search/lib/addon-search.js"></script>
+  <script src="./rich-transcript.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

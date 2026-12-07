@@ -27,6 +27,16 @@ CLImates applies multiple layers of defense-in-depth to prevent untrusted termin
    - Runtime files in `~/.config/climates` are created with `0700` directory permissions and `0600` file permissions.
    - `/proc` process inspection only inspects processes owned by `process.getuid()`.
 
+6. **Session-Allowlisted Artifact & Media Previewing**
+   - Transcript Markdown and CLI blocks are tokenized into a structured AST and rendered exclusively via safe DOM node creation (`document.createElement` / `textContent`), neutralizing raw `<script>` / event-handler HTML and `javascript:` / `data:text/html` links in untrusted CLI output.
+   - Artifact and image endpoints (`/api/v1/sessions/:id/artifact`, `/api/v1/sessions/:id/asset`, and Desktop IPC `session:read-*`) resolve `fs.realpathSync`, verify `st.uid === process.getuid()`, enforce a 25 MiB cap and safe extension list, block sensitive credential paths (`~/.ssh`, `~/.gnupg`, `~/.aws`, `remote-auth.json`, `.credentials.json`, `auth.json`, `.env`, private keys, `.system_generated`), and restrict access strictly to the active session's brain/uploads/generated-images directory and explicitly referenced session artifacts.
+   - Streamed assets include `Content-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox` and `X-Content-Type-Options: nosniff` so even direct navigation to an `.svg` or `.html` artifact cannot execute scripts.
+
+7. **Opt-In Tailscale Remote Server Hardening**
+   - Listeners bind strictly to `127.0.0.1` and the detected Tailscale IPv4 (`100.64.0.0/10`), and every socket verifies `remoteAddress` against loopback and Tailscale CGNAT/ULA ranges.
+   - Requires a 256-bit cryptographically random token (`~/.config/climates/remote-auth.json`, `0600` permissions) verified with `crypto.timingSafeEqual` and per-IP brute-force rate limiting, with persistent session tokens stored under `0600` permissions.
+   - Web sessions use `HttpOnly; SameSite=Strict` cookies with strict `Origin` verification on state-changing requests and WebSocket `/ws` upgrades (preventing CSRF and Cross-Site WebSocket Hijacking), while native/mobile API clients authenticate via `Authorization: Bearer <token>`.
+
 ## Reporting a Vulnerability
 
 Please **do not** open a public GitHub issue for security vulnerabilities. Instead, use **[GitHub Private Vulnerability Reporting](https://github.com/desastreger/CLImates/security/advisories/new)** on this repository so we can investigate and release a fix promptly.

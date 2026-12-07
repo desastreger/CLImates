@@ -15,11 +15,35 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
 ELECTRON_BIN="$ROOT_DIR/node_modules/.bin/electron"
 
-if [ "${1:-}" = "--foreground" ]; then
+if [ "${1:-}" = "--restart" ]; then
+  shift
+  pkill -TERM -f "$ROOT_DIR/src/[p]ty-worker.js" 2>/dev/null || true
+  pkill -TERM -f "$ROOT_DIR/node_modules/electron/dist/[e]lectron.*$ROOT_DIR" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -f "$ROOT_DIR/node_modules/electron/dist/[e]lectron.*$ROOT_DIR" >/dev/null 2>&1 || break
+    sleep 0.15
+  done
+  if pgrep -f "$ROOT_DIR/node_modules/electron/dist/[e]lectron.*$ROOT_DIR" >/dev/null 2>&1; then
+    pkill -KILL -f "$ROOT_DIR/node_modules/electron/dist/[e]lectron.*$ROOT_DIR" 2>/dev/null || true
+    sleep 0.2
+  fi
+fi
+
+if [ "${1:-}" = "--remote-only" ] || [ "${1:-}" = "remote" ]; then
+  shift
+  exec node "$ROOT_DIR/src/remote-headless.js" "$@"
+elif [ "${1:-}" = "--foreground" ]; then
   shift
   exec "$ELECTRON_BIN" "$ROOT_DIR" "$@"
 else
-  nohup "$ELECTRON_BIN" "$ROOT_DIR" "$@" </dev/null >/dev/null 2>&1 &
-  disown || true
-  echo "CLImates launched (PID $!)."
+  if command -v systemd-run >/dev/null 2>&1 && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    setsid systemd-run --user --scope --collect \
+      "$ELECTRON_BIN" "$ROOT_DIR" "$@" </dev/null >/dev/null 2>&1 &
+    disown || true
+    echo "CLImates launched via user session."
+  else
+    setsid "$ELECTRON_BIN" "$ROOT_DIR" "$@" </dev/null >/dev/null 2>&1 &
+    disown || true
+    echo "CLImates launched (PID $!)."
+  fi
 fi

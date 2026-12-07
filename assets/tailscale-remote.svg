@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="CLImates Tailscale Mobile &amp; Web Companion — Status Menu and Rich Transcript Drawers">
+  <style>
+    .canvas    { fill: #eef2f6; stroke: #cbd5e1; }
+    .phone     { fill: #161920; stroke: #334155; }
+    .hdr       { fill: #1e222b; }
+    .card      { fill: #252a34; stroke: #353c4a; }
+    .card-warn { fill: #2d2417; stroke: #f59e0b; }
+    .drawer    { fill: #1f2532; stroke: #4f8ff7; }
+    .comp      { fill: #1d222c; stroke: #4f8ff7; stroke-dasharray: 4 3; }
+    .txt-w     { fill: #f3f4f6; font-family: system-ui, -apple-system, sans-serif; font-weight: 700; }
+    .txt-s     { fill: #cbd5e1; font-family: system-ui, -apple-system, sans-serif; font-weight: 500; }
+    .txt-m     { fill: #94a3b8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .txt-acc   { fill: #93c5fd; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+    .txt-warn  { fill: #fcd34d; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; }
+    .txt-ok    { fill: #86efac; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+    .label-h   { fill: #1e293b; font-family: system-ui, -apple-system, sans-serif; font-weight: 700; }
+    .label-s   { fill: #475569; font-family: system-ui, -apple-system, sans-serif; }
+    .pill-acc  { fill: #1e3a5f; stroke: #4f8ff7; }
+    .pill-sub  { fill: #2b303c; stroke: #3e4556; }
+    .accent    { fill: #4f8ff7; }
+    .ok        { fill: #22c55e; }
+    .warn      { fill: #f59e0b; }
+
+    @media (prefers-color-scheme: dark) {
+      .canvas  { fill: #121418; stroke: #272b34; }
+      .label-h { fill: #f1f5f9; }
+      .label-s { fill: #94a3b8; }
+    }
+  </style>
+
+  <rect x="8" y="8" width="864" height="324" rx="14" class="canvas" stroke-width="1.5"/>
+
+  <!-- Left Explainer Column -->
+  <text x="34" y="54" font-size="18" class="label-h">📡 Tailscale Remote Companion</text>
+  <text x="34" y="78" font-size="12" class="label-s">Private CGNAT (100.64.0.0/10) + MagicDNS</text>
+  <text x="34" y="96" font-size="12" class="label-s">Fixed port 7780 · 1-year bookmarkable cookie</text>
+
+  <text x="34" y="134" font-size="12.5" class="label-h">✓ Single-Session Mobile Focus</text>
+  <text x="34" y="153" font-size="11.5" class="label-s">Status-sorted CLI menu + 5h/Wk token HUD</text>
+
+  <text x="34" y="187" font-size="12.5" class="label-h">✓ Rich Untruncated Transcripts</text>
+  <text x="34" y="206" font-size="11.5" class="label-s">Full history, GFM tables, alerts, carousels,</text>
+  <text x="34" y="223" font-size="11.5" class="label-s">and 📦 Context Compressed checkpoints</text>
+
+  <text x="34" y="257" font-size="12.5" class="label-h">✓ Type Drawers &amp; Tool Toggle</text>
+  <text x="34" y="276" font-size="11.5" class="label-s">📄 Artifacts · 🖼 Pictures · 📎 Documents</text>
+  <text x="34" y="293" font-size="11.5" class="label-s">1-tap ⚙ Tools ON/Hidden + atomic composer</text>
+
+  <!-- Phone Screen 1: Status-Sorted CLI Menu -->
+  <rect x="336" y="22" width="242" height="296" rx="18" class="phone" stroke-width="2"/>
+  <path d="M338 38 a16 16 0 0 1 16 -16 h206 a16 16 0 0 1 16 16 v24 h-238 z" class="hdr"/>
+  <text x="352" y="45" font-size="12" class="txt-w">CLImates</text>
+  <rect x="412" y="34" width="32" height="14" rx="7" fill="#143321"/>
+  <text x="418" y="44" font-size="8.5" class="txt-ok">Live</text>
+  <rect x="526" y="32" width="40" height="18" rx="4" class="accent"/>
+  <text x="532" y="44" font-size="9" fill="#fff" font-family="system-ui, sans-serif" font-weight="700">+ New</text>
+
+  <!-- Mobile Plan Quota HUD -->
+  <rect x="348" y="70" width="218" height="44" rx="7" class="card" stroke-width="1"/>
+  <text x="356" y="84" font-size="9.5" class="txt-w">✦ Google AI Ultra</text>
+  <text x="488" y="84" font-size="8.8" class="txt-ok">~68M tok left</text>
+  <text x="356" y="102" font-size="8.5" class="txt-m">5h 84%</text>
+  <rect x="394" y="96" width="56" height="5" rx="2.5" class="ok"/>
+  <text x="462" y="102" font-size="8.5" class="txt-m">Wk 96%</text>
+  <rect x="502" y="96" width="54" height="5" rx="2.5" class="accent"/>
+
+  <!-- Mobile CLI Cards -->
+  <text x="350" y="130" font-size="8.5" class="txt-warn">⚡ NEEDS ACTION (1)</text>
+  <rect x="348" y="136" width="218" height="62" rx="8" class="card-warn" stroke-width="1.2"/>
+  <text x="358" y="153" font-size="10.5" class="txt-w">✦ TerminalManager</text>
+  <text x="478" y="153" font-size="8.8" class="txt-warn">⚡ Waiting</text>
+  <text x="358" y="170" font-size="8.8" class="txt-acc">AGY · Pro · 14%   OS   📎 3</text>
+  <text x="358" y="186" font-size="8.8" class="txt-s">Updated drawers &amp; adaptive grid…</text>
+
+  <text x="350" y="214" font-size="8.5" class="txt-m">ALL SESSIONS (2)</text>
+  <rect x="348" y="220" width="218" height="52" rx="8" class="card" stroke-width="1"/>
+  <text x="358" y="237" font-size="10.5" class="txt-w">✦ dropper</text>
+  <text x="508" y="237" font-size="8.8" class="txt-ok">○ Ready</text>
+  <text x="358" y="255" font-size="8.8" class="txt-m">AGY · Carbon · 6%   ~/Documents/dropper</text>
+
+  <!-- Phone Screen 2: Selected CLI Rich Transcript + Open Pictures Drawer -->
+  <rect x="602" y="22" width="252" height="296" rx="18" class="phone" stroke-width="2"/>
+  <path d="M604 38 a16 16 0 0 1 16 -16 h216 a16 16 0 0 1 16 16 v26 h-248 z" class="hdr"/>
+  <text x="615" y="45" font-size="10" class="txt-s">←</text>
+  <text x="631" y="45" font-size="10.5" class="txt-w">✦ TerminalManager</text>
+  <rect x="742" y="32" width="60" height="17" rx="4" class="accent"/>
+  <text x="747" y="43.5" font-size="8.2" fill="#fff" font-family="system-ui, sans-serif" font-weight="700">💬 Transcript</text>
+  <rect x="804" y="32" width="40" height="17" rx="4" class="pill-sub"/>
+  <text x="810" y="43.5" font-size="8.2" class="txt-m">📺 Win</text>
+
+  <!-- Sticky Drawers Bar -->
+  <rect x="612" y="70" width="64" height="16" rx="8" class="pill-sub" stroke-width="0.8"/>
+  <text x="618" y="81" font-size="7.8" class="txt-s">📄 Art 1</text>
+  <rect x="680" y="70" width="66" height="16" rx="8" class="pill-acc" stroke-width="1"/>
+  <text x="686" y="81" font-size="7.8" class="txt-acc">🖼 Pics 2 ▴</text>
+  <rect x="774" y="70" width="68" height="16" rx="8" class="pill-acc" stroke-width="0.8"/>
+  <text x="780" y="81" font-size="7.8" class="txt-acc">⚙ Tools ON</text>
+
+  <!-- Open Pictures Drawer -->
+  <rect x="612" y="92" width="232" height="62" rx="7" class="drawer" stroke-width="1"/>
+  <text x="620" y="105" font-size="8" class="txt-acc">🖼 PICTURES &amp; DIAGRAMS (2)</text>
+  <rect x="620" y="111" width="102" height="36" rx="4" class="card"/>
+  <text x="628" y="132" font-size="8" class="txt-s">🖼 desktop_shot.png</text>
+  <rect x="732" y="111" width="102" height="36" rx="4" class="card"/>
+  <text x="740" y="132" font-size="8" class="txt-s">🖼 arch_diagram.png</text>
+
+  <!-- Compaction + Latest Turn at Bottom -->
+  <rect x="612" y="160" width="232" height="20" rx="5" class="comp" stroke-width="0.9"/>
+  <text x="619" y="173" font-size="8" class="txt-acc">📦 Context Compressed · 519k → 6k tok</text>
+
+  <rect x="612" y="186" width="232" height="86" rx="7" class="card" stroke-width="1"/>
+  <text x="620" y="200" font-size="7.8" class="txt-m">ANTIGRAVITY · LATEST AT BOTTOM</text>
+  <text x="620" y="216" font-size="9.5" class="txt-w">All checks green &amp; live on 7780.</text>
+  <rect x="620" y="224" width="216" height="38" rx="4" fill="#141820"/>
+  <text x="627" y="238" font-size="8" class="txt-ok">+ Default to Transcript at bottom</text>
+  <text x="627" y="252" font-size="8" class="txt-ok">+ Atomic X11 paste + delayed Return</text>
+
+  <!-- Mobile Bottom Composer -->
+  <rect x="612" y="280" width="176" height="26" rx="6" class="pill-sub"/>
+  <text x="620" y="296" font-size="8.5" class="txt-m">Send prompt or command…</text>
+  <rect x="792" y="280" width="52" height="26" rx="6" class="accent"/>
+  <text x="800" y="296" font-size="8.5" fill="#fff" font-family="system-ui, sans-serif" font-weight="700">Send ↵</text>
+</svg>

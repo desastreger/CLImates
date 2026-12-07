@@ -16,6 +16,7 @@ const {
   nativeTheme,
   systemPreferences,
   session,
+  desktopCapturer,
 } = require('electron');
 const { spawn, execFile, execFileSync } = require('child_process');
 const crypto = require('crypto');
@@ -25,7 +26,11 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { inspectTerminalProcess } = require('./proc-inspector');
 const { TerminalStatusTracker } = require('./status-engine');
-const { inspectMainCliForShell } = require('./cli-intelligence');
+const {
+  inspectMainCliForShell,
+  readFullSessionTranscript,
+  resolveAuthorizedSessionFile,
+} = require('./cli-intelligence');
 const { resolveSystemThemeState, watchDesktopSettings } = require('./system-theme');
 const {
   getPaths: getQuotaPaths,
@@ -39,12 +44,32 @@ const {
   focusExternalWindow,
   tileExternalWindowsOnScreen,
   releaseExternalForAdoption,
+  spawnDedicatedOsTerminal,
   SAFE_X11_KEYS,
 } = require('./external-ingestor');
+const {
+  TailscaleRemoteServer,
+  ScrollbackBuffer,
+  DEFAULT_REMOTE_PORT,
+} = require('./tailscale-remote');
 
 app.setName('CLImates');
 
 const IS_SMOKE_TEST = process.argv.includes('--smoke-test');
+
+process.on('uncaughtException', (err) => {
+  process.stderr.write(`[climates] uncaughtException: ${(err && err.stack) || err}\n`);
+  if (IS_SMOKE_TEST) {
+    app.exit(1);
+  }
+});
+
+process.on('unhandledRejection', (reason) => {
+  process.stderr.write(`[climates] unhandledRejection: ${(reason && reason.stack) || reason}\n`);
+  if (IS_SMOKE_TEST) {
+    app.exit(1);
+  }
+});
 let smokeTempRoot = null;
 if (IS_SMOKE_TEST) {
   smokeTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-smoke-'));
@@ -87,7 +112,7 @@ migrateLegacyTermdeckConfig();
 
 const RAIL_WIDTH = 58;
 const DEFAULT_DOCK_WIDTH = 410;
-const MIN_DOCK_WIDTH = 310;
+const MIN_DOCK_WIDTH = 250;
 const MAX_DOCK_WIDTH = 720;
 
 const DEFAULT_PRESETS = [
@@ -153,6 +178,8 @@ let latestQuotaSnapshot = null;
 let lastQuotaSig = '';
 let currentThemeState = null;
 let stopDesktopSettingsWatch = null;
+let remoteServer = null;
+let remoteTermSeq = 1;
 let isQuitting = false;
 
 function cleanupSmokeTemp() {
@@ -206,7 +233,7 @@ function loadWorkspaceConfig() {
     if (fs.existsSync(WORKSPACE_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(WORKSPACE_FILE, 'utf8'));
       return {
-        layoutMode: parsed.layoutMode || '1x2',
+        layoutMode: parsed.layoutMode || 'auto',
         themePreference: ['system', 'light', 'dark'].includes(parsed.themePreference)
           ? parsed.themePreference
           : 'system',
@@ -225,6 +252,11 @@ function loadWorkspaceConfig() {
         windowBounds: parsed.windowBounds || { width: 1440, height: 900 },
         desktopNotifications: parsed.desktopNotifications !== false,
         soundAlerts: Boolean(parsed.soundAlerts),
+        remoteEnabled: Boolean(parsed.remoteEnabled),
+        remotePort: Math.max(
+          1024,
+          Math.min(65535, Math.floor(Number(parsed.remotePort) || DEFAULT_REMOTE_PORT))
+        ),
         presets: (() => {
           const normalizePreset = (p) => {
             if (!p || typeof p !== 'object') return p;
@@ -273,7 +305,7 @@ function loadWorkspaceConfig() {
     // Return defaults on corrupt file
   }
   return {
-    layoutMode: '1x2',
+    layoutMode: 'auto',
     themePreference: 'system',
     windowMode: 'window',
     dockWidth: DEFAULT_DOCK_WIDTH,
@@ -285,6 +317,8 @@ function loadWorkspaceConfig() {
     windowBounds: { width: 1440, height: 900 },
     desktopNotifications: true,
     soundAlerts: false,
+    remoteEnabled: false,
+    remotePort: DEFAULT_REMOTE_PORT,
     presets: DEFAULT_PRESETS,
     savedTerminals: [],
     externalCustomMeta: {},
@@ -315,6 +349,9 @@ if (process.argv.includes('--dock') || process.argv.includes('--dock-left')) {
   workspaceConfig.windowMode = 'rail';
 } else if (process.argv.includes('--window')) {
   workspaceConfig.windowMode = 'window';
+}
+if (process.argv.includes('--remote') || process.argv.includes('--tailscale')) {
+  workspaceConfig.remoteEnabled = true;
 }
 
 function createAppIcon(hasAlert = false, size = 64, themeState = currentThemeState) {
@@ -704,6 +741,17 @@ function refreshTrayMenu() {
         broadcastWindowState();
       },
     },
+    {
+      label:
+        remoteServer && remoteServer.running
+          ? `📡 Tailscale Remote (Live · ${remoteServer.wsClients.size} connected)`
+          : '📡 Tailscale Remote Server',
+      type: 'checkbox',
+      checked: Boolean(remoteServer && remoteServer.running),
+      click: async (item) => {
+        await setRemoteServerEnabled(item.checked, workspaceConfig.remotePort);
+      },
+    },
     { type: 'separator' },
     {
       label: 'Show / Hide CLImates (Ctrl+Alt+Space)',
@@ -799,6 +847,15 @@ function maybeNotifyDesktop(entry, summary, labelOverride = '') {
     reason: summary.statusReason,
     fgCommand: summary.fgCommand,
   });
+  if (remoteServer && remoteServer.running) {
+    remoteServer.broadcastAttentionAlert({
+      id: summary.id,
+      title: labelOverride || entry.customTitle || entry.title || path.basename(summary.cwd || '') || 'Terminal',
+      status: summary.status,
+      reason: summary.statusReason,
+      lastLine: summary.lastLine,
+    });
+  }
 
   if (!winFocused && workspaceConfig.desktopNotifications && Notification.isSupported()) {
     try {
@@ -822,6 +879,32 @@ function maybeNotifyDesktop(entry, summary, labelOverride = '') {
   }
 }
 
+function serializeNativeEntryForRemote(entry) {
+  const summary = entry.tracker.getSummary();
+  return {
+    id: entry.id,
+    isExternal: false,
+    title: entry.customTitle || entry.title || '',
+    customTitle: entry.customTitle || '',
+    color: entry.color || 'system',
+    note: entry.note || '',
+    roleOverride: entry.tracker.roleOverride || '',
+    pid: entry.pid,
+    summary,
+  };
+}
+
+function enrichExternalForRemote(summary) {
+  const metaMap = workspaceConfig.externalCustomMeta || {};
+  const meta = (summary && summary.cwd && metaMap[summary.cwd]) || {};
+  return {
+    ...summary,
+    customTitle: meta.customTitle || '',
+    color: meta.colorPinned ? meta.color || 'system' : 'system',
+    note: meta.note || '',
+  };
+}
+
 function emitStatusIfChanged(entry, force = false) {
   const summary = entry.tracker.getSummary();
   maybeNotifyDesktop(entry, summary);
@@ -829,6 +912,9 @@ function emitStatusIfChanged(entry, force = false) {
   if (force || serialized !== entry.lastJson) {
     entry.lastJson = serialized;
     sendToRenderer('terminals:status-batch', [summary]);
+    if (remoteServer && remoteServer.running) {
+      remoteServer.broadcastStatusBatch([serializeNativeEntryForRemote(entry)]);
+    }
     updateWindowTitle();
   }
 }
@@ -883,6 +969,12 @@ async function syncExternalTerminalsOnce({ silentInitialNotify = false } = {}) {
 
     if (changed.length > 0 || removedIds.length > 0) {
       sendToRenderer('external:sync', { changed, removedIds });
+      if (remoteServer && remoteServer.running) {
+        remoteServer.broadcastExternalSync({
+          changed: changed.map(enrichExternalForRemote),
+          removedIds,
+        });
+      }
       updateWindowTitle();
     }
 
@@ -928,6 +1020,9 @@ function syncQuotaAllowance({ forceEmit = false } = {}) {
     if (forceEmit || sig !== lastQuotaSig) {
       lastQuotaSig = sig;
       sendToRenderer('quota:update', snap);
+      if (remoteServer && remoteServer.running) {
+        remoteServer.broadcastQuotaUpdate(snap);
+      }
       refreshTrayMenu();
     }
     return snap;
@@ -991,6 +1086,8 @@ function startPtyWorker() {
     },
   });
 
+  ptyWorker.on('error', () => {});
+  ptyWorker.stderr.on('error', () => {});
   ptyWorker.stderr.on('data', (d) => {
     process.stderr.write(`[pty-worker] ${d}`);
   });
@@ -1014,6 +1111,13 @@ function startPtyWorker() {
           pid: msg.pid,
           cwd: msg.cwd,
         });
+        if (remoteServer && remoteServer.running) {
+          remoteServer.broadcastPtySpawned({
+            id: msg.id,
+            pid: msg.pid,
+            cwd: msg.cwd,
+          });
+        }
         emitStatusIfChanged(entry, true);
       }
     } else if (msg.type === 'data') {
@@ -1026,7 +1130,11 @@ function startPtyWorker() {
         windowFocused: winFocused,
       });
       if (cleaned) {
+        entry.scrollback.append(cleaned);
         sendToRenderer('terminals:data', { id: msg.id, data: cleaned });
+        if (remoteServer && remoteServer.running) {
+          remoteServer.broadcastPtyData(msg.id, cleaned);
+        }
       }
       emitStatusIfChanged(entry);
     } else if (msg.type === 'exit') {
@@ -1039,6 +1147,13 @@ function startPtyWorker() {
         signal: msg.signal,
         hadEntry: Boolean(entry),
       });
+      if (remoteServer && remoteServer.running) {
+        remoteServer.broadcastPtyExit({
+          id: msg.id,
+          exitCode: msg.exitCode,
+          signal: msg.signal,
+        });
+      }
     } else if (msg.type === 'error') {
       sendToRenderer('terminals:error', {
         id: msg.id,
@@ -1086,6 +1201,13 @@ function startProcPolling() {
 
     if (changed.length > 0) {
       sendToRenderer('terminals:status-batch', changed);
+      if (remoteServer && remoteServer.running) {
+        const remoteBatch = changed
+          .map((s) => terminals.get(s.id))
+          .filter(Boolean)
+          .map(serializeNativeEntryForRemote);
+        remoteServer.broadcastStatusBatch(remoteBatch);
+      }
       updateWindowTitle();
     }
   }, 650);
@@ -1098,6 +1220,8 @@ function startX11Bridge() {
     x11Bridge = spawn('python3', [bridgeScript], {
       stdio: ['pipe', 'ignore', 'ignore'],
     });
+    x11Bridge.on('error', () => {});
+    if (x11Bridge.stdin) x11Bridge.stdin.on('error', () => {});
     x11Bridge.on('exit', () => {
       x11Bridge = null;
     });
@@ -1111,7 +1235,7 @@ function sendX11BridgeMessage(payload) {
     startX11Bridge();
   }
   if (!x11Bridge || !x11Bridge.stdin || x11Bridge.stdin.destroyed) return false;
-  suppressBlurUntil = Date.now() + 260;
+  suppressBlurUntil = Date.now() + 750;
   try {
     x11Bridge.stdin.write(JSON.stringify(payload) + '\n');
     return true;
@@ -1154,6 +1278,7 @@ function registerIpcHandlers() {
       ...getWindowStateSnapshot(),
       homeDir: os.homedir(),
       launchCwd: process.cwd(),
+      isSmokeTest: IS_SMOKE_TEST,
     };
   });
 
@@ -1205,6 +1330,10 @@ function registerIpcHandlers() {
   // External OS Terminals IPC
   handleTrusted('external:scan', async () => {
     return syncExternalTerminalsOnce({ silentInitialNotify: true });
+  });
+
+  handleTrusted('external:spawn', async (_event, opts = {}) => {
+    return spawnAndDiscoverOsTerminal(opts);
   });
 
   // Plan Quota & Token Allowance IPC
@@ -1272,42 +1401,17 @@ function registerIpcHandlers() {
           key,
           keepReturnOnTop: keepTop,
         });
-      } else if (text) {
-        const prevClip = clipboard.readText();
-        clipboard.writeText(String(text).slice(0, 32768));
+      } else if (text || submit) {
         sendX11BridgeMessage({
-          type: 'key',
+          type: 'submit_text',
           targetXid: rec.summary.xid,
           returnXid: climatesXid,
-          key: 'ctrl+shift+v',
-          keepReturnOnTop: keepTop,
-        });
-        if (submit) {
-          sendX11BridgeMessage({
-            type: 'key',
-            targetXid: rec.summary.xid,
-            returnXid: climatesXid,
-            key: 'Return',
-            keepReturnOnTop: keepTop,
-          });
-        }
-        setTimeout(() => {
-          try {
-            clipboard.writeText(prevClip);
-          } catch {
-            // ignore
-          }
-        }, 250);
-      } else if (submit) {
-        sendX11BridgeMessage({
-          type: 'key',
-          targetXid: rec.summary.xid,
-          returnXid: climatesXid,
-          key: 'Return',
+          text: String(text || '').slice(0, 32768),
+          submit: Boolean(submit),
           keepReturnOnTop: keepTop,
         });
       }
-      setTimeout(() => syncExternalTerminalsOnce(), 400);
+      setTimeout(() => syncExternalTerminalsOnce(), 520);
       return true;
     }
   );
@@ -1493,6 +1597,9 @@ function registerIpcHandlers() {
     const {
       id,
       title = '',
+      customTitle = '',
+      color = 'system',
+      note = '',
       cols = 100,
       rows = 30,
       cwd = os.homedir(),
@@ -1511,8 +1618,12 @@ function registerIpcHandlers() {
     const entry = {
       id,
       title: String(title || '').slice(0, 120),
+      customTitle: String(customTitle || '').slice(0, 120),
+      color: String(color || 'system'),
+      note: String(note || '').slice(0, 200),
       pid: null,
       tracker,
+      scrollback: new ScrollbackBuffer(),
       lastJson: '',
       notifiedAttention: false,
     };
@@ -1526,6 +1637,10 @@ function registerIpcHandlers() {
       cwd,
       initialCommand,
     });
+
+    if (remoteServer && remoteServer.running) {
+      remoteServer.broadcastTerminalCreated(serializeNativeEntryForRemote(entry));
+    }
 
     return tracker.getSummary();
   });
@@ -1559,6 +1674,9 @@ function registerIpcHandlers() {
     updateWindowTitle();
     if (ptyWorker) {
       ptyWorker.send({ type: 'kill', id });
+    }
+    if (remoteServer && remoteServer.running) {
+      remoteServer.broadcastPtyExit({ id, exitCode: 0, signal: 'SIGTERM' });
     }
   });
 
@@ -1607,24 +1725,540 @@ function registerIpcHandlers() {
     }
     if (batch.length > 0) {
       sendToRenderer('terminals:status-batch', batch);
+      if (remoteServer && remoteServer.running) {
+        const remoteBatch = batch
+          .map((s) => terminals.get(s.id))
+          .filter(Boolean)
+          .map(serializeNativeEntryForRemote);
+        remoteServer.broadcastStatusBatch(remoteBatch);
+      }
     }
     syncExternalTerminalsOnce();
     updateWindowTitle();
   });
 
-  onTrusted('terminals:update-meta', (_event, { id, title, roleOverride } = {}) => {
+  onTrusted('terminals:update-meta', (_event, { id, title, customTitle, color, note, roleOverride } = {}) => {
     const entry = terminals.get(id);
     if (!entry) return;
     if (typeof title === 'string') entry.title = title.slice(0, 120);
+    if (typeof customTitle === 'string') entry.customTitle = customTitle.slice(0, 120);
+    if (typeof color === 'string') entry.color = color;
+    if (typeof note === 'string') entry.note = note.slice(0, 200);
     if (typeof roleOverride === 'string') {
       entry.tracker.roleOverride = roleOverride;
       entry.tracker.evaluate({
         isFocused: focusedTerminalId === id && workspaceConfig.windowMode !== 'rail',
         windowFocused: mainWindow ? mainWindow.isFocused() : true,
       });
-      emitStatusIfChanged(entry, true);
     }
+    emitStatusIfChanged(entry, true);
   });
+
+  // Tailscale Remote Server IPC
+  handleTrusted('remote:get-status', async () => {
+    const srv = ensureRemoteServer();
+    if (!srv.running) {
+      await srv.refreshTailscaleBinding();
+    }
+    return srv.getServerStatus({ includeSecrets: true });
+  });
+
+  handleTrusted('remote:set-enabled', async (_event, { enabled, port } = {}) => {
+    return setRemoteServerEnabled(Boolean(enabled), port);
+  });
+
+  handleTrusted('remote:rotate-token', () => {
+    const srv = ensureRemoteServer();
+    return srv.rotateToken();
+  });
+
+  handleTrusted('remote:refresh-tailscale', async () => {
+    const srv = ensureRemoteServer();
+    return srv.refreshTailscaleBinding();
+  });
+
+  // Session Transcript, Artifact, & Allowlisted Media IPC (for Desktop Transcript Viewer)
+  const getSummaryByAnyId = (id) => {
+    if (!id || typeof id !== 'string') return null;
+    const nat = terminals.get(id);
+    if (nat && nat.tracker) return nat.tracker.getSummary();
+    const ext = externalTerminals.get(id);
+    if (ext && ext.summary) return ext.summary;
+    return null;
+  };
+
+  const resolveForDesktopIpc = (summary, requestedPath) => {
+    let resolved = resolveAuthorizedSessionFile(summary, requestedPath);
+    if (!resolved.ok && resolved.status === 403 && summary && summary.hasOlderHistory) {
+      const full = readFullSessionTranscript(summary);
+      if (full) {
+        resolved = resolveAuthorizedSessionFile({ ...summary, ...full }, requestedPath);
+      }
+    }
+    return resolved;
+  };
+
+  handleTrusted('session:read-transcript', (_event, { id } = {}) => {
+    const summary = getSummaryByAnyId(id);
+    if (!summary) return { ok: false, error: 'Session not found' };
+    const full = readFullSessionTranscript(summary);
+    return {
+      ok: true,
+      id,
+      feed: full ? full.feed : summary.feed || [],
+      feedTotalCount: full ? full.feedTotalCount : (summary.feed || []).length,
+      hasOlderHistory: false,
+      artifacts: full ? full.artifacts : summary.artifacts || [],
+    };
+  });
+
+  handleTrusted('session:read-artifact', (_event, { id, filePath } = {}) => {
+    const summary = getSummaryByAnyId(id);
+    const resolved = resolveForDesktopIpc(summary, filePath);
+    if (!resolved.ok) {
+      return { ok: false, status: resolved.status || 403, error: resolved.error || 'Forbidden' };
+    }
+    if (resolved.kind === 'image' || resolved.kind === 'pdf') {
+      if (resolved.size > 15 * 1024 * 1024) {
+        return { ok: false, status: 413, error: 'Media exceeds 15 MiB inline IPC limit' };
+      }
+      const mimeBase = resolved.mimeType.split(';')[0].trim();
+      const buf = fs.readFileSync(resolved.realPath);
+      return {
+        ok: true,
+        name: resolved.name,
+        path: resolved.realPath,
+        kind: resolved.kind,
+        mimeType: resolved.mimeType,
+        size: resolved.size,
+        mtimeMs: resolved.mtimeMs,
+        dataUrl: `data:${mimeBase};base64,${buf.toString('base64')}`,
+      };
+    }
+    const content = fs.readFileSync(resolved.realPath, 'utf8');
+    return {
+      ok: true,
+      name: resolved.name,
+      path: resolved.realPath,
+      kind: resolved.kind,
+      mimeType: resolved.mimeType,
+      size: resolved.size,
+      mtimeMs: resolved.mtimeMs,
+      content,
+    };
+  });
+
+  handleTrusted('session:read-asset', (_event, { id, filePath } = {}) => {
+    const summary = getSummaryByAnyId(id);
+    const resolved = resolveForDesktopIpc(summary, filePath);
+    if (!resolved.ok) {
+      return { ok: false, status: resolved.status || 403, error: resolved.error || 'Forbidden' };
+    }
+    if (resolved.size > 15 * 1024 * 1024) {
+      return { ok: false, status: 413, error: 'Image exceeds 15 MiB inline IPC limit' };
+    }
+    const mimeBase = resolved.mimeType.split(';')[0].trim();
+    const buf = fs.readFileSync(resolved.realPath);
+    return {
+      ok: true,
+      name: resolved.name,
+      path: resolved.realPath,
+      kind: resolved.kind,
+      mimeType: resolved.mimeType,
+      size: resolved.size,
+      dataUrl: `data:${mimeBase};base64,${buf.toString('base64')}`,
+    };
+  });
+}
+
+// ================= TAILSCALE REMOTE SERVER INTEGRATION =================
+
+let lastWindowSourcesCache = { ts: 0, sources: [] };
+
+async function captureExternalWindowFrame(extId) {
+  const rec = externalTerminals.get(extId);
+  if (!rec || !rec.summary || !rec.summary.xid) return null;
+  const targetPrefix = `window:${rec.summary.xid}:`;
+
+  try {
+    const now = Date.now();
+    if (now - lastWindowSourcesCache.ts > 180) {
+      const sources = await desktopCapturer.getSources({
+        types: ['window'],
+        thumbnailSize: { width: 960, height: 720 },
+        fetchWindowIcons: false,
+      });
+      lastWindowSourcesCache = { ts: now, sources };
+    }
+    const matched = lastWindowSourcesCache.sources.find(
+      (s) => s && typeof s.id === 'string' && s.id.startsWith(targetPrefix)
+    );
+    if (!matched || !matched.thumbnail || matched.thumbnail.isEmpty()) {
+      return null;
+    }
+    const jpegBuf = matched.thumbnail.toJPEG(74);
+    if (!jpegBuf || jpegBuf.length === 0) return null;
+    return `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+async function spawnAndDiscoverOsTerminal(opts = {}) {
+  if (IS_SMOKE_TEST) return null;
+  const cwd = typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : os.homedir();
+  const initialCommand = typeof opts.initialCommand === 'string' ? opts.initialCommand : '';
+  const title = typeof opts.title === 'string' ? opts.title.trim().slice(0, 120) : '';
+  const color = typeof opts.color === 'string' ? opts.color : 'system';
+  const note = typeof opts.note === 'string' ? opts.note.trim().slice(0, 200) : '';
+
+  const expandedCwd = cwd.startsWith('~/')
+    ? path.join(os.homedir(), cwd.slice(2))
+    : cwd === '~'
+      ? os.homedir()
+      : cwd;
+
+  if (title || note || (color && color !== 'system')) {
+    const metaMap = { ...(workspaceConfig.externalCustomMeta || {}) };
+    const existing = { ...(metaMap[expandedCwd] || {}) };
+    if (title) existing.customTitle = title;
+    if (note) existing.note = note;
+    if (color && color !== 'system') {
+      existing.color = color;
+      existing.colorPinned = true;
+    }
+    metaMap[expandedCwd] = existing;
+    workspaceConfig.externalCustomMeta = metaMap;
+    saveWorkspaceConfig(workspaceConfig);
+  }
+
+  const beforeIds = new Set(externalTerminals.keys());
+  const ok = spawnDedicatedOsTerminal({ cwd: expandedCwd, initialCommand });
+  if (!ok) return null;
+
+  for (let i = 0; i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 150));
+    const list = await syncExternalTerminalsOnce({ silentInitialNotify: true });
+    const added = list.find((item) => !beforeIds.has(item.id));
+    if (added) {
+      return enrichExternalForRemote(added);
+    }
+  }
+  return null;
+}
+
+function spawnNativeFromRemote(opts = {}) {
+  if (!ptyWorker) startPtyWorker();
+  const seq = remoteTermSeq++;
+  const id = `rterm-${Date.now().toString(36)}-${seq}`;
+  const cwd = opts.cwd || os.homedir();
+  const roleOverride = typeof opts.roleOverride === 'string' ? opts.roleOverride : '';
+  const customTitle = typeof opts.title === 'string' ? opts.title.trim().slice(0, 120) : '';
+  const color = typeof opts.color === 'string' ? opts.color : 'system';
+  const note = typeof opts.note === 'string' ? opts.note.trim().slice(0, 200) : '';
+  const cols = Math.max(20, Math.min(500, Number(opts.cols) || 90));
+  const rows = Math.max(5, Math.min(250, Number(opts.rows) || 28));
+  const initialCommand = typeof opts.initialCommand === 'string' ? opts.initialCommand : '';
+
+  const tracker = new TerminalStatusTracker(id, {
+    cwd,
+    roleOverride,
+    oscSecret: OSC_SECRET,
+  });
+  const entry = {
+    id,
+    title: customTitle,
+    customTitle,
+    color,
+    note,
+    pid: null,
+    tracker,
+    scrollback: new ScrollbackBuffer(),
+    lastJson: '',
+    notifiedAttention: false,
+  };
+  terminals.set(id, entry);
+
+  ptyWorker.send({
+    type: 'spawn',
+    id,
+    cols,
+    rows,
+    cwd,
+    initialCommand,
+  });
+
+  const descriptor = serializeNativeEntryForRemote(entry);
+  sendToRenderer('terminals:remote-created', descriptor);
+  if (remoteServer && remoteServer.running) {
+    remoteServer.broadcastTerminalCreated(descriptor);
+  }
+  updateWindowTitle();
+  return descriptor;
+}
+
+function ensureRemoteServer() {
+  if (remoteServer) return remoteServer;
+
+  remoteServer = new TailscaleRemoteServer({
+    configDir: CONFIG_DIR,
+    homeDir: os.homedir(),
+    mode: 'integrated',
+    getNativeTerminals: () => Array.from(terminals.values()).map(serializeNativeEntryForRemote),
+    getExternalTerminals: () =>
+      Array.from(externalTerminals.values()).map((e) => enrichExternalForRemote(e.summary)),
+    getScrollback: (id) => {
+      const entry = terminals.get(id);
+      return entry ? entry.scrollback.get() : '';
+    },
+    getPresets: () => workspaceConfig.presets || DEFAULT_PRESETS,
+    getQuota: () => latestQuotaSnapshot || syncQuotaAllowance({ forceEmit: false }),
+    refreshQuota: async () => {
+      const snap = await refreshAntigravityQuotaLive();
+      latestQuotaSnapshot = snap;
+      lastQuotaSig = computeQuotaSignature(snap);
+      sendToRenderer('quota:update', snap);
+      if (remoteServer && remoteServer.running) {
+        remoteServer.broadcastQuotaUpdate(snap);
+      }
+      refreshTrayMenu();
+      return snap;
+    },
+    scanExternal: async () => {
+      const list = await syncExternalTerminalsOnce({ silentInitialNotify: true });
+      return list.map(enrichExternalForRemote);
+    },
+    spawnOsTerminal: async (opts) => spawnAndDiscoverOsTerminal(opts),
+    captureExternalWindowFrame: async (extId) => captureExternalWindowFrame(extId),
+    createTerminal: async (opts) => spawnNativeFromRemote(opts),
+    writeTerminal: (id, data) => {
+      const entry = terminals.get(id);
+      if (entry) {
+        entry.tracker.recordUserInput();
+        emitStatusIfChanged(entry);
+      }
+      if (ptyWorker && typeof id === 'string' && typeof data === 'string') {
+        ptyWorker.send({ type: 'write', id, data });
+      }
+    },
+    resizeTerminal: (id, cols, rows) => {
+      if (ptyWorker && typeof id === 'string' && terminals.has(id)) {
+        ptyWorker.send({ type: 'resize', id, cols, rows });
+      }
+    },
+    signalTerminal: (id, signal) => {
+      if (ptyWorker && typeof id === 'string' && terminals.has(id)) {
+        ptyWorker.send({ type: 'signal', id, signal });
+      }
+    },
+    killTerminal: (id) => {
+      if (typeof id !== 'string' || !terminals.has(id)) return;
+      terminals.delete(id);
+      updateWindowTitle();
+      if (ptyWorker) {
+        ptyWorker.send({ type: 'kill', id });
+      }
+      sendToRenderer('terminals:exit', { id, exitCode: 0, signal: 'SIGTERM', hadEntry: true });
+      if (remoteServer && remoteServer.running) {
+        remoteServer.broadcastPtyExit({ id, exitCode: 0, signal: 'SIGTERM' });
+      }
+    },
+    updateTerminalMeta: (id, meta = {}) => {
+      const entry = terminals.get(id);
+      if (entry) {
+        if (typeof meta.title === 'string') {
+          entry.customTitle = meta.title.trim().slice(0, 120);
+          entry.title = entry.customTitle;
+        }
+        if (typeof meta.color === 'string') entry.color = meta.color;
+        if (typeof meta.note === 'string') entry.note = meta.note.trim().slice(0, 200);
+        if (typeof meta.roleOverride === 'string') {
+          entry.tracker.roleOverride = meta.roleOverride;
+          entry.tracker.evaluate({
+            isFocused: focusedTerminalId === id && workspaceConfig.windowMode !== 'rail',
+            windowFocused: mainWindow ? mainWindow.isFocused() : true,
+          });
+        }
+        sendToRenderer('terminals:remote-meta', {
+          id,
+          customTitle: entry.customTitle,
+          color: entry.color,
+          note: entry.note,
+          roleOverride: entry.tracker.roleOverride,
+        });
+        emitStatusIfChanged(entry, true);
+        return serializeNativeEntryForRemote(entry);
+      }
+
+      const ext = externalTerminals.get(id);
+      if (ext && ext.summary && ext.summary.cwd) {
+        const metaMap = { ...(workspaceConfig.externalCustomMeta || {}) };
+        const cur = { ...(metaMap[ext.summary.cwd] || {}) };
+        if (typeof meta.title === 'string') cur.customTitle = meta.title.trim().slice(0, 120);
+        if (typeof meta.note === 'string') cur.note = meta.note.trim().slice(0, 200);
+        if (typeof meta.color === 'string') {
+          cur.color = meta.color;
+          cur.colorPinned = meta.color !== 'system';
+        }
+        metaMap[ext.summary.cwd] = cur;
+        workspaceConfig.externalCustomMeta = metaMap;
+        saveWorkspaceConfig(workspaceConfig);
+        sendToRenderer('terminals:remote-meta', {
+          id,
+          cwd: ext.summary.cwd,
+          customTitle: cur.customTitle || '',
+          color: cur.color || 'system',
+          note: cur.note || '',
+        });
+        const enriched = enrichExternalForRemote(ext.summary);
+        if (remoteServer && remoteServer.running) {
+          remoteServer.broadcastExternalSync({ changed: [enriched], removedIds: [] });
+        }
+        return enriched;
+      }
+      return null;
+    },
+    acknowledgeTerminal: (id) => {
+      const entry = terminals.get(id);
+      if (entry) {
+        entry.tracker.acknowledge();
+        emitStatusIfChanged(entry, true);
+        return;
+      }
+      const ext = externalTerminals.get(id);
+      if (ext) {
+        acknowledgeExternalTerminal(id, ext.summary ? ext.summary.stepCursor || 999999999 : 999999999);
+        syncExternalTerminalsOnce();
+      }
+    },
+    acknowledgeAll: () => {
+      const batch = [];
+      for (const entry of terminals.values()) {
+        if (entry.tracker.needsAttention) {
+          entry.tracker.acknowledge();
+          const s = entry.tracker.getSummary();
+          entry.lastJson = JSON.stringify(s);
+          batch.push(s);
+        }
+      }
+      for (const ext of externalTerminals.values()) {
+        if (ext.summary && ext.summary.needsAttention) {
+          acknowledgeExternalTerminal(ext.id, ext.summary.stepCursor || 999999999);
+        }
+      }
+      if (batch.length > 0) {
+        sendToRenderer('terminals:status-batch', batch);
+        if (remoteServer && remoteServer.running) {
+          remoteServer.broadcastStatusBatch(
+            batch
+              .map((s) => terminals.get(s.id))
+              .filter(Boolean)
+              .map(serializeNativeEntryForRemote)
+          );
+        }
+      }
+      syncExternalTerminalsOnce();
+      updateWindowTitle();
+    },
+    sendExternalInput: async (id, { type = 'text', text = '', key = '', submit = true } = {}) => {
+      const rec = externalTerminals.get(id);
+      if (!rec || !rec.summary || !rec.summary.xid) return false;
+      if (key && !SAFE_X11_KEYS.has(key)) return false;
+      acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
+      const climatesFocused =
+        mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
+      const returnXid = climatesFocused ? getWindowXid() || 0 : 0;
+      const keepTop = Boolean(climatesFocused && workspaceConfig.windowMode === 'window');
+
+      if (key || type === 'key') {
+        sendX11BridgeMessage({
+          type: 'key',
+          targetXid: rec.summary.xid,
+          returnXid,
+          key,
+          keepReturnOnTop: keepTop,
+        });
+      } else if (text || submit) {
+        sendX11BridgeMessage({
+          type: 'submit_text',
+          targetXid: rec.summary.xid,
+          returnXid,
+          text: String(text || '').slice(0, 32768),
+          submit: Boolean(submit),
+          keepReturnOnTop: keepTop,
+        });
+      }
+      setTimeout(() => syncExternalTerminalsOnce(), 520);
+      return true;
+    },
+    adoptExternal: async (id) => {
+      const rec = externalTerminals.get(id);
+      if (!rec || !rec.summary) return null;
+      const metaMap = workspaceConfig.externalCustomMeta || {};
+      const savedMeta = (rec.summary.cwd && metaMap[rec.summary.cwd]) || {};
+      const launchParams = await releaseExternalForAdoption(rec.summary);
+      externalTerminals.delete(id);
+      sendToRenderer('external:sync', { changed: [], removedIds: [id] });
+      if (remoteServer && remoteServer.running) {
+        remoteServer.broadcastExternalSync({ changed: [], removedIds: [id] });
+      }
+      return spawnNativeFromRemote({
+        title: savedMeta.customTitle || '',
+        color: savedMeta.colorPinned ? savedMeta.color || 'system' : 'system',
+        note: savedMeta.note || '',
+        cwd: launchParams.cwd,
+        roleOverride: launchParams.roleOverride,
+        initialCommand: launchParams.initialCommand,
+      });
+    },
+    onRemoteFocus: (id) => {
+      const entry = terminals.get(id);
+      if (entry && entry.tracker.status === 'completed') {
+        entry.tracker.acknowledge();
+        emitStatusIfChanged(entry);
+      }
+    },
+  });
+
+  remoteServer.onStateChange((snap) => {
+    sendToRenderer('remote:state', snap);
+    refreshTrayMenu();
+  });
+
+  return remoteServer;
+}
+
+async function setRemoteServerEnabled(enabled, requestedPort) {
+  const srv = ensureRemoteServer();
+  const port = Math.max(
+    1024,
+    Math.min(65535, Math.floor(Number(requestedPort) || workspaceConfig.remotePort || DEFAULT_REMOTE_PORT))
+  );
+  workspaceConfig.remotePort = port;
+
+  if (enabled) {
+    try {
+      const status = await srv.start({ port });
+      workspaceConfig.remoteEnabled = true;
+      saveWorkspaceConfig(workspaceConfig);
+      refreshTrayMenu();
+      return status;
+    } catch (err) {
+      workspaceConfig.remoteEnabled = false;
+      saveWorkspaceConfig(workspaceConfig);
+      refreshTrayMenu();
+      return {
+        ...srv.getServerStatus({ includeSecrets: true }),
+        lastError: err.message || String(err),
+      };
+    }
+  } else {
+    const status = await srv.stop();
+    workspaceConfig.remoteEnabled = false;
+    saveWorkspaceConfig(workspaceConfig);
+    refreshTrayMenu();
+    return status;
+  }
 }
 
 // ================= WINDOW CREATION & LIFECYCLE =================
@@ -1661,7 +2295,7 @@ function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: savedBounds.width || 1440,
     height: savedBounds.height || 900,
-    minWidth: initialMode === 'rail' ? RAIL_WIDTH : 310,
+    minWidth: initialMode === 'rail' ? RAIL_WIDTH : MIN_DOCK_WIDTH,
     minHeight: 320,
     frame: false,
     backgroundColor: initialBg,
@@ -1723,7 +2357,22 @@ function createMainWindow() {
             liveMirrorActive: document.querySelectorAll('.term-pane .tab-mirror.active').length,
             liveSyncBadge: document.querySelectorAll('.term-pane .live-sync-badge').length,
             quotaHud: Boolean(document.getElementById('quotaHudCard')),
+            tailscaleBtn: Boolean(document.getElementById('btnTopTailscale')),
+            tailscaleModal: Boolean(document.getElementById('tailscaleModalOverlay')),
           })`);
+          // Squeeze dock to MIN_DOCK_WIDTH (250px) and verify control bars wrap without horizontal clipping
+          const prevW = workspaceConfig.dockWidth;
+          workspaceConfig.dockWidth = MIN_DOCK_WIDTH;
+          applyWindowMode('dock', { persist: false });
+          await new Promise((r) => setTimeout(r, 200));
+          const narrowOverflow = await mainWindow.webContents.executeJavaScript(`(() => {
+            const selectors = ['#dockHeaderBar', '#attentionBanner', '#quotaHudCard', '.sidebar-controls', '.sidebar-footer', '#dockSplitter', '.pane-header'];
+            return selectors.filter((sel) => {
+              const el = document.querySelector(sel);
+              return el && !el.classList.contains('hidden') && el.scrollWidth > el.clientWidth + 2;
+            });
+          })()`);
+          workspaceConfig.dockWidth = prevW;
           applyWindowMode('rail', { persist: false });
           await new Promise((r) => setTimeout(r, 200));
           const railCheck = await mainWindow.webContents.executeJavaScript(`({
@@ -1748,6 +2397,9 @@ function createMainWindow() {
             dockCheck.panes >= 1 &&
             dockCheck.cards >= 1 &&
             dockCheck.quotaHud &&
+            dockCheck.tailscaleBtn &&
+            dockCheck.tailscaleModal &&
+            narrowOverflow.length === 0 &&
             (dockCheck.themeMode === 'light' || dockCheck.themeMode === 'dark') &&
             Boolean(dockCheck.sysAccent) &&
             railCheck.railItems >= 1 &&
@@ -1763,7 +2415,7 @@ function createMainWindow() {
   cleanupSmokeTemp();
             app.exit(0);
           } else {
-            console.error('SMOKE_DOM_INCOMPLETE', JSON.stringify({ dockCheck, railCheck }));
+            console.error('SMOKE_DOM_INCOMPLETE', JSON.stringify({ dockCheck, railCheck, narrowOverflow }));
             clearX11StrutSync();
             if (stopDesktopSettingsWatch) {
     stopDesktopSettingsWatch();
@@ -1850,7 +2502,28 @@ function createMainWindow() {
   });
 }
 
-app.whenReady().then(async () => {
+const hasSingleInstanceLock = IS_SMOKE_TEST ? true : app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  if (!IS_SMOKE_TEST) {
+    app.on('second-instance', (_event, argv) => {
+      if (argv.includes('--dock') || argv.includes('--dock-left')) {
+        applyWindowMode('dock');
+      } else if (argv.includes('--rail')) {
+        applyWindowMode('rail');
+      } else if (argv.includes('--window')) {
+        applyWindowMode('window');
+      }
+      if (argv.includes('--remote') || argv.includes('--tailscale')) {
+        setRemoteServerEnabled(true, workspaceConfig.remotePort).catch(() => {});
+      }
+      showAndFocusWindow();
+    });
+  }
+}
+
+if (hasSingleInstanceLock) app.whenReady().then(async () => {
   lockDownSessionPermissions();
   nativeTheme.themeSource = workspaceConfig.themePreference || 'system';
   await refreshSystemTheme({ forceProbe: true });
@@ -1870,6 +2543,9 @@ app.whenReady().then(async () => {
   startProcPolling();
   startExternalPolling();
   startQuotaPolling();
+  if (!IS_SMOKE_TEST && workspaceConfig.remoteEnabled) {
+    setRemoteServerEnabled(true, workspaceConfig.remotePort).catch(() => {});
+  }
 
   try {
     globalShortcut.register('CommandOrControl+Alt+Space', () => {
@@ -1908,6 +2584,9 @@ app.on('before-quit', () => {
     } catch {
       // ignore
     }
+  }
+  if (remoteServer) {
+    remoteServer.stop().catch(() => {});
   }
   if (ptyWorker) {
     try {

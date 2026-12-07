@@ -102,7 +102,7 @@
     terminals: new Map(), // id -> native or external record
     terminalOrder: [],
     gridSlots: [],
-    layoutMode: '1x2',
+    layoutMode: 'auto',
     windowMode: 'window', // 'window' | 'dock' | 'rail'
     dockWidth: 410,
     dockReserveSpace: true,
@@ -127,6 +127,7 @@
     quota: null,
     quotaExpanded: false,
     quotaRefreshing: false,
+    remoteStatus: null,
     nextSeq: 1,
     attentionCursor: 0,
     popoverTargetId: null,
@@ -147,6 +148,7 @@
     railQuotaFill: document.getElementById('railQuotaFill'),
     railTermsList: document.getElementById('railTermsList'),
     btnRailNewTerm: document.getElementById('btnRailNewTerm'),
+    btnRailTailscale: document.getElementById('btnRailTailscale'),
     btnRailFullWindow: document.getElementById('btnRailFullWindow'),
 
     dockHeaderBar: document.getElementById('dockHeaderBar'),
@@ -156,6 +158,7 @@
     btnDockAlwaysOnTop: document.getElementById('btnDockAlwaysOnTop'),
     btnDockAutoCollapse: document.getElementById('btnDockAutoCollapse'),
     btnUndockWindow: document.getElementById('btnUndockWindow'),
+    btnDockTailscale: document.getElementById('btnDockTailscale'),
     btnDockCloseApp: document.getElementById('btnDockCloseApp'),
 
     dockSplitter: document.getElementById('dockSplitter'),
@@ -204,6 +207,9 @@
     btnTopQuotaPill: document.getElementById('btnTopQuotaPill'),
     topQuotaDot: document.getElementById('topQuotaDot'),
     topQuotaText: document.getElementById('topQuotaText'),
+    btnTopTailscale: document.getElementById('btnTopTailscale'),
+    topTailscaleDot: document.getElementById('topTailscaleDot'),
+    topTailscaleLabel: document.getElementById('topTailscaleLabel'),
     btnNewInFolder: document.getElementById('btnNewInFolder'),
     btnQuickSwitcher: document.getElementById('btnQuickSwitcher'),
     btnToggleNotif: document.getElementById('btnToggleNotif'),
@@ -250,6 +256,23 @@
     btnCloseHelpModal: document.getElementById('helpModalOverlay')
       ? document.getElementById('btnCloseHelpModal')
       : null,
+
+    tailscaleModalOverlay: document.getElementById('tailscaleModalOverlay'),
+    btnCloseTailscaleModal: document.getElementById('btnCloseTailscaleModal'),
+    tsStatusBadge: document.getElementById('tsStatusBadge'),
+    tsBindDetail: document.getElementById('tsBindDetail'),
+    tsPortInput: document.getElementById('tsPortInput'),
+    btnRefreshTailscaleNet: document.getElementById('btnRefreshTailscaleNet'),
+    btnToggleTailscaleSrv: document.getElementById('btnToggleTailscaleSrv'),
+    tsErrorBox: document.getElementById('tsErrorBox'),
+    tsQrImage: document.getElementById('tsQrImage'),
+    tsBookmarkUrlInput: document.getElementById('tsBookmarkUrlInput'),
+    btnCopyBookmarkUrl: document.getElementById('btnCopyBookmarkUrl'),
+    tsPairUrlInput: document.getElementById('tsPairUrlInput'),
+    btnCopyPairUrl: document.getElementById('btnCopyPairUrl'),
+    tsTokenInput: document.getElementById('tsTokenInput'),
+    btnCopyTsToken: document.getElementById('btnCopyTsToken'),
+    btnRotateTsToken: document.getElementById('btnRotateTsToken'),
   };
 
   function getActiveXtermTheme() {
@@ -787,36 +810,30 @@
   }
 
   function normalizeGridSlots() {
-    state.gridSlots = state.gridSlots.map((id) => (id && state.terminals.has(id) ? id : null));
-
     const seen = new Set();
-    state.gridSlots = state.gridSlots.map((id) => {
-      if (!id) return null;
-      if (seen.has(id)) return null;
-      seen.add(id);
-      return id;
-    });
-
-    const effLayout = getEffectiveLayoutMode();
-    if (effLayout === 'auto') {
-      state.gridSlots = state.gridSlots.filter(Boolean);
-      if (state.gridSlots.length === 0 && state.terminalOrder.length > 0) {
-        state.gridSlots.push(state.terminalOrder[0]);
-      }
-    } else {
-      const targetLen = LAYOUT_SLOT_COUNTS[effLayout] || 2;
-      while (state.gridSlots.length < targetLen) {
-        const nextUnplaced = state.terminalOrder.find((id) => !state.gridSlots.includes(id));
-        state.gridSlots.push(nextUnplaced || null);
-      }
-      // Also fill null visible slots if unplaced terminals exist
-      for (let i = 0; i < targetLen; i++) {
-        if (!state.gridSlots[i]) {
-          const nextUnplaced = state.terminalOrder.find((id) => !state.gridSlots.includes(id));
-          if (nextUnplaced) state.gridSlots[i] = nextUnplaced;
-        }
+    const validExisting = [];
+    for (const id of state.gridSlots) {
+      if (id && state.terminals.has(id) && !seen.has(id)) {
+        seen.add(id);
+        validExisting.push(id);
       }
     }
+
+    // Automatically append any open terminals not yet placed so no open terminal is orphaned
+    // and zero empty placeholder slots ever waste screen real estate
+    for (const id of state.terminalOrder) {
+      if (id && state.terminals.has(id) && !seen.has(id)) {
+        seen.add(id);
+        validExisting.push(id);
+      }
+    }
+
+    state.gridSlots = validExisting;
+  }
+
+  function getMaxLayoutCapacity(effLayout) {
+    if (effLayout === 'auto') return 9;
+    return LAYOUT_SLOT_COUNTS[effLayout] || 9;
   }
 
   function getVisibleSlotIds() {
@@ -831,23 +848,22 @@
     }
     normalizeGridSlots();
     const effLayout = getEffectiveLayoutMode();
-    if (effLayout === 'auto') {
-      return state.gridSlots.slice(0, 9);
-    }
-    const count = LAYOUT_SLOT_COUNTS[effLayout] || 2;
-    return state.gridSlots.slice(0, count);
+    const cap = getMaxLayoutCapacity(effLayout);
+    return state.gridSlots.slice(0, cap);
   }
 
   function computeGridCssClass(slotCount) {
-    if (state.zoomedTermId) return 'layout-1x1';
+    if (state.zoomedTermId || slotCount <= 1) return 'layout-1x1';
     const effLayout = getEffectiveLayoutMode();
-    if (effLayout !== 'auto') {
-      return `layout-${effLayout}`;
+    if (slotCount === 2) {
+      return effLayout === '2x1' ? 'layout-2x1' : 'layout-1x2';
     }
-    if (slotCount <= 1) return 'layout-1x1';
-    if (slotCount === 2) return 'layout-1x2';
-    if (slotCount <= 4) return 'layout-2x2';
-    if (slotCount <= 6) return 'layout-2x3';
+    if (slotCount === 3) return 'layout-3-hero';
+    if (slotCount === 4) return 'layout-2x2';
+    if (slotCount === 5) return 'layout-5-hero';
+    if (slotCount === 6) return 'layout-2x3';
+    if (slotCount === 7) return 'layout-7-fill';
+    if (slotCount === 8) return 'layout-8-fill';
     return 'layout-3x3';
   }
 
@@ -987,6 +1003,11 @@
           note: rec.note || '',
           roleOverride: rec.roleOverride || '',
           cwd: rec.summary.cwd || state.homeDir,
+          resumeCommand:
+            typeof rec.summary.resumeCommand === 'string' &&
+            /^(?:agy|claude|codex)\b/.test(rec.summary.resumeCommand)
+              ? rec.summary.resumeCommand
+              : '',
           inGrid: state.gridSlots.includes(rec.id),
         }));
 
@@ -1086,29 +1107,25 @@
     host.innerHTML = `
       <div class="ext-subbar">
         <div class="ext-view-tabs">
-          <button class="ext-tab-btn tab-mirror" type="button">📺 Live Window</button>
           <button class="ext-tab-btn tab-feed" type="button">💬 Transcript</button>
+          <button class="ext-tab-btn tab-mirror" type="button">📺 Live Window</button>
         </div>
         <div class="ext-action-btns">
-          <button class="ext-btn btn-ext-focus" type="button" title="Bring this OS terminal window to the front">
-            ↗ Focus Window
-          </button>
-          <button class="ext-btn ext-btn-adopt btn-ext-adopt" type="button" title="Close external OS window and resume natively inside CLImates">
-            ⬇ Pull Into CLImates
+          <button class="ext-btn btn-ext-focus" type="button" title="Bring this dedicated OS terminal window to the front">
+            ↗ Focus OS Window
           </button>
         </div>
       </div>
       <div class="ext-content-area">
         <div class="ext-video-wrap">
           <video autoplay muted playsinline></video>
-          <div class="ext-video-hint">Click to type live below · Double-click to focus OS window</div>
+          <div class="ext-video-hint">Click to type below · Double-click to focus OS window</div>
         </div>
         <div class="ext-feed-scroll hidden"></div>
       </div>
       <form class="ext-send-bar">
-        <span class="live-sync-badge" title="Every keystroke replicates live into the terminal">● LIVE</span>
-        <input class="ext-prompt-input" type="text" placeholder="Type here — replicates live into terminal (Enter submits)..." autocomplete="off" />
-        <button type="submit" class="btn-primary-sm" title="Send Enter">↵</button>
+        <textarea class="ext-prompt-input" rows="1" placeholder="Send prompt or command… (Enter sends, Shift+Enter newline)" autocomplete="off"></textarea>
+        <button type="submit" class="btn-primary-sm" title="Send to terminal (Enter)">Send ↵</button>
         <button type="button" class="ext-quick-key" data-send-text="y" title="Send y + Enter">y</button>
         <button type="button" class="ext-quick-key" data-send-text="n" title="Send n + Enter">n</button>
         <button type="button" class="ext-quick-key" data-send-key="Escape" title="Send Escape">Esc</button>
@@ -1134,8 +1151,12 @@
         ensureExternalVideoStream(rec);
       } else {
         stopExternalVideoStream(rec);
+        if (window.ClimatesRichTranscript) {
+          window.ClimatesRichTranscript.scrollToBottom(feedScroll);
+        }
       }
     };
+    rec.applyExtTab = applyTab;
 
     tabFeed.addEventListener('click', () => applyTab('feed'));
     tabMirror.addEventListener('click', () => applyTab('mirror'));
@@ -1152,43 +1173,29 @@
       window.climates.focusExternalWindow(rec.id);
     });
 
-    host.querySelector('.btn-ext-adopt').addEventListener('click', () => {
-      adoptExternalTerminalIntoCLImates(rec.id);
-    });
+    const autoSizeInput = () => {
+      input.style.height = 'auto';
+      input.style.height = `${Math.min(110, input.scrollHeight)}px`;
+    };
 
-    // Real-time printable character & paste replication
-    input.addEventListener('beforeinput', (e) => {
-      if (e.inputType === 'insertText' && e.data) {
-        window.climates.sendExternalLiveInput(rec.id, { type: 'text', text: e.data });
+    input.addEventListener('input', autoSizeInput);
+
+    const submitComposer = () => {
+      const text = input.value;
+      input.value = '';
+      input.style.height = 'auto';
+      if (window.ClimatesRichTranscript) {
+        window.ClimatesRichTranscript.scrollToBottom(feedScroll);
       }
-    });
-
-    input.addEventListener('paste', (e) => {
-      const pasted = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
-      if (!pasted) return;
-      if (pasted.length > 100 || pasted.includes('\n')) {
-        window.climates.sendExternalInput(rec.id, { text: pasted, submit: false });
+      if (!text.trim()) {
+        window.climates.sendExternalInput(rec.id, { key: 'Return' });
       } else {
-        window.climates.sendExternalLiveInput(rec.id, { type: 'text', text: pasted });
+        window.climates.sendExternalInput(rec.id, { text, submit: true });
       }
-    });
-
-    const SPECIAL_KEY_MAP = {
-      ArrowUp: 'Up',
-      ArrowDown: 'Down',
-      ArrowLeft: 'Left',
-      ArrowRight: 'Right',
-      Escape: 'Escape',
-      Tab: 'Tab',
-      Home: 'Home',
-      End: 'End',
-      PageUp: 'Prior',
-      PageDown: 'Next',
-      Delete: 'Delete',
     };
 
     input.addEventListener('keydown', (e) => {
-      // Allow global CLImates shortcuts to bubble untouched
+      if (e.isComposing || e.keyCode === 229) return;
       if (
         (e.altKey && !e.ctrlKey) ||
         (e.ctrlKey && e.shiftKey) ||
@@ -1199,77 +1206,62 @@
 
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
+        submitComposer();
+        return;
+      }
+
+      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'c') {
+        const hasSel = (input.selectionEnd || 0) > (input.selectionStart || 0);
+        if (hasSel) return;
+        e.preventDefault();
         input.value = '';
-        window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
+        input.style.height = 'auto';
+        window.climates.sendExternalInput(rec.id, { key: 'ctrl+c' });
         return;
       }
 
-      if (e.key === 'Backspace') {
-        const selLen = Math.max(
-          1,
-          Math.abs((input.selectionEnd || 0) - (input.selectionStart || 0))
-        );
-        for (let i = 0; i < selLen; i++) {
-          window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: 'BackSpace' });
-        }
-        return;
-      }
-
-      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) {
-        const lk = e.key.toLowerCase();
-        // Let Ctrl+V (paste) and Ctrl+A/C when text is selected work naturally if desired,
-        // except Ctrl+C with no selection sends SIGINT (^C) just like a terminal!
-        if (lk === 'v') return;
-        if (lk === 'c') {
-          const hasSel = (input.selectionEnd || 0) > (input.selectionStart || 0);
-          if (hasSel) return;
+      if (!input.value) {
+        if (e.key === 'ArrowUp') {
           e.preventDefault();
-          input.value = '';
-          window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: 'ctrl+c' });
-          return;
-        }
-        if (['u', 'w', 'd', 'z', 'l', 'r', 'e'].includes(lk)) {
+          window.climates.sendExternalInput(rec.id, { key: 'Up' });
+        } else if (e.key === 'ArrowDown') {
           e.preventDefault();
-          if (lk === 'u') input.value = '';
-          window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: `ctrl+${lk}` });
-          return;
-        }
-      }
-
-      if (SPECIAL_KEY_MAP[e.key]) {
-        if (['ArrowUp', 'ArrowDown', 'Tab', 'Escape', 'PageUp', 'PageDown'].includes(e.key)) {
+          window.climates.sendExternalInput(rec.id, { key: 'Down' });
+        } else if (e.key === 'Escape') {
           e.preventDefault();
+          window.climates.sendExternalInput(rec.id, { key: 'Escape' });
         }
-        window.climates.sendExternalLiveInput(rec.id, {
-          type: 'key',
-          key: SPECIAL_KEY_MAP[e.key],
-        });
       }
     });
 
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      input.value = '';
-      window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
+      submitComposer();
     });
 
     for (const qBtn of host.querySelectorAll('.ext-quick-key')) {
       qBtn.addEventListener('click', () => {
         const key = qBtn.dataset.sendKey || '';
         const txt = qBtn.dataset.sendText || '';
-        if (key === 'ctrl+c') input.value = '';
+        if (key === 'ctrl+c') {
+          input.value = '';
+          input.style.height = 'auto';
+        }
         if (txt) {
-          window.climates.sendExternalLiveInput(rec.id, { type: 'text', text: txt });
-          window.climates.sendExternalLiveInput(rec.id, { type: 'key', key: 'Return' });
+          window.climates.sendExternalInput(rec.id, { text: txt, submit: true });
         } else if (key) {
-          window.climates.sendExternalLiveInput(rec.id, { type: 'key', key });
+          window.climates.sendExternalInput(rec.id, { key });
         }
         input.focus();
       });
     }
 
     host.addEventListener('mousedown', () => {
-      focusTerminal(rec.id, { ensureVisible: false, activateOsWindow: false });
+      focusTerminal(rec.id, {
+        ensureVisible: false,
+        activateOsWindow: false,
+        fromPaneClick: true,
+      });
     });
 
     applyTab(rec.extViewMode);
@@ -1277,7 +1269,28 @@
     return host;
   }
 
-  function updateExternalHostContent(rec, explicitHost = null) {
+  async function loadFullDesktopTranscript(rec) {
+    if (!rec || rec._loadingFullHistory) return;
+    rec._loadingFullHistory = true;
+    rec._lastFeedSig = '';
+    updateExternalHostContent(rec);
+    try {
+      const res = await window.climates.readSessionTranscript(rec.id);
+      if (res && res.ok && Array.isArray(res.feed)) {
+        rec._fullHistoryFeed = res.feed;
+        rec._fullHistoryArtifacts = Array.isArray(res.artifacts) ? res.artifacts : null;
+        rec._fullHistoryStepCursor = rec.summary.stepCursor || 0;
+      }
+    } catch {
+      // ignore
+    } finally {
+      rec._loadingFullHistory = false;
+      rec._lastFeedSig = '';
+      updateExternalHostContent(rec, null, { preserveTopAnchor: true });
+    }
+  }
+
+  function updateExternalHostContent(rec, explicitHost = null, { preserveTopAnchor = false } = {}) {
     const host = explicitHost || rec.hostEl;
     if (!host) return;
     const feedScroll = host.querySelector('.ext-feed-scroll');
@@ -1287,8 +1300,23 @@
     }
     if (!feedScroll) return;
 
+    if (
+      rec._fullHistoryFeed &&
+      rec._fullHistoryStepCursor !== (rec.summary.stepCursor || 0)
+    ) {
+      rec._fullHistoryFeed = null;
+      rec._fullHistoryArtifacts = null;
+    }
+
+    const prevScrollHeight = feedScroll.scrollHeight;
+    const prevScrollTop = feedScroll.scrollTop;
     const wasNearBottom =
-      feedScroll.scrollHeight - feedScroll.scrollTop - feedScroll.clientHeight < 60;
+      !preserveTopAnchor &&
+      (prevScrollHeight === 0 ||
+        prevScrollHeight - prevScrollTop - feedScroll.clientHeight < 75);
+
+    const activeFeed = rec._fullHistoryFeed || rec.summary.feed || [];
+    const activeArtifacts = rec._fullHistoryArtifacts || rec.summary.artifacts || [];
 
     const feedSig = JSON.stringify({
       cwd: rec.summary.cwd,
@@ -1296,48 +1324,50 @@
       status: rec.summary.status,
       reason: rec.summary.statusReason,
       pts: rec.summary.pts,
-      feed: rec.summary.feed || [],
+      loadingFull: Boolean(rec._loadingFullHistory),
+      isFull: Boolean(rec._fullHistoryFeed),
+      feed: activeFeed,
+      artifacts: activeArtifacts,
       lastLine: rec.summary.lastLine,
     });
     if (rec._lastFeedSig === feedSig) return;
     rec._lastFeedSig = feedSig;
 
-    feedScroll.innerHTML = '';
-
-    const meta = document.createElement('div');
-    meta.className = 'ext-meta-banner';
-    meta.textContent = `OS Session: ${rec.summary.pts || 'tty'}  ·  CLI: ${
-      rec.summary.fgCommand
-    }  ·  Dir: ${shortenPath(rec.summary.cwd)}`;
-    feedScroll.appendChild(meta);
-
-    const feedItems = Array.isArray(rec.summary.feed) ? rec.summary.feed : [];
-    if (feedItems.length > 0) {
-      for (const item of feedItems) {
-        const card = document.createElement('div');
-        card.className = `ext-feed-item ext-feed-${item.kind || 'assistant'}`;
-        const role = document.createElement('div');
-        role.className = 'ext-feed-role';
-        role.textContent = item.label || item.kind;
-        const body = document.createElement('div');
-        body.textContent = item.text || '';
-        card.append(role, body);
-        feedScroll.appendChild(card);
-      }
-    } else {
-      const info = document.createElement('div');
-      info.className = 'ext-feed-item ext-feed-assistant';
-      info.innerHTML = `<div class="ext-feed-role">Live OS Terminal</div><div class="ext-fallback-text"></div>`;
-      info.querySelector('.ext-fallback-text').textContent =
-        rec.summary.lastLine ||
-        `Switch to "📺 Live Window" above to view the real-time terminal screen, or click "↗ Focus Window".`;
-      feedScroll.appendChild(info);
+    if (window.ClimatesRichTranscript) {
+      window.ClimatesRichTranscript.renderSessionTranscript(feedScroll, {
+        sessionId: rec.id,
+        summary: rec.summary,
+        fullFeedOverride: rec._fullHistoryFeed || null,
+        artifactsOverride: activeArtifacts,
+        loadingFullHistory: Boolean(rec._loadingFullHistory),
+        onRequestFullHistory: () => loadFullDesktopTranscript(rec),
+        headerBannerText: `OS Session: ${rec.summary.pts || 'tty'}  ·  CLI: ${
+          rec.summary.fgCommand
+        }  ·  Dir: ${shortenPath(rec.summary.cwd)}`,
+        loadAssetUrl: async (sid, filePath) => {
+          const res = await window.climates.readSessionAsset(sid, filePath);
+          return res && res.ok ? res.dataUrl || '' : '';
+        },
+        readArtifact: (sid, filePath) => window.climates.readSessionArtifact(sid, filePath),
+        onCopyText: (text) => window.climates.copyText(text),
+        onOpenExternalUrl: (url) => window.climates.openExternal(url),
+        onSendInput: (choiceText, submit = true) => {
+          window.climates.sendExternalInput(rec.id, { text: choiceText, submit });
+        },
+        emptyFallbackTitle: 'Live OS Terminal',
+        emptyFallbackText:
+          rec.summary.lastLine ||
+          'Switch to "📺 Live Window" above to view the real-time terminal screen, or click "↗ Focus OS Window".',
+      });
     }
 
-    if (wasNearBottom) {
+    if (preserveTopAnchor) {
       requestAnimationFrame(() => {
-        feedScroll.scrollTop = feedScroll.scrollHeight;
+        const delta = feedScroll.scrollHeight - prevScrollHeight;
+        feedScroll.scrollTop = Math.max(0, prevScrollTop + delta);
       });
+    } else if (wasNearBottom && window.ClimatesRichTranscript) {
+      window.ClimatesRichTranscript.scrollToBottom(feedScroll);
     }
   }
 
@@ -1409,8 +1439,8 @@
       } else {
         const savedMeta = (ext.cwd && state.externalCustomMeta[ext.cwd]) || {};
         const seq = state.nextSeq++;
-        // Live Window view is always the default visualizer when an OS window is available
-        const defaultMode = ext.mediaSourceId ? 'mirror' : 'feed';
+        // Transcript view is always the default view when opening or selecting a terminal
+        const defaultMode = 'feed';
 
         const rec = {
           id: ext.id,
@@ -1454,10 +1484,7 @@
   // ================= NATIVE XTERM TERMINAL CREATION =================
 
   async function createNewTerminal(opts = {}) {
-    const id = `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const seq = state.nextSeq++;
     const focusedRec = state.focusedTermId ? state.terminals.get(state.focusedTermId) : null;
-
     const cwd =
       opts.cwd ||
       (focusedRec && focusedRec.summary.cwd) ||
@@ -1469,6 +1496,37 @@
     const note = opts.note || '';
     const roleOverride = opts.roleOverride || '';
     const initialCommand = opts.initialCommand || '';
+
+    // Always launch new sessions as dedicated, independent OS system terminal windows
+    // so they never depend on CLImates staying open!
+    if (!opts.existingRemoteId && !opts.forceInternalPty) {
+      const spawnedExt = await window.climates.spawnExternalTerminal({
+        cwd,
+        initialCommand,
+        title: customTitle,
+        color: colorPinned ? color : 'system',
+        note,
+      });
+      if (spawnedExt && spawnedExt.id) {
+        upsertExternalTerminals([spawnedExt], []);
+        if (opts.placeInGrid !== false) {
+          placeTerminalIntoGrid(spawnedExt.id, opts.targetSlotIndex);
+        }
+        if (opts.autoFocus !== false) {
+          focusTerminal(spawnedExt.id, { ensureVisible: opts.placeInGrid !== false });
+        } else {
+          renderGridStructureIfNeeded();
+          scheduleSidebarRender();
+        }
+        scheduleSaveWorkspace();
+        return state.terminals.get(spawnedExt.id) || null;
+      }
+    }
+
+    const id =
+      opts.existingRemoteId || `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (state.terminals.has(id)) return state.terminals.get(id);
+    const seq = state.nextSeq++;
 
     const hostEl = document.createElement('div');
     hostEl.className = 'xterm-host';
@@ -1585,18 +1643,25 @@
       placeTerminalIntoGrid(id, opts.targetSlotIndex);
     }
 
-    const summary = await window.climates.createTerminal({
-      id,
-      title: getDisplayTitle(rec),
-      cols: xterm.cols || 90,
-      rows: xterm.rows || 28,
-      cwd,
-      roleOverride,
-      initialCommand,
-    });
+    if (!opts.existingRemoteId) {
+      const summary = await window.climates.createTerminal({
+        id,
+        title: getDisplayTitle(rec),
+        customTitle,
+        color,
+        note,
+        cols: xterm.cols || 90,
+        rows: xterm.rows || 28,
+        cwd,
+        roleOverride,
+        initialCommand,
+      });
 
-    if (summary) {
-      rec.summary = { ...rec.summary, ...summary };
+      if (summary) {
+        rec.summary = { ...rec.summary, ...summary };
+      }
+    } else if (opts.initialSummary) {
+      rec.summary = { ...rec.summary, ...opts.initialSummary };
     }
 
     if (opts.autoFocus !== false) {
@@ -1656,13 +1721,28 @@
     }
 
     const focusedIdx = state.focusedTermId ? state.gridSlots.indexOf(state.focusedTermId) : -1;
-    const replaceIdx = focusedIdx >= 0 && focusedIdx < visibleCount ? focusedIdx : visibleCount - 1;
-    state.gridSlots[replaceIdx] = termId;
+    const insertIdx =
+      focusedIdx >= 0 && focusedIdx < visibleCount
+        ? focusedIdx
+        : Math.min(visibleCount - 1, state.gridSlots.length);
+    state.gridSlots.splice(insertIdx, 0, termId);
   }
 
-  function focusTerminal(termId, { ensureVisible = true, activateOsWindow = false } = {}) {
+  function focusTerminal(
+    termId,
+    {
+      ensureVisible = true,
+      activateOsWindow = false,
+      fromSelection = false,
+      fromPaneClick = false,
+    } = {}
+  ) {
     const rec = state.terminals.get(termId);
     if (!rec) return;
+
+    if (fromSelection && rec.isExternal && typeof rec.applyExtTab === 'function') {
+      rec.applyExtTab('feed');
+    }
 
     if (ensureVisible) {
       if (state.windowMode === 'dock' && !state.dockConsoleOpen) {
@@ -1689,21 +1769,24 @@
     updateFocusHighlights(prevFocused, termId);
     scheduleSidebarRender();
 
-    const isDockedLeft = state.windowMode === 'dock' || state.windowMode === 'rail';
-    if (activateOsWindow && isDockedLeft && rec.isExternal && rec.summary.xid) {
+    // Only pop the external OS window on the 58px collapsed rail where no Transcript pane is visible
+    if (activateOsWindow && state.windowMode === 'rail' && rec.isExternal && rec.summary.xid) {
       window.climates.focusExternalWindow(rec.id);
       return;
     }
 
-    // In Full Window mode (or native panes), keep CLImates in front and show Live View + focus input inside the app!
-    if (!isDockedLeft && rec.isExternal && rec.summary.mediaSourceId && rec.extViewMode !== 'mirror') {
-      const tabMirror = rec.hostEl && rec.hostEl.querySelector('.tab-mirror');
-      if (tabMirror) tabMirror.click();
+    if (rec.isExternal && rec.extViewMode === 'feed' && rec.hostEl && window.ClimatesRichTranscript) {
+      const feedScroll = rec.hostEl.querySelector('.ext-feed-scroll');
+      if (fromSelection && feedScroll) {
+        window.ClimatesRichTranscript.scrollToBottom(feedScroll);
+      }
     }
 
-    requestAnimationFrame(() => {
-      focusRecordInput(rec);
-    });
+    if (!fromPaneClick) {
+      requestAnimationFrame(() => {
+        focusRecordInput(rec);
+      });
+    }
   }
 
   let lastRenderedSignature = '';
@@ -1766,19 +1849,26 @@
     dom.terminalGrid.className = `terminal-grid ${cssClass}`;
     dom.terminalGrid.innerHTML = '';
 
+    if (visibleSlots.length === 0) {
+      dom.terminalGrid.appendChild(buildEmptySlotElement(0));
+      syncAllExternalVideoStreams();
+      return;
+    }
+
     visibleSlots.forEach((termId, slotIndex) => {
       const rec = termId ? state.terminals.get(termId) : null;
-      if (!rec) {
-        const emptyEl = buildEmptySlotElement(slotIndex);
-        dom.terminalGrid.appendChild(emptyEl);
-        return;
-      }
+      if (!rec) return;
 
       const paneEl = buildPaneElement(rec, slotIndex, visibleSlots.length);
       dom.terminalGrid.appendChild(paneEl);
 
       const bodyEl = paneEl.querySelector('.pane-body');
       bodyEl.appendChild(rec.hostEl);
+
+      if (rec.isExternal && rec.extViewMode === 'feed' && window.ClimatesRichTranscript) {
+        const feedScroll = rec.hostEl.querySelector('.ext-feed-scroll');
+        if (feedScroll) window.ClimatesRichTranscript.scrollToBottom(feedScroll);
+      }
 
       if (!rec.isExternal) {
         paneResizeObserver.observe(bodyEl);
@@ -2164,7 +2254,10 @@
       if (nextName !== null) {
         rec.customTitle = nextName.trim();
         if (!rec.isExternal) {
-          window.climates.updateTerminalMeta(termId, { title: getDisplayTitle(rec) });
+          window.climates.updateTerminalMeta(termId, {
+            title: getDisplayTitle(rec),
+            customTitle: rec.customTitle,
+          });
         }
         updatePaneHeaderInPlace(termId);
         scheduleSidebarRender();
@@ -2191,7 +2284,10 @@
       if (save) {
         rec.customTitle = input.value.trim();
         if (!rec.isExternal) {
-          window.climates.updateTerminalMeta(termId, { title: getDisplayTitle(rec) });
+          window.climates.updateTerminalMeta(termId, {
+            title: getDisplayTitle(rec),
+            customTitle: rec.customTitle,
+          });
         }
         scheduleSaveWorkspace();
       }
@@ -2229,6 +2325,9 @@
       committed = true;
       if (save) {
         rec.note = input.value.trim();
+        if (!rec.isExternal) {
+          window.climates.updateTerminalMeta(termId, { note: rec.note });
+        }
         scheduleSaveWorkspace();
       }
       updatePaneHeaderInPlace(termId);
@@ -2429,7 +2528,7 @@
     const idx = state.attentionCursor % list.length;
     state.attentionCursor = (idx + 1) % list.length;
     const targetId = list[idx];
-    focusTerminal(targetId, { ensureVisible: true, activateOsWindow: true });
+    focusTerminal(targetId, { ensureVisible: true, activateOsWindow: true, fromSelection: true });
   }
 
   function tileAllAttentionTerminals() {
@@ -2660,7 +2759,7 @@
     }
 
     card.addEventListener('click', () => {
-      focusTerminal(rec.id, { ensureVisible: true, activateOsWindow: true });
+      focusTerminal(rec.id, { ensureVisible: true, activateOsWindow: true, fromSelection: true });
     });
 
     card.addEventListener('dblclick', (e) => {
@@ -3219,6 +3318,104 @@
       if (e.target === dom.helpModalOverlay) dom.helpModalOverlay.classList.add('hidden');
     });
 
+    // Tailscale Remote Add-on Modal & Controls
+    const openTailscaleModal = async () => {
+      if (!dom.tailscaleModalOverlay) return;
+      dom.tailscaleModalOverlay.classList.remove('hidden');
+      const st = await window.climates.getRemoteStatus();
+      if (st) renderTailscaleStatus(st);
+    };
+
+    if (dom.btnTopTailscale) {
+      dom.btnTopTailscale.addEventListener('click', openTailscaleModal);
+    }
+    if (dom.btnDockTailscale) {
+      dom.btnDockTailscale.addEventListener('click', openTailscaleModal);
+    }
+    if (dom.btnRailTailscale) {
+      dom.btnRailTailscale.addEventListener('click', async () => {
+        await window.climates.setWindowMode('dock');
+        openTailscaleModal();
+      });
+    }
+    if (dom.btnCloseTailscaleModal) {
+      dom.btnCloseTailscaleModal.addEventListener('click', () => {
+        dom.tailscaleModalOverlay.classList.add('hidden');
+      });
+    }
+    if (dom.tailscaleModalOverlay) {
+      dom.tailscaleModalOverlay.addEventListener('click', (e) => {
+        if (e.target === dom.tailscaleModalOverlay) {
+          dom.tailscaleModalOverlay.classList.add('hidden');
+        }
+      });
+    }
+    if (dom.btnToggleTailscaleSrv) {
+      dom.btnToggleTailscaleSrv.addEventListener('click', async () => {
+        const curRunning = Boolean(state.remoteStatus && state.remoteStatus.running);
+        const port = Number(dom.tsPortInput.value) || 7780;
+        dom.btnToggleTailscaleSrv.disabled = true;
+        try {
+          const next = await window.climates.setRemoteEnabled({
+            enabled: !curRunning,
+            port,
+          });
+          if (next) renderTailscaleStatus(next);
+        } finally {
+          dom.btnToggleTailscaleSrv.disabled = false;
+        }
+      });
+    }
+    if (dom.btnRefreshTailscaleNet) {
+      dom.btnRefreshTailscaleNet.addEventListener('click', async () => {
+        const next = await window.climates.refreshRemoteTailscale();
+        if (next) renderTailscaleStatus(next);
+      });
+    }
+    if (dom.btnCopyBookmarkUrl) {
+      dom.btnCopyBookmarkUrl.addEventListener('click', () => {
+        if (!dom.tsBookmarkUrlInput.value) return;
+        window.climates.copyText(dom.tsBookmarkUrlInput.value);
+        const prev = dom.btnCopyBookmarkUrl.textContent;
+        dom.btnCopyBookmarkUrl.textContent = '✓ Copied';
+        setTimeout(() => {
+          dom.btnCopyBookmarkUrl.textContent = prev;
+        }, 1100);
+      });
+    }
+    if (dom.btnCopyPairUrl) {
+      dom.btnCopyPairUrl.addEventListener('click', () => {
+        if (!dom.tsPairUrlInput.value) return;
+        window.climates.copyText(dom.tsPairUrlInput.value);
+        const prev = dom.btnCopyPairUrl.textContent;
+        dom.btnCopyPairUrl.textContent = '✓ Copied';
+        setTimeout(() => {
+          dom.btnCopyPairUrl.textContent = prev;
+        }, 1100);
+      });
+    }
+    if (dom.btnCopyTsToken) {
+      dom.btnCopyTsToken.addEventListener('click', () => {
+        if (!dom.tsTokenInput.value) return;
+        window.climates.copyText(dom.tsTokenInput.value);
+        const prev = dom.btnCopyTsToken.textContent;
+        dom.btnCopyTsToken.textContent = '✓ Copied';
+        setTimeout(() => {
+          dom.btnCopyTsToken.textContent = prev;
+        }, 1100);
+      });
+    }
+    if (dom.btnRotateTsToken) {
+      dom.btnRotateTsToken.addEventListener('click', async () => {
+        const ok = window.confirm(
+          'Generate a new Tailscale access token and disconnect any currently paired remote browsers?'
+        );
+        if (!ok) return;
+        const next = await window.climates.rotateRemoteToken();
+        if (next) renderTailscaleStatus(next);
+      });
+    }
+
     dom.btnAddPreset.addEventListener('click', () => {
       dom.presetForm.reset();
       dom.presetModalOverlay.classList.remove('hidden');
@@ -3276,7 +3473,13 @@
         e.preventDefault();
         const chosen = matches[state.paletteIndex];
         closePalette();
-        if (chosen) focusTerminal(chosen.id, { ensureVisible: true, activateOsWindow: true });
+        if (chosen) {
+          focusTerminal(chosen.id, {
+            ensureVisible: true,
+            activateOsWindow: true,
+            fromSelection: true,
+          });
+        }
       }
     });
     dom.paletteOverlay.addEventListener('click', (e) => {
@@ -3426,15 +3629,24 @@
     });
 
     window.climates.onStatusBatch((summaries) => {
+      let shouldPersist = false;
       for (const s of summaries) {
         const rec = state.terminals.get(s.id);
         if (!rec) continue;
+        if (
+          !rec.isExternal &&
+          ((s.resumeCommand || '') !== (rec.summary.resumeCommand || '') ||
+            (s.cwd && s.cwd !== rec.summary.cwd))
+        ) {
+          shouldPersist = true;
+        }
         rec.summary = { ...rec.summary, ...s };
         if (state.windowMode !== 'rail') {
           updatePaneHeaderInPlace(s.id);
         }
       }
       scheduleSidebarRender();
+      if (shouldPersist) scheduleSaveWorkspace();
     });
 
     window.climates.onAttentionAlert(() => {
@@ -3454,6 +3666,124 @@
     window.climates.onExit(({ id }) => {
       removeTerminalCleanup(id, false);
     });
+
+    window.climates.onRemoteState((st) => {
+      if (st) renderTailscaleStatus(st);
+    });
+
+    window.climates.onRemoteCreated((desc) => {
+      if (!desc || !desc.id || state.terminals.has(desc.id)) return;
+      createNewTerminal({
+        existingRemoteId: desc.id,
+        customTitle: desc.customTitle || desc.title || '',
+        color: desc.color || 'system',
+        note: desc.note || '',
+        roleOverride: desc.roleOverride || '',
+        cwd: (desc.summary && desc.summary.cwd) || state.homeDir,
+        initialSummary: desc.summary || null,
+        placeInGrid: true,
+        autoFocus: false,
+      });
+    });
+
+    window.climates.onRemoteMeta((payload) => {
+      if (!payload || !payload.id) return;
+      const rec = state.terminals.get(payload.id);
+      if (!rec) return;
+      if (typeof payload.customTitle === 'string') rec.customTitle = payload.customTitle;
+      if (typeof payload.color === 'string') rec.color = payload.color;
+      if (typeof payload.note === 'string') rec.note = payload.note;
+      if (typeof payload.roleOverride === 'string') rec.roleOverride = payload.roleOverride;
+      if (payload.cwd && rec.isExternal) {
+        state.externalCustomMeta[payload.cwd] = {
+          customTitle: rec.customTitle,
+          color: rec.color,
+          colorPinned: rec.color !== 'system',
+          note: rec.note,
+        };
+      }
+      updatePaneHeaderInPlace(rec.id);
+      scheduleSidebarRender();
+    });
+  }
+
+  function renderTailscaleStatus(st) {
+    state.remoteStatus = st;
+    const running = Boolean(st && st.running);
+    const clients = Number((st && st.connectedClients) || 0);
+
+    if (dom.btnTopTailscale) {
+      dom.btnTopTailscale.classList.toggle('is-running', running);
+      if (dom.topTailscaleLabel) {
+        dom.topTailscaleLabel.textContent =
+          running && clients > 0 ? `📡 Tailscale (${clients})` : '📡 Tailscale';
+      }
+    }
+    if (dom.btnDockTailscale) {
+      dom.btnDockTailscale.classList.toggle('active', running);
+    }
+    if (dom.btnRailTailscale) {
+      dom.btnRailTailscale.classList.toggle('active', running);
+    }
+    if (dom.tsLinksCol) {
+      // keep responsive in narrow dock
+    }
+
+    if (!dom.tailscaleModalOverlay) return;
+
+    if (st.port && document.activeElement !== dom.tsPortInput) {
+      dom.tsPortInput.value = String(st.port);
+    }
+
+    if (dom.btnToggleTailscaleSrv) {
+      dom.btnToggleTailscaleSrv.textContent = running ? 'Stop Server' : 'Start Server';
+    }
+
+    if (dom.tsStatusBadge) {
+      if (running && st.tailscaleBound) {
+        dom.tsStatusBadge.className = 'ts-status-pill is-live';
+        dom.tsStatusBadge.textContent = `● Live on Tailscale (${clients} connected)`;
+      } else if (running) {
+        dom.tsStatusBadge.className = 'ts-status-pill is-warn';
+        dom.tsStatusBadge.textContent = `● Running on 127.0.0.1 only (Waiting for Tailscale)`;
+      } else {
+        dom.tsStatusBadge.className = 'ts-status-pill is-stopped';
+        dom.tsStatusBadge.textContent = '○ Stopped';
+      }
+    }
+
+    if (dom.tsBindDetail) {
+      const ts = (st && st.tailscale) || {};
+      if (ts.ipv4) {
+        const dnsPart = ts.dnsName ? ` · ${ts.dnsName}` : '';
+        dom.tsBindDetail.textContent = `Tailscale IP: ${ts.ipv4}${dnsPart}`;
+      } else {
+        dom.tsBindDetail.textContent =
+          'Tailscale interface not detected — connect Tailscale to expose over 100.x';
+      }
+    }
+
+    if (dom.tsErrorBox) {
+      if (st.lastError) {
+        dom.tsErrorBox.textContent = st.lastError;
+        dom.tsErrorBox.classList.remove('hidden');
+      } else {
+        dom.tsErrorBox.classList.add('hidden');
+      }
+    }
+
+    if (st.baseUrl && dom.tsBookmarkUrlInput) {
+      dom.tsBookmarkUrlInput.value = `${st.baseUrl}/`;
+    }
+    if (st.pairUrl && dom.tsPairUrlInput) {
+      dom.tsPairUrlInput.value = st.pairUrl;
+    }
+    if (st.accessToken && dom.tsTokenInput) {
+      dom.tsTokenInput.value = st.accessToken;
+    }
+    if (st.qrSvg && dom.tsQrImage) {
+      dom.tsQrImage.src = `data:image/svg+xml;base64,${window.btoa(st.qrSvg)}`;
+    }
   }
 
   async function boot() {
@@ -3496,12 +3826,15 @@
     renderPresetsBar();
     syncWindowModeUi();
 
-    // Load initial Plan Quota & Token Allowance HUD immediately
+    // Load initial Plan Quota & Tailscale Remote status immediately
     window.climates.getQuotaAllowance().then((snap) => {
       if (snap) {
         state.quota = snap;
         renderQuotaHud();
       }
+    });
+    window.climates.getRemoteStatus().then((st) => {
+      if (st) renderTailscaleStatus(st);
     });
 
     // 1. Ingest all existing open OS terminals immediately!
@@ -3510,7 +3843,7 @@
       upsertExternalTerminals(existingExternals, []);
     }
 
-    // 2. Restore saved native terminals (or if 0 terminals exist at all, spawn 2 clean shells)
+    // 2. Migrate any legacy saved native terminals out to dedicated OS system windows!
     const saved = Array.isArray(cfg.savedTerminals) ? cfg.savedTerminals : [];
     if (saved.length > 0) {
       for (let i = 0; i < saved.length; i++) {
@@ -3522,22 +3855,23 @@
           note: item.note || '',
           roleOverride: item.roleOverride || '',
           cwd: item.cwd || state.homeDir,
+          initialCommand:
+            typeof item.resumeCommand === 'string' &&
+            /^(?:agy|claude|codex)\b/.test(item.resumeCommand)
+              ? item.resumeCommand
+              : '',
           placeInGrid: item.inGrid !== false,
           autoFocus: state.terminals.size === 0 && i === 0,
         });
       }
-    } else if (state.terminals.size === 0) {
+      scheduleSaveWorkspace();
+    } else if (cfg.isSmokeTest && state.terminals.size === 0) {
       await createNewTerminal({
+        forceInternalPty: true,
         color: 'system',
         cwd: state.homeDir,
         targetSlotIndex: 0,
         autoFocus: true,
-      });
-      await createNewTerminal({
-        color: 'system',
-        cwd: state.homeDir,
-        targetSlotIndex: 1,
-        autoFocus: false,
       });
     }
 

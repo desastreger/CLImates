@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-Persistent low-latency X11 focus + xdotool bridge for CLImates.
-Replicates live keystrokes, Backspace, navigation keys, and text into X11/winit
-terminals while keeping CLImates focused.
+Persistent serialized X11 input & clipboard paste bridge for CLImates.
+Delivers full prompts atomically via X11 clipboard paste + delayed Return
+(so ANSI bracketed paste completes before Return submits in Antigravity,
+Claude Code, Codex, and shells), and single-key choices via direct key events.
 """
 
 import ctypes
 import json
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -29,6 +31,7 @@ SAFE_X11_KEYS = frozenset({
     'space',
     'ctrl+c',
     'ctrl+shift+v',
+    'shift+Insert',
     'ctrl+u',
     'ctrl+w',
     'ctrl+d',
@@ -40,6 +43,9 @@ SAFE_X11_KEYS = frozenset({
     'ctrl+k',
 })
 
+HAS_XCLIP = bool(shutil.which('xclip'))
+HAS_XSEL = bool(shutil.which('xsel'))
+
 
 def _valid_xid(val):
     try:
@@ -47,6 +53,76 @@ def _valid_xid(val):
         return n if 0 < n <= 0xFFFFFFFF else 0
     except Exception:
         return 0
+
+
+def _read_x11_clipboard():
+    try:
+        if HAS_XCLIP:
+            res = subprocess.run(
+                ['xclip', '-selection', 'clipboard', '-o'],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=0.35,
+            )
+            if res.returncode == 0:
+                return res.stdout
+        elif HAS_XSEL:
+            res = subprocess.run(
+                ['xsel', '--clipboard', '--output'],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=0.35,
+            )
+            if res.returncode == 0:
+                return res.stdout
+    except Exception:
+        pass
+    return None
+
+
+def _write_x11_clipboard(raw_bytes):
+    if raw_bytes is None:
+        return False
+    try:
+        if HAS_XCLIP:
+            # IMPORTANT: stdout/stderr must be DEVNULL because xclip forks a background
+            # selection-owner child that inherits stdout/stderr descriptors.
+            proc = subprocess.Popen(
+                ['xclip', '-selection', 'clipboard', '-i'],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            proc.communicate(input=raw_bytes, timeout=0.5)
+            return proc.returncode == 0
+        if HAS_XSEL:
+            proc = subprocess.Popen(
+                ['xsel', '--clipboard', '--input'],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            proc.communicate(input=raw_bytes, timeout=0.5)
+            return proc.returncode == 0
+    except Exception:
+        pass
+    return False
+
+
+def _detect_paste_shortcut(xid):
+    try:
+        res = subprocess.run(
+            ['xprop', '-id', str(xid), 'WM_CLASS'],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=0.25,
+        )
+        cls_lower = res.stdout.decode('utf-8', errors='ignore').lower()
+        if '"xterm"' in cls_lower or 'urxvt' in cls_lower:
+            return 'shift+Insert'
+    except Exception:
+        pass
+    return 'ctrl+shift+v'
 
 
 class X11LiveBridge:
@@ -60,6 +136,11 @@ class X11LiveBridge:
             ctypes.c_int,
             ctypes.c_ulong,
         ]
+        self.x11.XGetInputFocus.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int),
+        ]
         self.x11.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         self.x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 
@@ -71,38 +152,36 @@ class X11LiveBridge:
         if not self.dpy:
             raise RuntimeError('Failed to open X11 display')
 
+    def get_current_focus(self):
+        win = ctypes.c_ulong(0)
+        rev = ctypes.c_int(0)
+        try:
+            self.x11.XGetInputFocus(self.dpy, ctypes.byref(win), ctypes.byref(rev))
+            return win.value if win.value > 1 else 0
+        except Exception:
+            return 0
+
+    def focus_window(self, xid):
+        self.x11.XSetInputFocus(self.dpy, xid, 1, 0)
+        self.x11.XSync(self.dpy, 0)
+
     def process_batch(self, messages):
         if not messages:
             return
 
-        # Coalesce consecutive 'text' ops for the same targetXid
-        coalesced = []
+        initial_focus = self.get_current_focus()
+        current_target = 0
+        explicit_return = 0
+        keep_return_on_top = False
+
         for msg in messages:
             if not isinstance(msg, dict):
                 continue
-            if (
-                coalesced
-                and msg.get('type') == 'text'
-                and coalesced[-1].get('type') == 'text'
-                and coalesced[-1].get('targetXid') == msg.get('targetXid')
-            ):
-                coalesced[-1]['text'] = str(coalesced[-1].get('text') or '') + str(
-                    msg.get('text') or ''
-                )
-                if msg.get('returnXid'):
-                    coalesced[-1]['returnXid'] = msg.get('returnXid')
-            else:
-                coalesced.append(dict(msg))
 
-        current_target = 0
-        final_return = 0
-        keep_return_on_top = False
-
-        for msg in coalesced:
             target = _valid_xid(msg.get('targetXid'))
             ret_xid = _valid_xid(msg.get('returnXid'))
             if ret_xid:
-                final_return = ret_xid
+                explicit_return = ret_xid
             if msg.get('keepReturnOnTop'):
                 keep_return_on_top = True
 
@@ -116,19 +195,70 @@ class X11LiveBridge:
                 continue
 
             if target != current_target:
-                self.x11.XSetInputFocus(self.dpy, target, 1, 0)
-                self.x11.XSync(self.dpy, 0)
-                time.sleep(0.018)
+                self.focus_window(target)
+                time.sleep(0.035)
                 current_target = target
 
-            if kind == 'text':
-                txt = str(msg.get('text') or '').replace('\x00', '')[:16384]
+            if kind == 'submit_text' or kind == 'text':
+                txt = str(msg.get('text') or '').replace('\x00', '')[:32768]
+                do_submit = bool(msg.get('submit', False)) if kind == 'submit_text' else False
+
                 if txt:
+                    # Single-char alphanumeric quick choices (y, n, 1, 2) send real keystrokes
+                    # so raw single-key TUI menus work even if they ignore bracketed paste.
+                    if len(txt) <= 2 and txt.isalnum() and txt.isascii():
+                        subprocess.run(
+                            ['xdotool', 'type', '--clearmodifiers', '--delay', '15', '--', txt],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        if do_submit:
+                            time.sleep(0.065)
+                            subprocess.run(
+                                ['xdotool', 'key', '--clearmodifiers', 'Return'],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                    else:
+                        prev_clip = _read_x11_clipboard()
+                        pasted = False
+                        if _write_x11_clipboard(txt.encode('utf-8')):
+                            time.sleep(0.025)
+                            paste_key = _detect_paste_shortcut(target)
+                            subprocess.run(
+                                ['xdotool', 'key', '--clearmodifiers', paste_key],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            pasted = True
+                            # Wait for terminal to finish X11 clipboard fetch & close bracketed paste (\x1b[201~)
+                            time.sleep(0.145 if do_submit else 0.08)
+                        else:
+                            subprocess.run(
+                                ['xdotool', 'type', '--clearmodifiers', '--delay', '12', '--', txt],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            time.sleep(0.13 if do_submit else 0.03)
+
+                        if do_submit:
+                            subprocess.run(
+                                ['xdotool', 'key', '--clearmodifiers', 'Return'],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+
+                        if pasted and prev_clip is not None:
+                            time.sleep(0.055)
+                            _write_x11_clipboard(prev_clip)
+
+                elif do_submit:
                     subprocess.run(
-                        ['xdotool', 'type', '--clearmodifiers', '--delay', '5', '--', txt],
+                        ['xdotool', 'key', '--clearmodifiers', 'Return'],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
+
             elif kind == 'key':
                 key_name = str(msg.get('key') or '').strip()
                 if key_name in SAFE_X11_KEYS:
@@ -139,12 +269,12 @@ class X11LiveBridge:
                     )
 
         if current_target:
-            time.sleep(0.025)
-            if final_return and final_return != current_target:
+            time.sleep(0.045)
+            restore_xid = explicit_return if explicit_return else initial_focus
+            if restore_xid and restore_xid != current_target:
                 if keep_return_on_top:
-                    self.x11.XRaiseWindow(self.dpy, final_return)
-                self.x11.XSetInputFocus(self.dpy, final_return, 1, 0)
-                self.x11.XSync(self.dpy, 0)
+                    self.x11.XRaiseWindow(self.dpy, restore_xid)
+                self.focus_window(restore_xid)
 
 
 def main():
@@ -156,14 +286,13 @@ def main():
         r, _, _ = select.select([fd], [], [])
         if not r:
             continue
-        chunk = sys.stdin.buffer.read1(8192)
+        chunk = sys.stdin.buffer.read1(16384)
         if not chunk:
             break
         buf += chunk.decode('utf-8', errors='replace')
 
-        # Coalesce rapid keystrokes arriving within 12ms
-        if select.select([fd], [], [], 0.012)[0]:
-            more = sys.stdin.buffer.read1(8192)
+        if select.select([fd], [], [], 0.010)[0]:
+            more = sys.stdin.buffer.read1(16384)
             if more:
                 buf += more.decode('utf-8', errors='replace')
 
@@ -172,7 +301,7 @@ def main():
         batch = []
         for line in lines:
             line = line.strip()
-            if not line or len(line) > 32768:
+            if not line or len(line) > 65536:
                 continue
             try:
                 batch.append(json.loads(line))

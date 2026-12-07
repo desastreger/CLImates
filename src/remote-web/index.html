@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#181a1f" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>CLImates — Tailscale Remote</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/vendor/xterm/xterm.css" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/rich-transcript.css" />
+</head>
+<body>
+  <!-- Authentication Gate (shown only when unauthenticated) -->
+  <div id="authGate" class="auth-gate hidden">
+    <div class="auth-card">
+      <div class="auth-logo-row">
+        <img src="/icon.svg" width="42" height="42" alt="CLImates" />
+        <div>
+          <h1 class="auth-title">CLImates Remote</h1>
+          <div id="authHostLabel" class="auth-subtitle">Tailscale CLI Bridge</div>
+        </div>
+      </div>
+      <p class="auth-desc">
+        Scan the QR pairing code in CLImates on your desktop (or in <code>npm run remote</code>), or paste your access token below.
+      </p>
+      <form id="authForm" class="auth-form">
+        <input
+          id="authTokenInput"
+          type="password"
+          placeholder="clm_..."
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          required
+        />
+        <div id="authErrorMsg" class="auth-error hidden"></div>
+        <button type="submit" id="btnAuthSubmit" class="btn-primary auth-submit-btn">
+          Connect Over Tailscale
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main Single-Session + Status Menu Workspace -->
+  <div id="remoteApp" class="remote-shell view-roster hidden" data-mobile-view="roster">
+    <!-- Status Menu / Sidebar -->
+    <aside id="rosterPanel" class="roster-panel" aria-label="CLI Status Menu">
+      <header class="roster-header">
+        <div class="roster-brand">
+          <img src="/icon.svg" width="26" height="26" alt="" class="roster-icon" />
+          <div>
+            <div class="roster-title-row">
+              <span class="roster-title">CLImates</span>
+              <span id="connBadge" class="conn-badge is-live" title="WebSocket connection state">Live</span>
+            </div>
+            <div id="hostSubtitle" class="roster-subtitle">Connecting…</div>
+          </div>
+        </div>
+        <div class="roster-header-actions">
+          <button id="btnThemeToggle" class="icon-btn" type="button" title="Toggle Dark / Light theme">◐</button>
+          <button id="btnOpenNewModal" class="btn-primary-sm" type="button" title="Launch new CLI or shell">+ New</button>
+        </div>
+      </header>
+
+      <!-- Attention Jump Banner -->
+      <div id="rosterAttentionBar" class="attention-bar hidden">
+        <span id="rosterAttentionText" class="attention-bar-text">⚡ 1 CLI needs action</span>
+        <div class="attention-bar-btns">
+          <button id="btnJumpNextRoster" class="btn-amber-xs" type="button">Open Next ↵</button>
+          <button id="btnAckAllRoster" class="link-btn-xs" type="button">Dismiss all</button>
+        </div>
+      </div>
+
+      <!-- Compact Plan Allowance & Token Status HUD -->
+      <div id="quotaStrip" class="quota-strip hidden">
+        <div class="quota-top-line">
+          <span id="quotaTierLabel" class="quota-tier">✦ Plan Quota</span>
+          <div class="quota-top-right">
+            <span id="quotaTokEst" class="quota-tok-pill hidden"></span>
+            <button id="btnRefreshQuota" class="icon-btn-xs" type="button" title="Refresh plan quota">↻</button>
+          </div>
+        </div>
+        <div class="quota-bars-grid">
+          <div class="quota-mini-meter">
+            <span class="qm-label">5h</span>
+            <div class="qm-track"><div id="quota5hFill" class="qm-fill" style="width: 100%"></div></div>
+            <b id="quota5hVal" class="qm-val">--%</b>
+          </div>
+          <div class="quota-mini-meter">
+            <span class="qm-label">Wk</span>
+            <div class="qm-track"><div id="quotaWkFill" class="qm-fill" style="width: 100%"></div></div>
+            <b id="quotaWkVal" class="qm-val">--%</b>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filter & Search Controls -->
+      <div class="roster-controls">
+        <div class="search-box">
+          <span class="search-glyph">⌕</span>
+          <input id="searchInput" type="search" placeholder="Filter CLIs, dir, status…" autocomplete="off" />
+        </div>
+        <div class="filter-tabs" role="tablist">
+          <button class="filter-tab active" data-filter="all" type="button">
+            All <span id="countAll" class="tab-badge">0</span>
+          </button>
+          <button class="filter-tab" data-filter="action" type="button">
+            Needs Action <span id="countAction" class="tab-badge badge-amber">0</span>
+          </button>
+          <button class="filter-tab" data-filter="running" type="button">
+            Running <span id="countRunning" class="tab-badge">0</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Scrollable CLI Menu List -->
+      <div id="rosterList" class="roster-list"></div>
+
+      <!-- Quick Launch Presets Strip -->
+      <footer class="roster-footer">
+        <div class="roster-footer-head">
+          <span>QUICK LAUNCH</span>
+          <button id="btnRescanOs" class="link-btn-xs" type="button" title="Re-scan open desktop OS terminals">↻ Sync OS</button>
+        </div>
+        <div id="presetsStrip" class="presets-strip"></div>
+      </footer>
+    </aside>
+
+    <!-- Single Active Session Panel -->
+    <main id="sessionPanel" class="session-panel" aria-label="Selected CLI Session">
+      <!-- Empty state when nothing is selected -->
+      <div id="emptySessionState" class="empty-session">
+        <div class="empty-session-inner">
+          <div class="empty-session-icon">›_</div>
+          <h2>Select a CLI from the menu</h2>
+          <p>Review structured AI transcripts, approve prompts, or interact directly with a live PTY.</p>
+          <button id="btnEmptyNewTerm" class="btn-primary" type="button">+ Launch Terminal</button>
+        </div>
+      </div>
+
+      <!-- Active Session Container -->
+      <div id="activeSessionWrap" class="active-session hidden">
+        <!-- Sticky 2-Row Session Topbar (Zero Overlap on Narrow Mobile Screens) -->
+        <header class="session-header">
+          <div class="session-bar-top">
+            <div class="session-nav-title">
+              <button id="btnBackToMenu" class="back-menu-btn" type="button" title="Back to CLI menu">
+                <span>←</span>
+                <span class="back-label">Menu</span>
+                <span id="backActionCount" class="back-action-badge hidden">0</span>
+              </button>
+              <span id="sessionTitleText" class="session-title">Terminal</span>
+            </div>
+
+            <div class="session-top-controls">
+              <div class="view-mode-toggle" role="tablist">
+                <button id="tabViewFeed" class="view-tab active" data-view="feed" type="button">💬 Transcript</button>
+                <button id="tabViewTerm" class="view-tab" data-view="term" type="button">📺 Window</button>
+              </div>
+
+              <div class="menu-anchor">
+                <button id="btnSessionMenu" class="icon-btn" type="button" title="Session options">⋯</button>
+                <div id="sessionDropdown" class="dropdown-menu hidden">
+                  <button id="menuFitPty" class="dropdown-item" type="button">⇄ Fit PTY to My Screen: ON</button>
+                  <button id="menuRename" class="dropdown-item" type="button">✎ Rename Session</button>
+                  <button id="menuCtrlC" class="dropdown-item" type="button">⏹ Send Ctrl+C (SIGINT)</button>
+                  <div class="dropdown-sep"></div>
+                  <button id="menuKill" class="dropdown-item item-danger" type="button">✕ Terminate Session</button>
+                  <button id="menuLogout" class="dropdown-item" type="button">⎋ Disconnect / Log Out</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="session-bar-sub">
+            <div class="session-status-cluster">
+              <span id="sessionStatusChip" class="status-pill status-idle">Idle</span>
+              <button id="btnAckCurrent" class="ack-pill-btn hidden" type="button" title="Dismiss alert">✓</button>
+              <button id="btnNextAttentionTop" class="btn-amber-xs hidden" type="button" title="Jump to next CLI needing action">
+                ⚡ Next
+              </button>
+            </div>
+            <div class="session-meta-cluster">
+              <span id="sessionBrandBadge" class="brand-pill hidden"></span>
+              <span id="sessionExtBadge" class="os-pill hidden" title="Dedicated OS desktop terminal">OS</span>
+              <span id="sessionSubMeta" class="session-submeta">~</span>
+            </div>
+          </div>
+        </header>
+
+        <!-- VIEW 1: Structured Feed / Transcript + Quick Actions + Composer -->
+        <section id="feedView" class="feed-view hidden">
+          <div id="feedScroll" class="feed-scroll"></div>
+
+          <div class="quick-actions-bar">
+            <button type="button" class="q-chip" data-qtext="y" data-qsubmit="true">y ↵</button>
+            <button type="button" class="q-chip" data-qtext="n" data-qsubmit="true">n ↵</button>
+            <button type="button" class="q-chip" data-qtext="1" data-qsubmit="true">1 ↵</button>
+            <button type="button" class="q-chip" data-qtext="2" data-qsubmit="true">2 ↵</button>
+            <button type="button" class="q-chip" data-qkey="Return">↵ Enter</button>
+            <button type="button" class="q-chip" data-qkey="Escape">Esc</button>
+            <button type="button" class="q-chip q-chip-warn" data-qkey="ctrl+c">^C</button>
+          </div>
+
+          <form id="feedComposerForm" class="composer-bar">
+            <textarea
+              id="feedComposerInput"
+              rows="1"
+              placeholder="Send prompt or command…"
+              autocomplete="off"
+              enterkeyhint="send"
+            ></textarea>
+            <button type="submit" class="btn-primary composer-send-btn">Send ↵</button>
+          </form>
+        </section>
+
+        <!-- VIEW 2: Live OS Window Stream (or Headless PTY) + Mobile Keybar -->
+        <section id="termView" class="term-view">
+          <div id="extMirrorBox" class="ext-mirror-box hidden">
+            <img id="extMirrorImg" class="ext-mirror-img hidden" alt="Live OS Terminal Window" />
+            <div id="extMirrorPlaceholder" class="ext-mirror-placeholder">
+              Streaming live OS terminal window…
+            </div>
+          </div>
+          <div id="xtermMount" class="xterm-mount"></div>
+
+          <!-- Optional Dictation / Swipe-Typing Line Input for Mobile Keyboards -->
+          <form id="termQuickLineForm" class="term-line-bar hidden">
+            <input
+              id="termQuickLineInput"
+              type="text"
+              placeholder="Type or voice-dictate full line, Enter sends to PTY…"
+              autocomplete="off"
+              enterkeyhint="send"
+            />
+            <button type="submit" class="btn-primary-sm">Send ↵</button>
+          </form>
+
+          <!-- Touch-Friendly Terminal Keybar -->
+          <div class="mobile-keybar" role="toolbar" aria-label="Terminal Special Keys">
+            <button type="button" id="btnToggleLineInput" class="m-key m-key-accent" title="Toggle swipe/voice line input box">⌨ Line</button>
+            <button type="button" id="modCtrlBtn" class="m-key" data-mod="ctrl">Ctrl</button>
+            <button type="button" id="modAltBtn" class="m-key" data-mod="alt">Alt</button>
+            <button type="button" class="m-key" data-mkey="esc">Esc</button>
+            <button type="button" class="m-key" data-mkey="tab">Tab</button>
+            <button type="button" class="m-key" data-mkey="up">↑</button>
+            <button type="button" class="m-key" data-mkey="down">↓</button>
+            <button type="button" class="m-key" data-mkey="left">←</button>
+            <button type="button" class="m-key" data-mkey="right">→</button>
+            <button type="button" class="m-key" data-mkey="y_enter">y↵</button>
+            <button type="button" class="m-key" data-mkey="n_enter">n↵</button>
+            <button type="button" class="m-key m-key-warn" data-mkey="ctrl_c">^C</button>
+            <button type="button" class="m-key" data-mkey="enter">↵</button>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- New Session Launcher Modal -->
+  <div id="newTermModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h3>Launch CLI Session</h3>
+        <button id="btnCloseNewModal" class="icon-btn" type="button">✕</button>
+      </div>
+      <form id="newTermForm" class="modal-body">
+        <div class="preset-quick-grid" id="modalPresetsGrid"></div>
+        <label class="field-label">
+          <span>Command (blank for interactive shell)</span>
+          <input id="newTermCmd" type="text" placeholder="e.g. agy, claude, codex, npm run dev" autocomplete="off" autocapitalize="off" />
+        </label>
+        <label class="field-label">
+          <span>Working Directory</span>
+          <input id="newTermCwd" type="text" placeholder="~/Documents/TerminalManager" autocomplete="off" autocapitalize="off" />
+        </label>
+        <label class="field-label">
+          <span>Session Label (optional)</span>
+          <input id="newTermTitle" type="text" placeholder="Auto-detected from CLI &amp; folder" autocomplete="off" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" id="btnCancelNewModal" class="btn-secondary">Cancel</button>
+          <button type="submit" class="btn-primary">Launch</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/vendor/xterm/xterm.js"></script>
+  <script src="/vendor/xterm/addon-fit.js"></script>
+  <script src="/vendor/xterm/addon-search.js"></script>
+  <script src="/vendor/xterm/addon-web-links.js"></script>
+  <script src="/rich-transcript.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

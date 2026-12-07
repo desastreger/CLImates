@@ -60,7 +60,7 @@ Terminal=false
 Categories=Development;System;TerminalEmulator;Utility;
 StartupWMClass=CLImates
 StartupNotify=true
-Actions=DockLeft;EdgeRail;FullWindow;
+Actions=DockLeft;EdgeRail;FullWindow;TailscaleRemote;
 
 [Desktop Action DockLeft]
 Name=Open as Left-Docked Widget
@@ -73,6 +73,10 @@ Exec=${binScript} --foreground --rail
 [Desktop Action FullWindow]
 Name=Open Full Desktop Window
 Exec=${binScript} --foreground --window
+
+[Desktop Action TailscaleRemote]
+Name=Open with Tailscale Remote Server
+Exec=${binScript} --foreground --remote
 `;
 
 const desktopPath = path.join(appsDir, 'climates.desktop');

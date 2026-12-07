@@ -1,8 +1,9 @@
 'use strict';
 
-const { execFile, execFileSync } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
+const path = require('path');
 const { inspectTerminalProcess, SHELL_BINARIES } = require('./proc-inspector');
 const { inspectMainCliForShell } = require('./cli-intelligence');
 
@@ -497,6 +498,9 @@ async function pollExternalTerminals({ excludePids = [] } = {}) {
       lastLine,
       lastUserPrompt,
       feed,
+      feedTotalCount: cliInfo ? cliInfo.feedTotalCount || feed.length : 0,
+      hasOlderHistory: Boolean(cliInfo && cliInfo.hasOlderHistory),
+      artifacts: cliInfo && Array.isArray(cliInfo.artifacts) ? cliInfo.artifacts : [],
       isMidTurn,
       lastOutputAt: ptsMtimeMs || now,
     });
@@ -641,29 +645,71 @@ if d:
   }
 
   const count = valid.length;
-  const cols = count === 1 ? 1 : count <= 4 ? 2 : 3;
-  const rows = Math.ceil(count / cols);
   const gap = 8;
-  const cellW = Math.floor((targetBounds.width - gap * (cols + 1)) / cols);
-  const cellH = Math.floor((targetBounds.height - gap * (rows + 1)) / rows);
+  const boxes = [];
+
+  if (count === 1) {
+    boxes.push({
+      x: targetBounds.x + gap,
+      y: targetBounds.y + gap,
+      w: targetBounds.width - gap * 2,
+      h: targetBounds.height - gap * 2,
+    });
+  } else if (count === 2) {
+    // 2 terminals: 2 equal side-by-side halves
+    const halfW = Math.floor((targetBounds.width - gap * 3) / 2);
+    const fullH = targetBounds.height - gap * 2;
+    boxes.push(
+      { x: targetBounds.x + gap, y: targetBounds.y + gap, w: halfW, h: fullH },
+      { x: targetBounds.x + gap * 2 + halfW, y: targetBounds.y + gap, w: halfW, h: fullH }
+    );
+  } else if (count === 3) {
+    // 3 terminals: 1 large full-height pane on left + 2 smaller stacked panes on right
+    const leftW = Math.floor((targetBounds.width - gap * 3) * 0.54);
+    const rightW = targetBounds.width - gap * 3 - leftW;
+    const fullH = targetBounds.height - gap * 2;
+    const halfH = Math.floor((targetBounds.height - gap * 3) / 2);
+    const rightX = targetBounds.x + gap * 2 + leftW;
+    boxes.push(
+      { x: targetBounds.x + gap, y: targetBounds.y + gap, w: leftW, h: fullH },
+      { x: rightX, y: targetBounds.y + gap, w: rightW, h: halfH },
+      { x: rightX, y: targetBounds.y + gap * 2 + halfH, w: rightW, h: fullH - gap - halfH }
+    );
+  } else {
+    const cols = count <= 4 ? 2 : 3;
+    const rows = Math.ceil(count / cols);
+    const cellH = Math.floor((targetBounds.height - gap * (rows + 1)) / rows);
+    let idx = 0;
+    for (let r = 0; r < rows; r++) {
+      const itemsInRow = r === rows - 1 ? count - idx : Math.min(cols, count - idx);
+      const rowCellW = Math.floor((targetBounds.width - gap * (itemsInRow + 1)) / itemsInRow);
+      for (let c = 0; c < itemsInRow; c++) {
+        boxes.push({
+          x: targetBounds.x + gap + c * (rowCellW + gap),
+          y: targetBounds.y + gap + r * (cellH + gap),
+          w: rowCellW,
+          h: cellH,
+        });
+        idx++;
+      }
+    }
+  }
 
   valid.forEach((xid, idx) => {
-    const c = idx % cols;
-    const r = Math.floor(idx / cols);
-    const x = targetBounds.x + gap + c * (cellW + gap);
-    const y = targetBounds.y + gap + r * (cellH + gap);
+    const b = boxes[idx];
+    if (!b) return;
     try {
       execFileSync(
         'xdotool',
         [
           'windowsize',
           String(xid),
-          String(Math.max(300, cellW)),
-          String(Math.max(200, cellH - 28)),
+          String(Math.max(300, b.w)),
+          String(Math.max(200, b.h - 28)),
           'windowmove',
           String(xid),
-          String(x),
-          String(y),
+          String(b.x),
+          String(b.y),
           'windowactivate',
           String(xid),
         ],
@@ -721,6 +767,176 @@ async function releaseExternalForAdoption(extSummary) {
   };
 }
 
+const BASH_LAUNCH_SNIPPET =
+  '__c="$__CLIMATES_LAUNCH_CMD"; unset __CLIMATES_LAUNCH_CMD; eval "$__c"; exec bash -i';
+
+function resolveSystemTerminalBinary() {
+  const candidates = [
+    '/usr/bin/x-terminal-emulator',
+    '/usr/bin/cosmic-term',
+    '/usr/bin/xfce4-terminal',
+    '/usr/bin/gnome-terminal',
+    '/usr/bin/kitty',
+    '/usr/bin/alacritty',
+    '/usr/bin/wezterm',
+    '/usr/bin/ghostty',
+    '/usr/bin/konsole',
+    '/usr/bin/tilix',
+    '/usr/bin/mate-terminal',
+    '/usr/bin/lxterminal',
+    '/usr/bin/xterm',
+  ];
+
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) {
+        const real = fs.realpathSync(c);
+        return { bin: real || c, name: path.basename(real || c).toLowerCase() };
+      }
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+function resolveSpawnDirectory(requestedCwd) {
+  if (typeof requestedCwd === 'string' && requestedCwd && !/[\x00-\x1f\x7f]/.test(requestedCwd)) {
+    const expanded = requestedCwd.startsWith('~/')
+      ? path.join(os.homedir(), requestedCwd.slice(2))
+      : requestedCwd === '~'
+        ? os.homedir()
+        : requestedCwd;
+    try {
+      if (fs.statSync(expanded).isDirectory()) return expanded;
+    } catch {
+      // fallback
+    }
+  }
+  return os.homedir();
+}
+
+function buildTerminalLaunchArgs(termName, validCwd, hasCmd) {
+  if (termName.includes('cosmic-term')) {
+    return hasCmd
+      ? ['-w', validCwd, '-e', '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET]
+      : ['-w', validCwd];
+  }
+  if (termName.includes('xfce4-terminal')) {
+    return hasCmd
+      ? ['--working-directory', validCwd, '-x', '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET]
+      : ['--working-directory', validCwd];
+  }
+  if (termName.includes('gnome-terminal')) {
+    return hasCmd
+      ? [`--working-directory=${validCwd}`, '--', '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET]
+      : [`--working-directory=${validCwd}`];
+  }
+  if (termName.includes('kitty')) {
+    return hasCmd
+      ? ['--directory', validCwd, '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET]
+      : ['--directory', validCwd];
+  }
+  if (termName.includes('alacritty')) {
+    return hasCmd
+      ? ['--working-directory', validCwd, '-e', '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET]
+      : ['--working-directory', validCwd];
+  }
+  if (termName.includes('wezterm')) {
+    return hasCmd
+      ? ['start', '--cwd', validCwd, '--', '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET]
+      : ['start', '--cwd', validCwd];
+  }
+  if (termName.includes('ghostty')) {
+    return hasCmd
+      ? [`--working-directory=${validCwd}`, '-e', '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET]
+      : [`--working-directory=${validCwd}`];
+  }
+  if (termName.includes('konsole')) {
+    return hasCmd
+      ? ['--workdir', validCwd, '-e', '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET]
+      : ['--workdir', validCwd];
+  }
+  return hasCmd ? ['-e', '/bin/bash', '-ic', BASH_LAUNCH_SNIPPET] : [];
+}
+
+/**
+ * Spawn a completely independent OS desktop terminal window in its own systemd user scope
+ * (or detached session) so its lifecycle never depends on CLImates staying open.
+ */
+function spawnDedicatedOsTerminal({ cwd = '', initialCommand = '' } = {}) {
+  if (process.platform !== 'linux' || !process.env.DISPLAY) {
+    return false;
+  }
+
+  const term = resolveSystemTerminalBinary();
+  if (!term) return false;
+
+  const validCwd = resolveSpawnDirectory(cwd);
+  const cleanCmd =
+    typeof initialCommand === 'string'
+      ? initialCommand.replace(/[\r\n\x00]/g, '').trim()
+      : '';
+
+  const extraPaths = [
+    path.join(os.homedir(), '.local', 'bin'),
+    path.join(os.homedir(), '.cargo', 'bin'),
+  ];
+  const pathParts = (process.env.PATH || '').split(path.delimiter);
+  for (const ep of extraPaths) {
+    if (!pathParts.includes(ep) && fs.existsSync(ep)) {
+      pathParts.unshift(ep);
+    }
+  }
+  const mergedPath = pathParts.filter(Boolean).join(path.delimiter);
+
+  const childEnv = {
+    ...process.env,
+    PATH: mergedPath,
+  };
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+  delete childEnv.CLIMATES_OSC_SECRET;
+  if (cleanCmd) {
+    childEnv.__CLIMATES_LAUNCH_CMD = cleanCmd;
+  } else {
+    delete childEnv.__CLIMATES_LAUNCH_CMD;
+  }
+
+  const termArgs = buildTerminalLaunchArgs(term.name, validCwd, Boolean(cleanCmd));
+
+  // Prefer systemd-run --user --scope so the OS terminal window inherits the full desktop
+  // environment while living in its own independent systemd cgroup/scope!
+  if (process.env.XDG_RUNTIME_DIR && fs.existsSync('/usr/bin/systemd-run')) {
+    try {
+      const p = spawn('/usr/bin/systemd-run', ['--user', '--scope', '--collect', term.bin, ...termArgs], {
+        cwd: validCwd,
+        env: childEnv,
+        detached: true,
+        stdio: 'ignore',
+      });
+      p.on('error', () => {});
+      p.unref();
+      return true;
+    } catch {
+      // Fallback to direct detached spawn below
+    }
+  }
+
+  try {
+    const p = spawn(term.bin, termArgs, {
+      cwd: validCwd,
+      env: childEnv,
+      detached: true,
+      stdio: 'ignore',
+    });
+    p.on('error', () => {});
+    p.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
   pollExternalTerminals,
   acknowledgeExternalTerminal,
@@ -728,5 +944,6 @@ module.exports = {
   sendInputToExternalWindow,
   tileExternalWindowsOnScreen,
   releaseExternalForAdoption,
+  spawnDedicatedOsTerminal,
   SAFE_X11_KEYS,
 };

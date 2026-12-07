@@ -4,16 +4,16 @@
 
 # CLImates
 
-**A system-adaptive Linux terminal manager, left-docked screen widget, and Tailscale mobile/web companion for orchestrating parallel AI coding CLIs, dev servers, and dedicated OS terminals.**
+**A cross-platform CLI Studio, terminal manager, left-docked screen widget, and Tailscale mobile/web companion for orchestrating parallel AI coding CLIs, dev servers, and dedicated OS terminals on Linux, macOS, and Windows.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20%28X11%29-475569.svg)](#requirements--installation)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-475569.svg)](#requirements--installation)
 [![Tailscale](https://img.shields.io/badge/Tailscale-Mobile%20%26%20Web%20Companion-2563eb.svg)](#6-tailscale-remote-add-on-mobile-web--pwa--android-ready-api)
 [![Security](https://img.shields.io/badge/Electron-Sandboxed%20%2B%20Allowlisted-16a34a.svg)](SECURITY.md)
 
 <br />
 
-<img src="assets/hero.svg" width="900" alt="CLImates overview showing Needs-Action sidebar, adaptive 3-terminal hero grid, rich CLI transcripts, categorized artifact drawers, and Tailscale live badge" />
+<img src="assets/hero.svg" width="900" alt="CLImates overview showing Needs-Action sidebar, adaptive 3-terminal hero grid, Unified CLI Studio, /commands palette, attachments, artifact drawers, and Tailscale live badge" />
 
 </div>
 
@@ -23,24 +23,26 @@
 
 When you have 4–10 terminals running in parallel—AI coding agents executing multi-step tasks, dev servers, test watchers, and ops shells—it is easy to lose track of **which agent finished**, **which one hit an error**, and **which one is quietly waiting on a question or `[y/N]` prompt**.
 
-CLImates keeps **every terminal running in its own independent OS window** (so closing or restarting CLImates never kills your work) while giving you a calm, status-sorted command center on desktop **and over Tailscale from your phone**:
-- **Rich Untruncated AI Transcripts** (full conversation history from Turn 1, scrolled automatically to the latest message, with GFM tables, GitHub alerts, carousels, syntax-highlighted diffs, replicated **📦 Context Compressed / Archived** checkpoints, persistent interactive question option highlights, and a clean bottom-of-transcript **Thinking / Working** indicator).
-- **Sticky Categorized Drawers & Tool Toggle**: Browse **`📄 Artifacts`**, **`🖼 Pictures`** (with 1:1 zoom lightbox), and **`📎 Documents`** right from the top of any transcript, and toggle **`⚙ Tools: ON / Hidden`** in one tap.
-- **Hourly Multi-Service Token Limit Probing & Smart Alerts**: Automatically probes active CLI services (`Antigravity`, `OpenAI Codex`, and `Claude Code`) every hour with zero token consumption, notifying you on desktop and Tailscale mobile/web when limits replenish or when multi-day/weekly limits will reset within 24 hours with significant untouched allowance (`≥ 35%`).
+CLImates keeps **every terminal running in its own independent OS window** (so closing or restarting CLImates never kills your work) while presenting every CLI consistently through a unified **`✦ Studio`** workspace on desktop **and over Tailscale from your phone**:
+- **Unified `✦ Studio` Workspace**: Full untruncated Markdown conversation history from Turn 1, scrolled automatically to the latest message, with GFM tables, GitHub alerts, carousels, syntax-highlighted diffs, replicated **📦 Context Compressed / Archived** checkpoints, a step-by-step **one-question-at-a-time interactive options wizard**, and a clean bottom **`● ● ● Thinking · work in progress…`** indicator.
+- **Interactive `/` CLI Commands Palette & `⇄ Mode` Cycler**: Type `/` or click **`/`** in Studio to browse and autocomplete slash commands tailored dynamically to the active CLI (`/plan`, `/goal`, `/grill-me`, `/boost`, `/teamwork`, `/compact`, `/model`, `/effort`, `/review`, `/diff`, etc.), and click **`⇄ Mode`** (`Shift+Tab`) to cycle execution/permission modes live.
+- **Attach Files, Screenshots, & Photos (`📎`)**: Pick files, paste clipboard screenshots (`Ctrl+V` / `Cmd+V`), drag-and-drop onto any Studio pane, or upload photos from your phone over Tailscale—delivered via native clipboard image paste or `@/path` mentions into the session's allowlisted upload folder.
+- **Sticky Categorized Drawers & Tool Toggle**: Browse **`📄 Artifacts`**, **`🖼 Pictures`** (with 1:1 zoom lightbox), and **`📎 Documents`** right from the top of Studio, and toggle **`⚙ Tools: ON / Hidden`** in one tap (keeping transient internal tool-retry errors neatly inside the tool drawer).
+- **Hourly Multi-Service Token Limit Probing & Smart Alerts**: Automatically probes active CLI services (`Antigravity`, `OpenAI Codex`, and `Claude Code`) every hour via cross-platform `node-pty` / RPC with zero token consumption, notifying you when limits replenish or when multi-day/weekly limits will reset within 24 hours with significant untouched allowance (`≥ 35%`).
 - **Zero-Waste Adaptive Desktop Tiling**: Automatically fits open terminals with zero empty placeholder boxes (`1 = full`, `2 = halves`, `3 = 1 large hero + 2 stacked`, `4 = 2×2`, `5 = 2 wide + 3 stacked`).
 
 ---
 
 ## AI CLI Support Status (Contributions Welcome!)
 
-> **Note:** CLImates is **heavily battle-tested for Google Antigravity (`agy`)**, with empirical full-history, compaction, and media/artifact adapters also built in for **Claude Code (`claude`)** and **OpenAI Codex (`codex`)**. Pull requests and schema updates for additional CLIs are very welcome!
+> **Note:** CLImates is **heavily battle-tested for Google Antigravity (`agy`)**, with empirical full-history, `/` commands, compaction, and media/artifact adapters built in for **Claude Code (`claude`)** and **OpenAI Codex (`codex`)**. Pull requests and schema updates for additional CLIs are very welcome!
 
 | CLI / Agent | Status | What Works Today | Help Wanted |
 | :--- | :--- | :--- | :--- |
-| **Antigravity (`agy`)** | **First-Class / Battle-Tested** | `/proc/<pid>/fd` lockfile & full `transcript_full.jsonl` parsing (zero truncation), `CHECKPOINT` & `<CONTEXT_SUMMARY>` compaction cards, brain `*.md` + `.metadata.json` artifacts, `.user_uploaded/*` & generated pictures, persistent `ask_question` choice feedback (`Sent ✓` → `Answered`), live `update_steps` checklists, `Alt+M` instant-send default, scheduled/cron wakeup false-positive suppression (`AGY: Scheduled`), and hourly zero-token `statusLine` + `/usage` Plan Quota probing & alerts. | Edge cases on new CLI flags or multi-agent swarms. |
-| **Claude Code (`claude`)** | **Experimental+ (Rich History & Media)** | Full `~/.claude/projects` JSONL history, `compact_boundary` + `isCompactSummary` + `away_summary` compaction cards, `~/.claude/plans/*.md` artifacts, `~/.claude/uploads/<sessionId>/*` & pasted inline base64 image extraction into the `🖼 Pictures` drawer, approval/question state detection, and zero-token `claude auth status` + `statusLine` hourly quota probing when signed in. | Edge cases in subagent tool states and OAuth tier display. |
-| **OpenAI Codex / GPT (`codex`)** | **Experimental+ (Rich History & Media)** | Full `~/.codex/sessions` & `archived_sessions` rollout parsing, `compacted` + `context_compacted` checkpoints, `~/.codex/generated_images/<sessionId>/*` & `visualizations` discovery, patched doc tracking, TUI approval detection, and live zero-token `codex app-server` (`account/rateLimits/read`) hourly rate-limit & reset probing. | Keeping up with evolving Codex CLI event schemas and model badges. |
-| **Other CLIs** (`gemini`, `aider`, `opencode`, `goose`, shells) | **Generic Heuristics** | Kernel TTY stdin-wait detection (`n_tty_read` / `wait_woken`), `[y/N]` & `sudo` prompt matching, BEL alerts, exit-code tracking, and localhost URL pills. | Dedicated session adapters in [`src/cli-intelligence.js`](src/cli-intelligence.js)! |
+| **Antigravity (`agy`)** | **First-Class / Battle-Tested** | Lockfile / `lsof` / telemetry session matching & full `transcript_full.jsonl` parsing (zero truncation), `/` slash-command palette (`/plan`, `/goal`, `/grill-me`, `/boost`, `/teamwork`, `/compact`, `/model`, `/effort`, `/learn`, `/fork`, `/usage`), `⇄ Mode` (`Shift+Tab`) live execution mode cycler, `📎` image & file attachments, step-by-step `ask_question` wizard, `CHECKPOINT` & `<CONTEXT_SUMMARY>` cards, brain `*.md` artifacts, `Alt+M` instant-send default, scheduled/cron wakeup suppression (`AGY: Scheduled`), and hourly zero-token Plan Quota probing & alerts. | Edge cases on new CLI flags or multi-agent swarms. |
+| **Claude Code (`claude`)** | **Experimental+ (Studio, Commands & Media)** | Full `~/.claude/projects` JSONL history, `/` command palette (`/compact`, `/plan`, `/model`, `/effort`, `/review`, `/cost`, `/memory`, `/init`, `/doctor`), `⇄ Mode` (`Shift+Tab`) permission mode cycler, `📎` attachments into `~/.claude/uploads/<sessionId>`, `compact_boundary` + `isCompactSummary` cards, `~/.claude/plans/*.md` artifacts, pasted inline base64 image extraction, and zero-token `claude auth status` + `statusLine` hourly quota probing. | Edge cases in subagent tool states and OAuth tier display. |
+| **OpenAI Codex / GPT (`codex`)** | **Experimental+ (Studio, Commands & Media)** | Full `~/.codex/sessions` & `archived_sessions` rollout parsing, `/` command palette (`/compact`, `/model`, `/review`, `/diff`, `/approval`, `/status`, `/new`), `📎` file & image `@/path` attachments, `compacted` checkpoints, `~/.codex/generated_images/<sessionId>/*` discovery, patched doc tracking, TUI approval detection, and live zero-token `codex app-server` (`account/rateLimits/read`) hourly rate-limit probing. | Keeping up with evolving Codex CLI event schemas and model badges. |
+| **Other CLIs** (`gemini`, `aider`, `opencode`, `goose`, shells) | **Generic Heuristics** | TTY foreground process inspection (`bash`, `zsh`, `pwsh`), `[y/N]` & `sudo` prompt matching, quick shell actions palette, BEL alerts, exit-code tracking, and localhost URL pills. | Dedicated session adapters in [`src/cli-intelligence.js`](src/cli-intelligence.js)! |
 
 Want to improve support for your favorite CLI? Check out [**CONTRIBUTING.md**](CONTRIBUTING.md) for a quick guide to the adapter files.
 
@@ -48,16 +50,20 @@ Want to improve support for your favorite CLI? Check out [**CONTRIBUTING.md**](C
 
 ## Key Features
 
-### 1. Dedicated Independent OS Terminal Windows (Zero Lock-In)
-- Every terminal launched from CLImates (`+ New` or Quick Launch presets, from Desktop or Tailscale Mobile) spawns in its **own independent OS system terminal window** (`cosmic-term`, `xfce4-terminal`, `gnome-terminal`, `kitty`, `alacritty`, `wezterm`, `ghostty`, `konsole`) inside a detached `systemd --user --scope`.
+### 1. Cross-Platform Independent OS Terminal Windows (Linux, macOS, & Windows)
+- Every terminal launched from CLImates (`+ New` or Quick Launch presets, from Desktop or Tailscale Mobile) spawns in its **own independent OS system terminal window**:
+  - **Linux (`X11`)**: `xfce4-terminal`, `cosmic-term`, `gnome-terminal`, `kitty`, `alacritty`, `wezterm`, `ghostty`, `konsole` (in detached `systemd --user --scope`).
+  - **macOS (`darwin`)**: `iTerm2`, `Terminal.app`, `Ghostty`, `kitty`, `Alacritty` (discovered via `ps` + `lsof` + AppleScript, with background TTY input on `iTerm2` or `System Events` paste).
+  - **Windows (`win32`)**: `Windows Terminal` (`wt.exe`) and `PowerShell` (`pwsh.exe` / `powershell.exe`) (discovered via Win32 process tree + `MainWindowHandle`, with Win32 P/Invoke window focus, tiling, and ConPTY local support).
 - Your terminals **never** depend on CLImates staying open—you can quit, update, or restart CLImates (`climates --restart`) at any time without interrupting a single running agent.
 
-### 2. Rich CLI Transcripts, Categorized Drawers, & Atomic Prompt Composer
-- **Default Transcript View at Latest Turn**: Selecting any terminal opens directly to its **`💬 Transcript`** view pinned to the bottom, and immediately clears any pending attention badge on open.
-- **Full Conversation & Compaction History**: Displays the complete untruncated Markdown conversation from Turn 1, including collapsible **`📦 Context Compressed`** checkpoint summaries (`519k → 6k tok`), GFM tables, GitHub alerts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`), `carousel` slide decks, syntax-tinted `diff` & code fences with 1-tap `Copy`, clickable file pills, persistent tap-to-answer `ask_question` option highlights (`Sent ✓` → `Answered`), and a minimal animated **`● ● ● Thinking · work in progress…`** indicator pinned to the bottom while work is running.
-- **Scheduled Task Awareness**: Distinguishes autonomous scheduled/cron wakeups (`AGY: Scheduled`) from user-initiated turns so background monitors never spam false `"Waiting for prompt"` alerts.
-- **Sticky Categorized Drawers & `⚙ Tools` Toggle**: Pinned at the top of the transcript so they remain 1 tap away even at the bottom of long sessions—open **`📄 Artifacts`**, **`🖼 Pictures`** (with full-screen 1:1 zoom lightbox), or **`📎 Documents`**, and toggle **`⚙ Tools: ON / Hidden`** anytime.
-- **Atomic Composer with `Alt+M` Instant Send & `↑`/`↓` Prompt History**: Type prompts locally with full native keyboard editing (`Enter` instant-sends via `Alt+M` on Antigravity sessions or `Ctrl+Enter` to queue, `Shift+Enter` newline, and `↑`/`↓` recalls previously sent prompts from the session transcript + local history). Prompts deliver reliably via serialized X11 clipboard paste—even unminimizing unmapped OS terminal windows automatically and restoring focus back to CLImates.
+### 2. Unified `✦ Studio`, `/` CLI Commands, Attachments, & Categorized Drawers
+- **Default `✦ Studio` View at Latest Turn**: Selecting any terminal opens directly to its **`✦ Studio`** tab (paired with **`📺 Terminal`** for live screen/PTY access) pinned to the bottom, and immediately clears any pending attention badge on open.
+- **Interactive `/` Commands & `⇄ Mode` Controls**: Type `/` (or tap the **`/`** button) to open an interactive command palette with `↑`/`↓`/`Tab`/`Enter`/`Esc` keyboard navigation tailored to the active CLI, and use **`⇄ Mode`** to send `Shift+Tab` mode-cycle events while displaying the active `cycleMode`.
+- **Attach Files & Images (`📎`, Paste, or Drag & Drop)**: Attach screenshots, diagrams, PDFs, or source files from desktop or mobile. Images pasted or attached to Antigravity on Linux X11 paste directly as native `image/*` clipboard media (`ctrl+v`), while cross-platform and document attachments stage cleanly into the session's allowlisted upload folder as `@/path` mentions.
+- **Step-by-Step Multi-Question Wizard**: When an AI asks multiple `ask_question` choices at once, Studio guides you through them **one question at a time**, collapsing each answered prompt into a green `✓ Q1 Answered` badge and immediately advancing to the next question.
+- **Clean Tool Drawer Isolation**: Sticky **`📄 Artifacts`**, **`🖼 Pictures`** (with 1:1 lightbox), and **`📎 Documents`** drawers stay 1 tap away, while **`⚙ Tools: ON / Hidden`** keeps internal tool calls and transient tool-retry errors tucked cleanly inside the collapsible tool group rather than cluttering Studio with red error banners.
+- **Composer with `Alt+M` Instant Send & `↑`/`↓` Prompt History**: `Enter` instant-sends via `Alt+M` on Antigravity sessions (`Ctrl+Enter` / `Cmd+Enter` queues via `Return`, `Shift+Enter` inserts newline, and `↑`/`↓` recalls previously sent prompts).
 
 ### 3. Hourly Multi-Service Quota Probing & Smart Notifications
 - Probes token and rate limits automatically every **60 minutes** (plus on manual `↻` refresh) across **Antigravity (`agy`)**, **OpenAI Codex (`codex app-server`)**, and **Claude Code (`claude`)** with zero LLM token usage.
@@ -67,36 +73,37 @@ Want to improve support for your favorite CLI? Check out [**CONTRIBUTING.md**](C
 
 ### 4. Three Desktop Modes & Zero-Waste Adaptive Tiling
 Switch anytime with one click or shortcut:
-- **Full Desktop Window (`Ctrl + Shift + L`)**: Adaptive **`Auto`** tile grid adjusts automatically to your open terminal count with **zero wasted empty slots** (`1` = full pane, `2` = 50/50 halves, `3` = 1 large full-height hero pane + 2 stacked panes, `4` = `2×2`, `5` = 2 wide + 3 stacked). Clicking **`⊞ Tile`** applies the exact same zero-waste geometry to your OS terminal windows on screen.
-- **Left-Docked Screen Widget (`climates --dock-left`)**: Snaps flush to your monitor's left edge (gracefully wrapping controls down to `250px` narrow docks) with **X11 EWMH Struts (`🧱 Push`)** so maximized browsers and IDEs tile beside CLImates.
+- **Full Desktop Window (`Ctrl + Shift + L`)**: Adaptive **`Auto`** tile grid adjusts automatically to your open terminal count with **zero wasted empty slots** (`1` = full pane, `2` = 50/50 halves, `3` = 1 large full-height hero pane + 2 stacked panes, `4` = `2×2`, `5` = 2 wide + 3 stacked). Clicking **`⊞ Tile`** applies the exact same zero-waste geometry to your OS terminal windows on Linux, macOS, and Windows.
+- **Left-Docked Screen Widget (`climates --dock-left`)**: Snaps flush to your monitor's left edge (reserving desktop workarea via X11 EWMH Struts on Linux or floating always-on-top on macOS/Windows).
 - **Slim `58px` Left Edge Rail (`Ctrl + Shift + [` / `climates --rail`)**: Minimal vertical strip with CLI icons, quota meter, and pulsing **Needs Action** indicators.
 
-### 5. Adapts to Your Linux Desktop Environment, Fonts, & Window Shape
-- Reads your live GTK3 `StyleContext` / KDE `kdeglobals` colors, Fontconfig (`fc-match`) UI & monospace fonts, DPI scaling, widget `border-radius`, and window manager button layout (`XFCE`, `GNOME`, `KDE Plasma`, `COSMIC`, `Cinnamon`, `MATE`, `i3`/`Sway`/`Hyprland`), updating live when system settings change.
+### 5. Native OS Theme, Font, & Window Control Adaptation
+- Adapts automatically to **Linux** (GTK3 `StyleContext` / KDE `kdeglobals` colors, `fc-match` fonts, WM button order), **macOS** (`macOS Aqua`, left traffic-light controls, SF Pro / SF Mono, system dark/light & accent color), and **Windows** (`Windows Fluent`, right controls, Segoe UI Variable / Cascadia Mono, system accent color).
 
 ### 6. Tailscale Remote Add-On (Mobile Web / PWA & Android-Ready API)
 
 <div align="center">
-<img src="assets/tailscale-remote.svg" width="860" alt="CLImates Tailscale Remote mobile companion showing status-sorted CLI menu, Plan Quota HUD, and rich transcript drawers" />
+<img src="assets/tailscale-remote.svg" width="860" alt="CLImates Tailscale Remote mobile companion showing status-sorted CLI menu, Plan Quota HUD, and Unified CLI Studio" />
 </div>
 
 - Operate and review all your CLIs from your phone or laptop over your private Tailscale network (`100.64.0.0/10` + `127.0.0.1` only—never exposed on `0.0.0.0` or public LAN).
-- **Permanent Bookmarkable Address**: Fixed port `7780` with MagicDNS (`http://<host>.<tailnet>.ts.net:7780/`) and persistent 365-day pairing sessions (`~/.config/climates/remote-auth.json`) so you can bookmark it or install it to your Android Home Screen once and drop right back in anytime.
+- **Permanent Bookmarkable Address**: Fixed port `7780` with MagicDNS (`http://<host>.<tailnet>.ts.net:7780/`) and persistent 365-day pairing sessions (`~/.config/climates/remote-auth.json`).
 - **Integrated or Headless**: Toggle **`📡 Tailscale`** in the desktop app (with offline SVG QR pairing modal) or run standalone via `npm run remote` / `climates --remote-only`.
-- **Single-Session Mobile Focus**: Status-sorted CLI menu + 5h/Weekly Plan Quota & token allowance meter paired with **`💬 Transcript`** (rich Markdown, drawers, tool toggle, quick chips, composer) and **`📺 Window`** (live X11 window stream + mobile terminal keybar).
+- **Full Mobile `✦ Studio`**: Status-sorted CLI menu + 5h/Weekly Plan Quota HUD paired with **`✦ Studio`** (`📎` camera/photo & file uploads, `/` commands palette, `⇄ Mode` cycler, one-by-one question wizard, artifact/picture drawers) and **`📺 Terminal`** (live OS window stream or interactive `xterm.js` PTY + mobile keybar).
 
 ---
 
 ## Requirements & Installation
 
 ### System Requirements
-- **OS**: Linux with X11 (or XWayland)
-- **Runtime**: Node.js `>= 18` and `npm`
-- **Desktop Utilities**:
+- **Runtime**: Node.js `>= 18` and `npm` (plus native build tools if `node-pty` compiles from source)
+- **Linux (`X11` / XWayland)**:
   ```bash
   # Debian / Ubuntu / Pop!_OS
   sudo apt install x11-utils xdotool xclip python3 python3-gi gir1.2-gtk-3.0 build-essential
   ```
+- **macOS (`darwin`)**: macOS 12+ with Xcode Command Line Tools (`xcode-select --install`). Grant Accessibility permission to Terminal / iTerm2 / Electron if using `System Events` keystroke forwarding.
+- **Windows (`win32`)**: Windows 10/11 with PowerShell (`pwsh` or Windows PowerShell 5.1) and Windows Terminal (`wt.exe` recommended).
 
 ### Quick Start
 
@@ -110,17 +117,19 @@ npm start
 
 # Launch desktop app with Tailscale Remote enabled, or reload a running instance cleanly
 npm run start:remote
-./bin/climates --restart --remote
+./bin/climates --restart --remote      # Linux / macOS
+.\bin\climates.cmd --remote            # Windows
 
 # Or run standalone headless Tailscale server (no desktop GUI required)
 npm run remote
 ```
 
-### Optional: Install `.desktop` Launcher & `climates` CLI Command
+### Optional: Install OS Launcher & `climates` CLI Command
 
 ```bash
 npm run install-desktop
 ```
+Installs `~/.local/bin/climates` + `~/.local/share/applications/climates.desktop` on Linux, `~/Applications/CLImates.command` on macOS, or `%LOCALAPPDATA%\CLImates\bin\climates.cmd` + a Start Menu launcher on Windows.
 
 ---
 
@@ -145,7 +154,7 @@ npm run install-desktop
 
 CLImates is a local-only tool with **zero cloud telemetry** and defense-in-depth hardening:
 - **Sandboxed & Isolated Renderer**: Electron runs with `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, and strict CSP (`connect-src 'none'`), while the XSS-safe AST Markdown renderer builds DOM nodes without raw HTML injection.
-- **Session-Allowlisted Artifact & Media Serving**: `/api/v1/sessions/:id/{artifact,asset}` and Desktop IPC strictly validate realpaths, UID ownership, safe media/doc extensions, and per-session allowlists (blocking arbitrary filesystem traversal and sensitive paths like `~/.ssh`, `.env`, credentials, and raw system logs).
+- **Session-Allowlisted Artifact, Media, & Attachment Staging**: `/api/v1/sessions/:id/{artifact,asset,attach}` and Desktop IPC strictly validate realpaths, UID ownership, `25 MiB` size limits, safe extensions, and per-session allowlists (blocking arbitrary filesystem traversal and sensitive paths like `~/.ssh`, `.env`, credentials, and raw system logs).
 - **Tailscale-Only Binding & CSRF/CSWSH Protection**: Remote listeners bind strictly to `127.0.0.1` and your Tailscale IPv4 (`100.64.0.0/10`), enforcing 256-bit constant-time token auth, `HttpOnly; SameSite=Strict` cookies, and strict `Origin` checks.
 
 See [**SECURITY.md**](SECURITY.md) for full details.
@@ -157,7 +166,7 @@ See [**SECURITY.md**](SECURITY.md) for full details.
 ```bash
 npm test
 ```
-Runs the automated verification suite (status heuristics, OSC authentication, shell-quoting safety, PTY + `/proc` inspection, Antigravity/Claude/Codex full-history & compaction parsers, Markdown AST & XSS neutralization, session asset allowlist security, Tailscale HTTP/WS/Auth/TCP-RST resilience, and an isolated Electron desktop smoke test).
+Runs the automated verification suite (status heuristics, OSC authentication, shell-quoting safety, PTY + process graph inspection, Antigravity/Claude/Codex full-history & compaction parsers, `/` command autocomplete, attachment staging & path security, internal tool-retry error isolation, cross-platform adaptive tiling, Tailscale HTTP/WS/Auth resilience, and an Electron desktop smoke test).
 
 ## License
 

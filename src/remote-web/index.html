@@ -139,7 +139,7 @@
         <div class="empty-session-inner">
           <div class="empty-session-icon">›_</div>
           <h2>Select a CLI from the menu</h2>
-          <p>Review structured AI transcripts, approve prompts, or interact directly with a live PTY.</p>
+          <p>Interact via the unified CLI Studio, attach files or screenshots, run /commands, or switch to the live terminal.</p>
           <button id="btnEmptyNewTerm" class="btn-primary" type="button">+ Launch Terminal</button>
         </div>
       </div>
@@ -160,8 +160,8 @@
 
             <div class="session-top-controls">
               <div class="view-mode-toggle" role="tablist">
-                <button id="tabViewFeed" class="view-tab active" data-view="feed" type="button">💬 Transcript</button>
-                <button id="tabViewTerm" class="view-tab" data-view="term" type="button">📺 Window</button>
+                <button id="tabViewFeed" class="view-tab active" data-view="feed" type="button">✦ Studio</button>
+                <button id="tabViewTerm" class="view-tab" data-view="term" type="button">📺 Terminal</button>
               </div>
 
               <div class="menu-anchor">
@@ -297,6 +297,7 @@
   <script src="/vendor/xterm/addon-search.js"></script>
   <script src="/vendor/xterm/addon-web-links.js"></script>
   <script src="/rich-transcript.js"></script>
+  <script src="/cli-commands.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

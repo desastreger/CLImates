@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('climates', {
   loadWorkspace: () => ipcRenderer.invoke('workspace:load'),
   saveWorkspace: (partial) => ipcRenderer.invoke('workspace:save', partial),
   pickDirectory: (defaultPath) => ipcRenderer.invoke('dialog:pick-directory', defaultPath),
+  pickFiles: () => ipcRenderer.invoke('dialog:pick-files'),
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
 
   // System Theme Adaptation
@@ -53,7 +54,9 @@ contextBridge.exposeInMainWorld('climates', {
   copyText: (text) => ipcRenderer.send('clipboard:write', String(text || '')),
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),
 
-  // Allowlisted Session Transcript, Artifact, & Image Asset Readers
+  // Allowlisted Session Studio, Artifact, Image Asset, & Attachment Handlers
+  stageSessionAttachment: (id, payload) =>
+    ipcRenderer.invoke('session:stage-attachment', { id, ...payload }),
   readSessionTranscript: (id) => ipcRenderer.invoke('session:read-transcript', { id }),
   readSessionArtifact: (id, filePath) =>
     ipcRenderer.invoke('session:read-artifact', { id, filePath }),

@@ -1,5 +1,6 @@
 'use strict';
 
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -58,6 +59,9 @@ const SHELL_BINARIES = new Set([
   'ksh',
   'tcsh',
   'csh',
+  'pwsh',
+  'powershell',
+  'cmd',
 ]);
 
 const PASSIVE_VIEWERS = new Set([
@@ -222,11 +226,114 @@ function classifyProcess(cleanCmd, comm, isShell) {
   return 'cli';
 }
 
+function inspectProcessFromGraph(shellPid, procs, childrenMap, cwdMap = null) {
+  const shellNode = procs.get(shellPid);
+  if (!shellNode) return null;
+
+  // Walk descendants to find deepest active foreground child
+  let leafNode = shellNode;
+  let fgRootNode = shellNode;
+  const directKids = childrenMap.get(shellPid) || [];
+  if (directKids.length > 0) {
+    fgRootNode = procs.get(directKids[directKids.length - 1]) || shellNode;
+    let cur = fgRootNode;
+    const visited = new Set([shellPid]);
+    while (cur && !visited.has(cur.pid)) {
+      visited.add(cur.pid);
+      leafNode = cur;
+      const kids = childrenMap.get(cur.pid) || [];
+      if (kids.length === 0) break;
+      const fgKid = kids.map((k) => procs.get(k)).find((n) => n && n.isForegroundTty);
+      cur = fgKid || procs.get(kids[kids.length - 1]);
+    }
+  }
+
+  const leafCommBase = (leafNode.comm || '').replace(/^-/, '').toLowerCase();
+  const rootCommBase = (fgRootNode.comm || '').replace(/^-/, '').toLowerCase();
+  const isAtShellPrompt =
+    leafNode.pid === shellPid ||
+    (SHELL_BINARIES.has(leafCommBase) && (childrenMap.get(leafNode.pid) || []).length === 0 && directKids.length === 0);
+
+  const cleanRootCmd = formatCleanCommand(fgRootNode.cmdline || '', rootCommBase);
+  const cleanLeafCmd = formatCleanCommand(leafNode.cmdline || '', leafCommBase);
+  const displayCmd =
+    SHELL_BINARIES.has(rootCommBase) && !isAtShellPrompt
+      ? cleanLeafCmd
+      : cleanRootCmd || cleanLeafCmd;
+
+  const cwd =
+    (typeof cwdMap === 'string'
+      ? cwdMap
+      : cwdMap && typeof cwdMap.get === 'function'
+        ? cwdMap.get(leafNode.pid) || cwdMap.get(shellPid)
+        : '') ||
+    leafNode.cwd ||
+    shellNode.cwd ||
+    '';
+
+  const category = classifyProcess(
+    `${cleanRootCmd} ${cleanLeafCmd}`.trim(),
+    leafCommBase,
+    isAtShellPrompt
+  );
+  const isPassiveViewer =
+    PASSIVE_VIEWERS.has(leafCommBase) || PASSIVE_VIEWERS.has(displayCmd.split(/\s+/)[0]);
+
+  return {
+    shellPid,
+    fgPid: leafNode.pid,
+    tpgid: leafNode.pid,
+    isAtShellPrompt,
+    fgCommand: isAtShellPrompt ? leafCommBase || 'shell' : displayCmd,
+    leafCommand: cleanLeafCmd,
+    fgComm: leafCommBase,
+    state: 'S',
+    wchan: '',
+    cwd,
+    category,
+    isPassiveViewer,
+  };
+}
+
 /**
- * Inspect a PTY shell process on Linux via /proc.
+ * Inspect a PTY shell process on Linux (/proc), macOS (ps/lsof), or Windows.
  */
 function inspectTerminalProcess(shellPid) {
-  if (!shellPid || process.platform !== 'linux') {
+  if (!shellPid) {
+    return null;
+  }
+
+  if (process.platform === 'darwin') {
+    try {
+      const psOut = execFileSync('ps', ['-eo', 'pid=,ppid=,stat=,comm=,args='], {
+        encoding: 'utf8',
+        timeout: 900,
+      });
+      const procs = new Map();
+      const childrenMap = new Map();
+      for (const ln of psOut.split('\n')) {
+        const m = ln.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s*(.*)$/);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        const ppid = Number(m[2]);
+        const comm = path.basename(m[4]).replace(/^-/, '').toLowerCase();
+        procs.set(pid, {
+          pid,
+          ppid,
+          isForegroundTty: m[3].includes('+'),
+          comm,
+          cmdline: (m[5] || m[4]).trim(),
+        });
+        if (!childrenMap.has(ppid)) childrenMap.set(ppid, []);
+        childrenMap.get(ppid).push(pid);
+      }
+      return inspectProcessFromGraph(Number(shellPid), procs, childrenMap, null);
+    } catch {
+      return null;
+    }
+  }
+
+  if (process.platform !== 'linux') {
     return null;
   }
 
@@ -296,6 +403,8 @@ function inspectTerminalProcess(shellPid) {
 
 module.exports = {
   inspectTerminalProcess,
+  inspectProcessFromGraph,
+  classifyProcess,
   SHELL_BINARIES,
   AI_BINARIES,
 };

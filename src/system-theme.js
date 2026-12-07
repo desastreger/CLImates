@@ -684,6 +684,32 @@ let lastProbeAt = 0;
 
 async function probeDesktopEnvironment() {
   const osRelease = readOsRelease();
+  if (process.platform === 'darwin') {
+    return {
+      osRelease: { id: 'macos', name: 'macOS' },
+      probe: {
+        uiFontFamily: '-apple-system, BlinkMacSystemFont, SF Pro Text',
+        monoFontFamily: 'SF Mono, Menlo',
+        decorationLayout: 'close,minimize,maximize:',
+        titleAlignment: 'center',
+      },
+      kde: { colors: {} },
+      deInfo: { de: 'macos', label: 'macOS Aqua' },
+    };
+  }
+  if (process.platform === 'win32') {
+    return {
+      osRelease: { id: 'windows', name: 'Windows' },
+      probe: {
+        uiFontFamily: 'Segoe UI Variable, Segoe UI',
+        monoFontFamily: 'Cascadia Mono, Consolas',
+        decorationLayout: ':minimize,maximize,close',
+        titleAlignment: 'left',
+      },
+      kde: { colors: {} },
+      deInfo: { de: 'windows', label: 'Windows Fluent' },
+    };
+  }
   if (process.platform !== 'linux') {
     return { osRelease, probe: {}, kde: { colors: {} }, deInfo: { de: 'generic', label: os.platform() } };
   }
@@ -903,6 +929,26 @@ async function resolveSystemThemeState({
     radiusPane = 4;
     radiusModal = 6;
     radiusWinBtn = '999px';
+    topbarHeight = '38px';
+    buttonGradient = bgButton;
+  } else if (deInfo.de === 'macos') {
+    radiusWindow = 10;
+    radiusControl = 6;
+    radiusInput = 6;
+    radiusCard = 8;
+    radiusPane = 8;
+    radiusModal = 12;
+    radiusWinBtn = '999px';
+    topbarHeight = '40px';
+    buttonGradient = bgButton;
+  } else if (deInfo.de === 'windows') {
+    radiusWindow = 8;
+    radiusControl = 5;
+    radiusInput = 5;
+    radiusCard = 7;
+    radiusPane = 7;
+    radiusModal = 8;
+    radiusWinBtn = '4px';
     topbarHeight = '38px';
     buttonGradient = bgButton;
   } else if (deInfo.de === 'cosmic') {

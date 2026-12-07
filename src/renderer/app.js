@@ -1229,8 +1229,8 @@
     host.innerHTML = `
       <div class="ext-subbar">
         <div class="ext-view-tabs">
-          <button class="ext-tab-btn tab-feed" type="button">💬 Transcript</button>
-          <button class="ext-tab-btn tab-mirror" type="button">📺 Live Window</button>
+          <button class="ext-tab-btn tab-feed" type="button">✦ Studio</button>
+          <button class="ext-tab-btn tab-mirror" type="button">📺 Terminal</button>
         </div>
         <div class="ext-action-btns">
           <button class="ext-btn btn-ext-focus" type="button" title="Bring this dedicated OS terminal window to the front">
@@ -1348,8 +1348,68 @@
           (rec.summary.cliBrand === 'antigravity' || rec.summary.fgCommand === 'agy')
       );
 
+    const studioCtrl =
+      window.ClimatesCliCommands &&
+      typeof window.ClimatesCliCommands.mountStudioComposerController === 'function'
+        ? window.ClimatesCliCommands.mountStudioComposerController({
+            formEl: form,
+            inputEl: input,
+            dropTargetEl: host,
+            getSummary: () => rec.summary,
+            preferNativeImagePaste: (summary) =>
+              Boolean(summary && summary.isExternal && summary.xid > 0 && !summary.platformApp),
+            onAutoResize: autoSizeInput,
+            onPickDesktopFiles: async () => {
+              const paths = await window.climates.pickFiles();
+              if (!Array.isArray(paths) || paths.length === 0) return [];
+              const stagedList = [];
+              for (const sourcePath of paths) {
+                const staged = await window.climates.stageSessionAttachment(rec.id, {
+                  sourcePath,
+                });
+                if (staged && staged.ok && staged.filePath) {
+                  let previewUrl = '';
+                  if (staged.kind === 'image') {
+                    const asset = await window.climates.readSessionAsset(rec.id, staged.filePath);
+                    previewUrl = asset && asset.ok ? asset.dataUrl || '' : '';
+                  }
+                  stagedList.push({ ...staged, previewUrl });
+                }
+              }
+              return stagedList;
+            },
+            onStageBrowserFile: ({ fileName, dataBase64 }) =>
+              window.climates.stageSessionAttachment(rec.id, { fileName, dataBase64 }),
+            onExecuteCommand: ({ text = '', sendKey = '', submitKey = 'Return', autoSubmit = false }) => {
+              if (sendKey) {
+                window.climates.sendExternalInput(rec.id, { key: sendKey });
+                return;
+              }
+              if (autoSubmit && text) {
+                rec._optimisticWorkingUntil = Date.now() + 5500;
+                rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+                updateExternalHostContent(rec);
+                if (window.ClimatesRichTranscript) {
+                  window.ClimatesRichTranscript.scrollToBottom(feedScroll);
+                }
+                window.climates.sendExternalInput(rec.id, {
+                  text,
+                  submit: true,
+                  submitKey: submitKey || 'Return',
+                });
+              }
+            },
+          })
+        : null;
+    rec._studioCtrl = studioCtrl;
+
     const submitComposer = ({ explicitSubmitKey = '' } = {}) => {
-      const text = input.value;
+      const rawText = input.value;
+      const payload = studioCtrl
+        ? studioCtrl.consumeSubmissionPayload(rawText)
+        : { text: rawText, imagePaths: [], hadAttachments: false, forceReturnKey: false };
+      const text = payload.text;
+      const imagePaths = Array.isArray(payload.imagePaths) ? payload.imagePaths : [];
       input.value = '';
       input.style.height = 'auto';
       histState.index = -1;
@@ -1358,24 +1418,32 @@
       if (window.ClimatesRichTranscript) {
         window.ClimatesRichTranscript.scrollToBottom(feedScroll);
       }
-      if (!text.trim()) {
+      if (!text.trim() && !payload.hadAttachments && imagePaths.length === 0) {
         window.climates.sendExternalInput(rec.id, { key: 'Return' });
       } else {
-        if (!Array.isArray(rec._localSentPrompts)) rec._localSentPrompts = [];
-        rec._localSentPrompts.push(text);
-        if (rec._localSentPrompts.length > 100) {
-          rec._localSentPrompts.splice(0, rec._localSentPrompts.length - 100);
+        if (rawText.trim()) {
+          if (!Array.isArray(rec._localSentPrompts)) rec._localSentPrompts = [];
+          rec._localSentPrompts.push(rawText);
+          if (rec._localSentPrompts.length > 100) {
+            rec._localSentPrompts.splice(0, rec._localSentPrompts.length - 100);
+          }
         }
-        const submitKey =
-          explicitSubmitKey ||
-          (isAntigravitySession() && !/^[yn]$/i.test(text.trim()) ? 'alt+m' : 'Return');
+        const submitKey = payload.forceReturnKey
+          ? 'Return'
+          : explicitSubmitKey ||
+            (isAntigravitySession() && !/^[yn]$/i.test(text.trim()) ? 'alt+m' : 'Return');
         rec._optimisticWorkingUntil = Date.now() + 5500;
         rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
         updateExternalHostContent(rec);
         if (window.ClimatesRichTranscript) {
           window.ClimatesRichTranscript.scrollToBottom(feedScroll);
         }
-        window.climates.sendExternalInput(rec.id, { text, submit: true, submitKey });
+        window.climates.sendExternalInput(rec.id, {
+          text,
+          imagePaths,
+          submit: true,
+          submitKey,
+        });
       }
     };
 
@@ -1534,6 +1602,9 @@
     if (tabMirror) {
       tabMirror.disabled = !rec.summary.mediaSourceId;
     }
+    if (rec._studioCtrl) {
+      rec._studioCtrl.syncSessionButtons();
+    }
     const promptInput = host.querySelector('.ext-prompt-input');
     const submitBtn = host.querySelector('.ext-send-submit-btn');
     const isAgy =
@@ -1541,8 +1612,8 @@
       (rec.summary.cliBrand === 'antigravity' || rec.summary.fgCommand === 'agy');
     if (promptInput) {
       promptInput.placeholder = isAgy
-        ? 'Send prompt… (Enter instant-sends Alt+M · Shift+Enter newline · ↑/↓ history)'
-        : 'Send prompt or command… (Enter sends · Shift+Enter newline · ↑/↓ history)';
+        ? 'Send prompt or /command… (Enter = Alt+M · 📎 attach/paste · ↑/↓ history)'
+        : 'Send prompt or /command… (Enter sends · 📎 attach/paste · ↑/↓ history)';
     }
     if (submitBtn) {
       submitBtn.textContent = isAgy ? 'Send ⚡' : 'Send ↵';
@@ -1622,8 +1693,8 @@
         readArtifact: (sid, filePath) => window.climates.readSessionArtifact(sid, filePath),
         onCopyText: (text) => window.climates.copyText(text),
         onOpenExternalUrl: (url) => window.climates.openExternal(url),
-        onSendInput: (choiceText, submit = true, submitKey = 'Return') => {
-          if (submit) {
+        onSendInput: (choiceText, submit = true, submitKey = 'Return', meta = {}) => {
+          if (submit && !(meta && meta.isIntermediateQuestion)) {
             rec._optimisticWorkingUntil = Date.now() + 5500;
             rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
             updateExternalHostContent(rec);
@@ -1637,7 +1708,7 @@
         emptyFallbackTitle: 'Live OS Terminal',
         emptyFallbackText:
           rec.summary.lastLine ||
-          'Switch to "📺 Live Window" above to view the real-time terminal screen, or click "↗ Focus OS Window".',
+          'Switch to "📺 Terminal" above to view the real-time terminal screen, or click "↗ Focus OS Window".',
       });
     }
 

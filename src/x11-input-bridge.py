@@ -19,6 +19,8 @@ SAFE_X11_KEYS = frozenset({
     'BackSpace',
     'Escape',
     'Tab',
+    'shift+Tab',
+    'ISO_Left_Tab',
     'Up',
     'Down',
     'Left',
@@ -41,6 +43,7 @@ SAFE_X11_KEYS = frozenset({
     'ctrl+e',
     'ctrl+a',
     'ctrl+k',
+    'ctrl+v',
     'alt+m',
 })
 
@@ -113,6 +116,32 @@ def _write_x11_clipboard(raw_bytes):
     except Exception:
         pass
     return False
+
+
+def _write_x11_image_clipboard(img_path):
+    if not HAS_XCLIP or not img_path:
+        return False
+    ext = str(img_path).lower()
+    mime = 'image/png'
+    if ext.endswith('.jpg') or ext.endswith('.jpeg'):
+        mime = 'image/jpeg'
+    elif ext.endswith('.webp'):
+        mime = 'image/webp'
+    elif ext.endswith('.gif'):
+        mime = 'image/gif'
+    elif not ext.endswith('.png'):
+        return False
+    try:
+        proc = subprocess.Popen(
+            ['xclip', '-selection', 'clipboard', '-t', mime, '-i', str(img_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        proc.wait(timeout=0.6)
+        return proc.returncode == 0
+    except Exception:
+        return False
 
 
 def _detect_paste_shortcut(xid):
@@ -230,6 +259,22 @@ class X11LiveBridge:
                 do_submit = bool(msg.get('submit', False)) if kind == 'submit_text' else False
                 raw_submit_key = str(msg.get('submitKey') or 'Return').strip()
                 submit_key = raw_submit_key if raw_submit_key in SAFE_SUBMIT_KEYS else 'Return'
+                img_paths = msg.get('imagePaths') if isinstance(msg.get('imagePaths'), list) else []
+
+                if img_paths and HAS_XCLIP:
+                    prev_before_img = _read_x11_clipboard()
+                    for raw_ip in img_paths[:6]:
+                        ip = str(raw_ip or '').strip()
+                        if ip and _write_x11_image_clipboard(ip):
+                            time.sleep(0.03)
+                            subprocess.run(
+                                ['xdotool', 'key', '--clearmodifiers', 'ctrl+v'],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            time.sleep(0.16)
+                    if prev_before_img is not None and not txt:
+                        _write_x11_clipboard(prev_before_img)
 
                 if txt:
                     # Single-char quick menu choices (y, n, 1-9 when using Return) send real keystrokes

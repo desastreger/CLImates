@@ -34,7 +34,31 @@ function writeAtomicJsonFile(targetPath, obj) {
 function quoteShellTokenIfNeeded(val) {
   const s = String(val || '').replace(/[\r\n\x00]/g, '');
   if (/^[A-Za-z0-9_./:@=-]+$/.test(s)) return s;
+  if (process.platform === 'win32') {
+    return `"${s.replace(/"/g, '\\"')}"`;
+  }
   return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+function buildCrossPlatformCliEnv(homeDir = os.homedir()) {
+  const extraDirs = [
+    path.join(homeDir, '.local', 'bin'),
+    path.join(homeDir, '.cargo', 'bin'),
+    ...(process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : []),
+    ...(process.platform === 'linux' ? ['/usr/local/bin', '/usr/bin', '/bin'] : []),
+    ...(process.platform === 'win32' && process.env.APPDATA
+      ? [path.join(process.env.APPDATA, 'npm')]
+      : []),
+  ];
+  const env = { ...process.env, HOME: homeDir };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  const curParts = (env[pathKey] || '').split(path.delimiter).filter(Boolean);
+  for (const d of extraDirs.reverse()) {
+    if (!curParts.includes(d)) curParts.unshift(d);
+  }
+  env[pathKey] = curParts.join(path.delimiter);
+  return env;
 }
 
 function getPaths(homeDir = os.homedir()) {
@@ -137,9 +161,22 @@ process.stdin.on('end', () => {
 }
 
 function resolveNodeExecutable() {
+  const isElectron = Boolean(process.versions && process.versions.electron);
+  if (!isElectron && process.execPath && fs.existsSync(process.execPath)) {
+    return process.execPath;
+  }
+  const winCandidates =
+    process.platform === 'win32'
+      ? [
+          path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'),
+          path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'nodejs', 'node.exe'),
+        ]
+      : [];
   const candidates = [
     process.env.CLIMATES_NODE_BIN,
+    ...winCandidates,
     path.join(os.homedir(), '.local', 'bin', 'node'),
+    '/opt/homebrew/bin/node',
     '/usr/local/bin/node',
     '/usr/bin/node',
   ].filter(Boolean);
@@ -150,7 +187,7 @@ function resolveNodeExecutable() {
       // ignore
     }
   }
-  return 'node';
+  return process.platform === 'win32' ? 'node.exe' : 'node';
 }
 
 /**
@@ -175,7 +212,9 @@ function ensureAntigravityStatuslineHook(homeDir = os.homedir()) {
     }
     if (existingScript !== scriptContent) {
       fs.writeFileSync(paths.agyHookScript, scriptContent, { mode: 0o700 });
-      fs.chmodSync(paths.agyHookScript, 0o700);
+      if (process.platform !== 'win32') {
+        fs.chmodSync(paths.agyHookScript, 0o700);
+      }
     }
 
     if (!fs.existsSync(paths.agySettingsFile)) {
@@ -912,124 +951,104 @@ function refreshAntigravityQuotaLive(homeDir = os.homedir()) {
   ensureAntigravityStatuslineHook(homeDir);
 
   refreshInFlight = new Promise((resolve) => {
-    const pyScript = `
-import os, sys, pty, time, json, select, signal, fcntl, termios, struct, re, shlex
+    const nodePtyModuleDir = path.join(__dirname, '..', 'node_modules', 'node-pty');
+    const nodeScript = `
+const fs = require('fs');
+const path = require('path');
+let pty;
+try { pty = require(${JSON.stringify(nodePtyModuleDir)}); } catch { process.exit(1); }
 
-hook_script = sys.argv[1]
-quota_file = sys.argv[2]
-probe_id_file = sys.argv[3]
-node_bin = sys.argv[4]
+const [hookScript, quotaFile, probeIdFile, nodeBin] = process.argv.slice(1);
+const prevMtime = fs.existsSync(quotaFile) ? fs.statSync(quotaFile).mtimeMs : 0;
+let savedConvId = '';
+if (fs.existsSync(probeIdFile)) {
+  try {
+    const cand = fs.readFileSync(probeIdFile, 'utf8').trim();
+    if (/^[0-9a-f-]{36}$/i.test(cand)) savedConvId = cand;
+  } catch {}
+}
 
-prev_mtime = os.path.getmtime(quota_file) if os.path.exists(quota_file) else 0
-saved_conv_id = ""
-if os.path.exists(probe_id_file):
-    try:
-        cand = open(probe_id_file).read().strip()
-        if re.match(r"^[0-9a-f-]{36}$", cand, re.I):
-            saved_conv_id = cand
-    except Exception:
-        pass
+const quoteTok = (s) => process.platform === 'win32' ? '"' + String(s).replace(/"/g, '\\\\"') + '"' : "'" + String(s).replace(/'/g, "'\\\\''") + "'";
+const settingsJson = JSON.stringify({
+  statusLine: {
+    type: 'command',
+    command: quoteTok(nodeBin) + ' ' + quoteTok(hookScript),
+    enabled: true,
+    stack_with_default: true
+  }
+});
 
-settings_json = json.dumps({
-    "statusLine": {
-        "type": "command",
-        "command": f"{shlex.quote(node_bin)} {shlex.quote(hook_script)}",
-        "enabled": True,
-        "stack_with_default": True
-    }
-})
+const agyBin = process.platform === 'win32' ? 'agy.cmd' : 'agy';
+const args = ['--settings', settingsJson];
+if (savedConvId) args.push('--conversation', savedConvId);
 
-cmd = ["agy", "--settings", settings_json]
-if saved_conv_id:
-    cmd.extend(["--conversation", saved_conv_id])
+let term;
+try {
+  term = pty.spawn(agyBin, args, {
+    name: 'xterm-256color',
+    cols: 110,
+    rows: 32,
+    cwd: process.env.HOME || process.cwd(),
+    env: { ...process.env, TERM: 'xterm-256color' }
+  });
+} catch {
+  process.exit(1);
+}
 
-try:
-    pid, fd = pty.fork()
-except Exception:
-    sys.exit(1)
+let buf = '';
+let finished = false;
+const finish = () => {
+  if (finished) return;
+  finished = true;
+  const m = buf.match(/--conversation[=\\s]+([0-9a-f-]{36})/i);
+  if (m && !savedConvId) {
+    try {
+      fs.mkdirSync(path.dirname(probeIdFile), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(probeIdFile, m[1] + '\\n', { mode: 0o600 });
+    } catch {}
+  }
+  try { term.kill(); } catch {}
+  setTimeout(() => process.exit(0), 60);
+};
 
-if pid == 0:
-    os.environ["TERM"] = "xterm-256color"
-    try:
-        os.execvp("agy", cmd)
-    except Exception:
-        os._exit(1)
+term.onData((chunk) => {
+  if (buf.length < 262144) buf += chunk;
+});
+term.onExit(() => finish());
 
-try:
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
-except Exception:
-    pass
+setTimeout(() => {
+  try { term.write('/usage\\r'); } catch {}
+}, 2200);
 
-buf = b""
-def pump(max_sec, stop_on_update=False):
-    global buf
-    end = time.time() + max_sec
-    while time.time() < end:
-        if stop_on_update and os.path.exists(quota_file):
-            try:
-                if os.path.getmtime(quota_file) > prev_mtime:
-                    d = json.load(open(quota_file))
-                    if d.get("planTier") or (end - time.time() < 1.0):
-                        return True
-            except Exception:
-                pass
-        r, _, _ = select.select([fd], [], [], 0.1)
-        if fd in r:
-            try:
-                chunk = os.read(fd, 8192)
-                if not chunk:
-                    break
-                buf += chunk
-            except OSError:
-                break
-    return False
+const poll = setInterval(() => {
+  if (fs.existsSync(quotaFile)) {
+    try {
+      if (fs.statSync(quotaFile).mtimeMs > prevMtime) {
+        const d = JSON.parse(fs.readFileSync(quotaFile, 'utf8'));
+        if (d && d.planTier) {
+          clearInterval(poll);
+          try { term.write('\\x1b\\x04\\x04'); } catch {}
+          setTimeout(finish, 300);
+        }
+      }
+    } catch {}
+  }
+}, 140);
 
-pump(2.4, stop_on_update=False)
-try:
-    os.write(fd, b"/usage\\r")
-except OSError:
-    pass
-pump(3.2, stop_on_update=True)
-try:
-    os.write(fd, b"\\x1b")
-    pump(0.25, False)
-    os.write(fd, b"\\x04\\x04")
-    pump(0.6, False)
-except OSError:
-    pass
-
-try:
-    os.kill(pid, signal.SIGTERM)
-except Exception:
-    pass
-try:
-    os.close(fd)
-except Exception:
-    pass
-
-text = buf.decode("utf-8", errors="ignore")
-m = re.search(r"--conversation[=\\s]+([0-9a-f-]{36})", text, re.I)
-if m and not saved_conv_id:
-    try:
-        os.makedirs(os.path.dirname(probe_id_file), mode=0o700, exist_ok=True)
-        fd_out = os.open(probe_id_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd_out, "w") as out:
-            out.write(m.group(1) + "\\n")
-    except Exception:
-        pass
+setTimeout(() => {
+  clearInterval(poll);
+  finish();
+}, 6800);
 `;
 
     const nodeBin = resolveNodeExecutable();
     const child = spawn(
-      'python3',
-      ['-c', pyScript, paths.agyHookScript, paths.agyQuotaFile, paths.probeConvIdFile, nodeBin],
+      nodeBin,
+      ['-e', nodeScript, paths.agyHookScript, paths.agyQuotaFile, paths.probeConvIdFile, nodeBin],
       {
         stdio: 'ignore',
-        env: {
-          ...process.env,
-          HOME: homeDir,
-          PATH: `${path.join(homeDir, '.local', 'bin')}:/usr/local/bin:/usr/bin:/bin:${process.env.PATH || ''}`,
-        },
+        windowsHide: true,
+        env: buildCrossPlatformCliEnv(homeDir),
       }
     );
 
@@ -1381,15 +1400,12 @@ function refreshCodexQuotaLive(homeDir = os.homedir()) {
 
     let child;
     try {
-      child = spawn('codex', ['app-server'], {
+      const codexBin = process.platform === 'win32' ? 'codex.cmd' : 'codex';
+      child = spawn(codexBin, ['app-server'], {
         stdio: ['pipe', 'pipe', 'ignore'],
-        env: {
-          ...process.env,
-          HOME: homeDir,
-          PATH: `${path.join(homeDir, '.local', 'bin')}:/usr/local/bin:/usr/bin:/bin:${
-            process.env.PATH || ''
-          }`,
-        },
+        windowsHide: true,
+        shell: process.platform === 'win32',
+        env: buildCrossPlatformCliEnv(homeDir),
       });
     } catch {
       finish(null);
@@ -1495,18 +1511,15 @@ function refreshClaudeQuotaLive(homeDir = os.homedir()) {
   const paths = getPaths(homeDir);
 
   claudeRefreshInFlight = new Promise((resolve) => {
-    const env = {
-      ...process.env,
-      HOME: homeDir,
-      PATH: `${path.join(homeDir, '.local', 'bin')}:/usr/local/bin:/usr/bin:/bin:${
-        process.env.PATH || ''
-      }`,
-    };
+    const env = buildCrossPlatformCliEnv(homeDir);
+    const claudeBin = process.platform === 'win32' ? 'claude.cmd' : 'claude';
 
     let authChild;
     try {
-      authChild = spawn('claude', ['auth', 'status'], {
+      authChild = spawn(claudeBin, ['auth', 'status'], {
         stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+        shell: process.platform === 'win32',
         env,
       });
     } catch {
@@ -1565,73 +1578,75 @@ function refreshClaudeQuotaLive(homeDir = os.homedir()) {
         return;
       }
 
-      // Signed in: capture statusLine rate_limits via short-lived PTY without sending any LLM message
+      // Signed in: capture statusLine rate_limits via short-lived cross-platform node-pty without sending any LLM message
       const statusDumpFile = path.join(paths.telemetryDir, 'claude-statusline-raw.json');
-      const pyProbe = `
-import os, sys, pty, time, json, select, signal, fcntl, termios, struct, re
-
-dump_file = sys.argv[1]
-home_dir = sys.argv[2]
-if os.path.exists(dump_file):
-    try: os.remove(dump_file)
-    except Exception: pass
-
-trusted_dir = home_dir
-cj_path = os.path.join(home_dir, ".claude.json")
-if os.path.exists(cj_path):
-    try:
-        cj = json.load(open(cj_path))
-        for p, meta in (cj.get("projects") or {}).items():
-            if isinstance(meta, dict) and meta.get("hasTrustDialogAccepted") and os.path.isdir(p):
-                trusted_dir = p
-                break
-    except Exception:
-        pass
-
-settings = json.dumps({"statusLine": {"type": "command", "command": f"cat > {dump_file}"}})
-pid, fd = pty.fork()
-if pid == 0:
-    os.environ["TERM"] = "xterm-256color"
-    try:
-        os.chdir(trusted_dir)
-        os.execvp("claude", ["claude", "--settings", settings])
-    except Exception:
-        os._exit(1)
-
-try:
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
-except Exception:
-    pass
-
-end = time.time() + 3.6
-while time.time() < end:
-    if os.path.exists(dump_file) and os.path.getsize(dump_file) > 20:
-        break
-    r, _, _ = select.select([fd], [], [], 0.1)
-    if fd in r:
-        try:
-            if not os.read(fd, 8192): break
-        except OSError:
-            break
-
-try: os.kill(pid, signal.SIGTERM)
-except Exception: pass
-try: os.close(fd)
-except Exception: pass
-
-if os.path.exists(dump_file):
-    try:
-        d = json.load(open(dump_file))
-        tp = d.get("transcript_path")
-        if tp and os.path.exists(tp) and os.path.getsize(tp) == 0:
-            os.remove(tp)
-    except Exception:
-        pass
+      const dumpWriterScript = path.join(paths.hooksDir, 'claude-statusline-dump.js');
+      try {
+        fs.writeFileSync(
+          dumpWriterScript,
+          `const fs=require('fs');let s='';process.stdin.on('data',c=>s+=c);process.stdin.on('end',()=>{try{fs.writeFileSync(${JSON.stringify(
+            statusDumpFile
+          )},s,{mode:0o600});}catch{}process.exit(0);});\n`,
+          { mode: 0o700 }
+        );
+      } catch {
+        // ignore
+      }
+      const nodeBin = resolveNodeExecutable();
+      const nodePtyModuleDir = path.join(__dirname, '..', 'node_modules', 'node-pty');
+      const nodeProbe = `
+const fs = require('fs');
+const path = require('path');
+let pty;
+try { pty = require(${JSON.stringify(nodePtyModuleDir)}); } catch { process.exit(1); }
+const [dumpFile, homeDir, nodeBin, dumpScript] = process.argv.slice(1);
+try { if (fs.existsSync(dumpFile)) fs.unlinkSync(dumpFile); } catch {}
+let trustedDir = homeDir;
+const cjPath = path.join(homeDir, '.claude.json');
+if (fs.existsSync(cjPath)) {
+  try {
+    const cj = JSON.parse(fs.readFileSync(cjPath, 'utf8'));
+    for (const [p, meta] of Object.entries(cj.projects || {})) {
+      if (meta && meta.hasTrustDialogAccepted && fs.existsSync(p)) { trustedDir = p; break; }
+    }
+  } catch {}
+}
+const quoteTok = (s) => process.platform === 'win32' ? '"' + String(s).replace(/"/g, '\\\\"') + '"' : "'" + String(s).replace(/'/g, "'\\\\''") + "'";
+const settings = JSON.stringify({ statusLine: { type: 'command', command: quoteTok(nodeBin) + ' ' + quoteTok(dumpScript) } });
+const bin = process.platform === 'win32' ? 'claude.cmd' : 'claude';
+let term;
+try {
+  term = pty.spawn(bin, ['--settings', settings], { name: 'xterm-256color', cols: 110, rows: 32, cwd: trustedDir, env: process.env });
+} catch { process.exit(1); }
+const finish = () => {
+  try { term.kill(); } catch {}
+  if (fs.existsSync(dumpFile)) {
+    try {
+      const d = JSON.parse(fs.readFileSync(dumpFile, 'utf8'));
+      if (d && d.transcript_path && fs.existsSync(d.transcript_path) && fs.statSync(d.transcript_path).size === 0) {
+        fs.unlinkSync(d.transcript_path);
+      }
+    } catch {}
+  }
+  setTimeout(() => process.exit(0), 50);
+};
+const poll = setInterval(() => {
+  if (fs.existsSync(dumpFile) && fs.statSync(dumpFile).size > 20) {
+    clearInterval(poll);
+    finish();
+  }
+}, 120);
+setTimeout(() => { clearInterval(poll); finish(); }, 4000);
 `;
-      const pChild = spawn('python3', ['-c', pyProbe, statusDumpFile, homeDir], {
-        stdio: 'ignore',
-        env,
-      });
+      const pChild = spawn(
+        nodeBin,
+        ['-e', nodeProbe, statusDumpFile, homeDir, nodeBin, dumpWriterScript],
+        {
+          stdio: 'ignore',
+          windowsHide: true,
+          env,
+        }
+      );
       const pTimer = setTimeout(() => {
         try {
           pChild.kill('SIGTERM');

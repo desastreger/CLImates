@@ -83,6 +83,7 @@
     xterm: null,
     fitAddon: null,
     activeXtermSessionId: null,
+    studioCtrl: null,
   };
 
   const dom = {
@@ -795,16 +796,20 @@
     dom.menuFitPty.classList.toggle('hidden', rec.isExternal);
     dom.menuKill.classList.toggle('hidden', rec.isExternal);
     dom.menuFitPty.textContent = `⇄ Fit PTY to My Screen: ${state.fitPtyToScreen ? 'ON' : 'OFF'}`;
-    dom.tabViewTerm.textContent = rec.isExternal ? '📺 Window' : '🖥 PTY';
+    dom.tabViewTerm.textContent = rec.isExternal ? '📺 Terminal' : '🖥 PTY';
     dom.modCtrlBtn.classList.toggle('hidden', rec.isExternal);
     dom.modAltBtn.classList.toggle('hidden', rec.isExternal);
+
+    if (state.studioCtrl) {
+      state.studioCtrl.syncSessionButtons();
+    }
 
     const mode = getEffectiveViewMode(rec);
     const isAgy = Boolean(s.cliBrand === 'antigravity' || s.fgCommand === 'agy');
     if (dom.feedComposerInput) {
       dom.feedComposerInput.placeholder = isAgy
-        ? 'Send prompt… (Enter = Alt+M instant · ↑/↓ history)'
-        : 'Send prompt or command… (Enter sends · ↑/↓ history)';
+        ? 'Send prompt or /command… (Enter = Alt+M · 📎 attach · ↑/↓ history)'
+        : 'Send prompt or /command… (Enter sends · 📎 attach · ↑/↓ history)';
     }
     const sendBtn =
       dom.feedComposerForm && dom.feedComposerForm.querySelector('.composer-send-btn');
@@ -840,7 +845,7 @@
           dom.extMirrorPlaceholder.classList.remove('hidden');
           dom.extMirrorPlaceholder.textContent = s.xid
             ? 'Streaming live OS terminal window…'
-            : 'Headless OS session (no X11 window) — use 💬 Feed or type below.';
+            : 'Headless OS session (no window capture) — use ✦ Studio or type below.';
         }
         syncWatchedExternalWindow(s.xid ? rec.id : null);
       } else {
@@ -952,8 +957,8 @@
             navigator.clipboard.writeText(text).catch(() => {});
           }
         },
-        onSendInput: (choiceText, submit = true, submitKey = 'Return') => {
-          if (submit) {
+        onSendInput: (choiceText, submit = true, submitKey = 'Return', meta = {}) => {
+          if (submit && !(meta && meta.isIntermediateQuestion)) {
             rec.optimisticWorkingUntil = Date.now() + 5500;
             rec.optimisticBaseStep = (s && s.stepCursor) || 0;
             renderFeedContent(rec);
@@ -965,7 +970,7 @@
         emptyFallbackText:
           s.lastLine ||
           (rec.isExternal
-            ? 'Dedicated OS terminal ready. Send a command below or switch to "📺 Window" for live screen view.'
+            ? 'Dedicated OS terminal ready. Send a prompt or /command below or switch to "📺 Terminal" for live screen view.'
             : 'Session ready. Switch to "🖥 PTY" for full terminal screen or send a command below.'),
       });
     }
@@ -1050,7 +1055,7 @@
 
   async function sendInputToSession(
     rec,
-    { text = '', key = '', submit = false, submitKey = '', rawPtyData = null } = {}
+    { text = '', key = '', submit = false, submitKey = '', imagePaths = [], rawPtyData = null } = {}
   ) {
     if (!rec) return;
     const s = rec.summary || {};
@@ -1067,6 +1072,8 @@
       if (payload === null) {
         if (key === 'Return') payload = '\r';
         else if (key === 'alt+m') payload = '\x1bm';
+        else if (key === 'shift+Tab') payload = '\x1b[Z';
+        else if (key === 'ctrl+l') payload = '\x0c';
         else if (key === 'Escape') payload = '\x1b';
         else if (key === 'ctrl+c') payload = '\x03';
         else if (submit && resolvedSubmitKey === 'alt+m') payload = `${text}\x1bm`;
@@ -1090,13 +1097,21 @@
         inputType: key ? 'key' : 'text',
         text,
         key,
+        imagePaths,
         submit,
         submitKey: resolvedSubmitKey,
       })
     ) {
       await apiFetch(`/api/v1/external/${encodeURIComponent(rec.id)}/input`, {
         method: 'POST',
-        body: { type: key ? 'key' : 'text', text, key, submit, submitKey: resolvedSubmitKey },
+        body: {
+          type: key ? 'key' : 'text',
+          text,
+          key,
+          imagePaths,
+          submit,
+          submitKey: resolvedSubmitKey,
+        },
       });
     }
   }
@@ -1607,21 +1622,83 @@
       return out;
     };
 
+    state.studioCtrl =
+      window.ClimatesCliCommands &&
+      typeof window.ClimatesCliCommands.mountStudioComposerController === 'function'
+        ? window.ClimatesCliCommands.mountStudioComposerController({
+            formEl: dom.feedComposerForm,
+            inputEl: dom.feedComposerInput,
+            dropTargetEl: dom.feedView,
+            getSummary: () => {
+              const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+              return rec
+                ? { ...(rec.summary || {}), isExternal: Boolean(rec.isExternal) }
+                : null;
+            },
+            preferNativeImagePaste: (summary) =>
+              Boolean(summary && summary.isExternal && summary.xid > 0 && !summary.platformApp),
+            onAutoResize: autoSizeFeedComposer,
+            onStageBrowserFile: async ({ fileName, dataBase64 }) => {
+              if (!state.selectedId) return { ok: false };
+              return apiFetch(
+                `/api/v1/sessions/${encodeURIComponent(state.selectedId)}/attach`,
+                {
+                  method: 'POST',
+                  body: { fileName, dataBase64 },
+                }
+              );
+            },
+            onExecuteCommand: async ({
+              text = '',
+              sendKey = '',
+              submitKey = 'Return',
+              autoSubmit = false,
+            }) => {
+              const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+              if (!rec) return;
+              if (sendKey) {
+                await sendInputToSession(rec, { key: sendKey });
+                return;
+              }
+              if (autoSubmit && text) {
+                rec.optimisticWorkingUntil = Date.now() + 5500;
+                rec.optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+                renderFeedContent(rec);
+                if (window.ClimatesRichTranscript) {
+                  window.ClimatesRichTranscript.scrollToBottom(dom.feedScroll);
+                }
+                await sendInputToSession(rec, {
+                  text,
+                  submit: true,
+                  submitKey: submitKey || 'Return',
+                });
+              }
+            },
+          })
+        : null;
+
     const submitRemoteFeedComposer = async ({ explicitSubmitKey = '' } = {}) => {
       const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
       if (!rec) return;
-      const text = dom.feedComposerInput.value;
+      const rawText = dom.feedComposerInput.value;
+      const payload = state.studioCtrl
+        ? state.studioCtrl.consumeSubmissionPayload(rawText)
+        : { text: rawText, imagePaths: [], hadAttachments: false, forceReturnKey: false };
+      const text = payload.text;
+      const imagePaths = Array.isArray(payload.imagePaths) ? payload.imagePaths : [];
       composerHist.index = -1;
       composerHist.draft = '';
       composerHist.list = [];
-      if (!text.trim()) {
+      if (!text.trim() && !payload.hadAttachments && imagePaths.length === 0) {
         await sendInputToSession(rec, { key: 'Return' });
         return;
       }
-      if (!Array.isArray(rec.localSentPrompts)) rec.localSentPrompts = [];
-      rec.localSentPrompts.push(text);
-      if (rec.localSentPrompts.length > 100) {
-        rec.localSentPrompts.splice(0, rec.localSentPrompts.length - 100);
+      if (rawText.trim()) {
+        if (!Array.isArray(rec.localSentPrompts)) rec.localSentPrompts = [];
+        rec.localSentPrompts.push(rawText);
+        if (rec.localSentPrompts.length > 100) {
+          rec.localSentPrompts.splice(0, rec.localSentPrompts.length - 100);
+        }
       }
       dom.feedComposerInput.value = '';
       dom.feedComposerInput.style.height = 'auto';
@@ -1631,7 +1708,13 @@
       if (window.ClimatesRichTranscript) {
         window.ClimatesRichTranscript.scrollToBottom(dom.feedScroll);
       }
-      await sendInputToSession(rec, { text, submit: true, submitKey: explicitSubmitKey });
+      const submitKey = payload.forceReturnKey ? 'Return' : explicitSubmitKey;
+      await sendInputToSession(rec, {
+        text,
+        imagePaths,
+        submit: true,
+        submitKey,
+      });
     };
 
     dom.feedComposerForm.addEventListener('submit', async (e) => {

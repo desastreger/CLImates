@@ -2,23 +2,26 @@
 
 Contributions, bug reports, and pull requests are very welcome!
 
-## High-Priority Area: Better Support for GPT / Codex, Claude Code, & Other CLIs
+## High-Priority Areas: Additional CLI Studio Adapters & Cross-Platform Refinements
 
-Right now, CLImates's deepest integration is with **Google Antigravity (`agy`)**, which is heavily used and tested daily. Adapters for **OpenAI Codex / GPT CLIs (`codex`)**, **Claude Code (`claude`)**, and other coding agents (`gemini`, `aider`, `opencode`, `goose`, etc.) exist in basic/experimental form and frequently benefit from real-world fixes as those CLIs evolve.
+CLImates's deepest integration is with **Google Antigravity (`agy`)**, alongside rich Studio history, `/` commands, compaction, and media/artifact adapters for **Claude Code (`claude`)** and **OpenAI Codex (`codex`)** across **Linux**, **macOS**, and **Windows**.
 
-If you use **Codex/GPT, Claude Code, or another AI CLI**, here are the exact files to look at:
+If you want to add or improve a CLI adapter or OS terminal integration, here are the exact files to look at:
 
-1. **[`src/cli-intelligence.js`](src/cli-intelligence.js)** — **Session & Transcript Analyzers**
-   - `classifyMainCliProcess(pid, commHint)`: Detects which AI CLI binary is running inside a shell tree.
-   - `analyzeCodexSession(pid, cwd, activeChildCount)`: Matches open sessions in `~/.codex/sessions/YYYY/MM/DD/*.jsonl`, extracts active tool calls / approval states / turn completion, and builds a safe shell-quoted `resumeCommand`.
-   - `analyzeClaudeSession(pid, cwd, activeChildCount)`: Matches sessions in `~/.claude/projects/<encoded-cwd>/*.jsonl`, detects `tool_use` / `AskUserQuestion` / `ExitPlanMode` / `end_turn`, and builds a safe `claude --resume` command.
-   - **Adding a new CLI**: Add a branch in `classifyMainCliProcess` + `inspectMainCliForShell` returning `{ cliBrand, cliLabel, cliShort, sessionId, modelName, modelShort, contextTokens, contextPct, phase, reason, stepCursor, mtimeMs, previewLine, feed, resumeCommand }` (supported `phase` values include `'idle_start'`, `'thinking'`, `'tool_running'`, `'question'`, `'approval'`, `'turn_done'`, `'scheduled'`, `'error'`, and `'aborted'`).
+1. **[`src/cli-intelligence.js`](src/cli-intelligence.js)** — **Session Analyzers & Attachment Staging**
+   - `classifyMainCliProcess(pid, commHint, argsOverride)`: Detects which AI CLI binary is running inside a shell tree (handling POSIX binaries and Windows `.exe`/`.cmd` shims).
+   - `analyzeCodexSession` & `analyzeClaudeSession`: Match active session `.jsonl` logs, extract active tool calls / approval states / turn completion / compaction checkpoints, and build a safe shell-quoted `resumeCommand`.
+   - `stageSessionAttachment(summary, { fileName, dataBase64, sourcePath })`: Stages user-attached images and documents into the session's allowlisted upload directory.
+   - **Adding a new CLI**: Add a branch in `classifyMainCliProcess` + `inspectMainCliForShell` returning `{ cliBrand, cliLabel, cliShort, sessionId, modelName, modelShort, cycleMode, contextTokens, contextPct, phase, reason, stepCursor, mtimeMs, previewLine, feed, resumeCommand }`.
 
-2. **[`src/status-engine.js`](src/status-engine.js)** — **Live PTY Output & TUI Prompt Heuristics**
-   - `PROMPT_RULES`: Regex patterns that detect interactive TUI approval prompts, `[y/N]` confirmations, and auth prompts directly from terminal output.
+2. **[`src/renderer/cli-commands.js`](src/renderer/cli-commands.js)** — **Studio `/` Commands Catalog & Composer Controller**
+   - `COMMAND_CATALOG`: Defines the interactive `/` slash commands, argument hints, descriptions, and `Shift+Tab` mode-cycle actions shown in `✦ Studio` for each CLI (`antigravity`, `claude`, `codex`, `shell`).
 
-3. **[`src/quota-tracker.js`](src/quota-tracker.js)** — **Hourly Zero-Token Quota Probers & Alert Evaluator**
-   - Zero-token hourly backend probers (`refreshAntigravityQuotaLive`, `refreshCodexQuotaLive` via `codex app-server`, `refreshClaudeQuotaLive` via `claude auth status` + `statusLine`), local usage readers (`readLatestCodexQuota`, `readRecentClaudeUsage`), and `evaluateQuotaAlerts` for limit-reset and `< 24h` unused-allowance notifications.
+3. **[`src/platform/index.js`](src/platform/index.js)** — **macOS (`darwin`) & Windows (`win32`) OS Terminal Adapters**
+   - Houses cross-platform process discovery, OS terminal spawning (`iTerm2`, `Terminal.app`, `wt.exe`, `PowerShell`), window focus/tiling (`computeAdaptiveTileBoxes`), and terminal input delivery alongside the Linux X11 engine in [`src/external-ingestor.js`](src/external-ingestor.js).
+
+4. **[`src/status-engine.js`](src/status-engine.js)** & **[`src/quota-tracker.js`](src/quota-tracker.js)**
+   - Live PTY/TUI prompt heuristics (`PROMPT_RULES`) and zero-token hourly quota probers (`refreshAntigravityQuotaLive`, `refreshCodexQuotaLive`, `refreshClaudeQuotaLive`).
 
 ## Security Guidelines for Contributors
 

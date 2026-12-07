@@ -30,6 +30,7 @@ const {
   inspectMainCliForShell,
   readFullSessionTranscript,
   resolveAuthorizedSessionFile,
+  stageSessionAttachment,
 } = require('./cli-intelligence');
 const { resolveSystemThemeState, watchDesktopSettings } = require('./system-theme');
 const {
@@ -44,6 +45,7 @@ const {
   pollExternalTerminals,
   acknowledgeExternalTerminal,
   focusExternalWindow,
+  sendPlatformExternalInput,
   tileExternalWindowsOnScreen,
   releaseExternalForAdoption,
   spawnDedicatedOsTerminal,
@@ -1450,11 +1452,12 @@ function registerIpcHandlers() {
 
   onTrusted('external:focus-window', (_event, { id } = {}) => {
     const rec = externalTerminals.get(id);
-    if (rec && rec.summary && rec.summary.xid) {
+    if (rec && rec.summary && (rec.summary.xid || rec.summary.platformApp)) {
       acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
       const isDocked =
         workspaceConfig.windowMode === 'dock' || workspaceConfig.windowMode === 'rail';
       focusExternalWindow(rec.summary.xid, {
+        summary: rec.summary,
         safeBounds:
           isDocked && workspaceConfig.dockReserveSpace
             ? computeAvailableDesktopTileBounds()
@@ -1483,16 +1486,28 @@ function registerIpcHandlers() {
 
   handleTrusted(
     'external:send-input',
-    async (_event, { id, text = '', key = '', submit = true, submitKey = '' } = {}) => {
+    async (
+      _event,
+      { id, text = '', key = '', submit = true, submitKey = '', imagePaths = [] } = {}
+    ) => {
       const rec = externalTerminals.get(id);
-      if (!rec || !rec.summary || !rec.summary.xid) return false;
+      if (!rec || !rec.summary || (!rec.summary.xid && !rec.summary.platformApp)) return false;
       if (key && !SAFE_X11_KEYS.has(key)) return false;
       acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
       const climatesXid = getWindowXid() || 0;
       const keepTop = workspaceConfig.windowMode === 'window';
       const resolvedSubmitKey = resolveDefaultSubmitKey(rec.summary, text, submitKey);
+      const safeImagePaths = Array.isArray(imagePaths)
+        ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
+        : [];
 
-      if (key) {
+      if (process.platform !== 'linux') {
+        sendPlatformExternalInput(
+          rec.summary,
+          { text: String(text || '').slice(0, 32768), key, submit: Boolean(submit), submitKey: resolvedSubmitKey },
+          { returnHwnd: climatesXid, keepReturnOnTop: keepTop }
+        );
+      } else if (key) {
         sendX11BridgeMessage({
           type: 'key',
           targetXid: rec.summary.xid,
@@ -1500,12 +1515,13 @@ function registerIpcHandlers() {
           key,
           keepReturnOnTop: keepTop,
         });
-      } else if (text || submit) {
+      } else if (text || submit || safeImagePaths.length > 0) {
         sendX11BridgeMessage({
           type: 'submit_text',
           targetXid: rec.summary.xid,
           returnXid: climatesXid,
           text: String(text || '').slice(0, 32768),
+          imagePaths: safeImagePaths,
           submit: Boolean(submit),
           submitKey: resolvedSubmitKey,
           keepReturnOnTop: keepTop,
@@ -1520,15 +1536,19 @@ function registerIpcHandlers() {
     const safeIds = Array.isArray(ids) ? ids : [];
     let targetRecs = safeIds
       .map((id) => externalTerminals.get(id))
-      .filter((r) => r && r.summary && r.summary.xid);
+      .filter((r) => r && r.summary && (r.summary.xid || r.summary.platformApp));
     if (targetRecs.length === 0) {
       targetRecs = Array.from(externalTerminals.values()).filter(
-        (r) => r.summary && r.summary.xid
+        (r) => r.summary && (r.summary.xid || r.summary.platformApp)
       );
     }
-    const xids = targetRecs.map((r) => r.summary.xid);
-    if (xids.length === 0) return false;
-    return tileExternalWindowsOnScreen(xids, computeAvailableDesktopTileBounds());
+    if (targetRecs.length === 0) return false;
+    const targets =
+      process.platform === 'linux'
+        ? targetRecs.map((r) => r.summary.xid).filter(Boolean)
+        : targetRecs.map((r) => r.summary);
+    if (targets.length === 0) return false;
+    return tileExternalWindowsOnScreen(targets, computeAvailableDesktopTileBounds());
   });
 
   handleTrusted('external:adopt', async (_event, { id } = {}) => {
@@ -1906,6 +1926,25 @@ function registerIpcHandlers() {
     return resolved;
   };
 
+  handleTrusted('dialog:pick-files', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Attach Files or Images to Studio',
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (res.canceled || !Array.isArray(res.filePaths)) return [];
+    return res.filePaths;
+  });
+
+  handleTrusted(
+    'session:stage-attachment',
+    (_event, { id, fileName = '', dataBase64 = '', sourcePath = '' } = {}) => {
+      const summary = getSummaryByAnyId(id);
+      if (!summary) return { ok: false, error: 'Session not found' };
+      return stageSessionAttachment(summary, { fileName, dataBase64, sourcePath });
+    }
+  );
+
   handleTrusted('session:read-transcript', (_event, { id } = {}) => {
     const summary = getSummaryByAnyId(id);
     if (!summary) return { ok: false, error: 'Session not found' };
@@ -2262,10 +2301,10 @@ function ensureRemoteServer() {
     },
     sendExternalInput: async (
       id,
-      { type = 'text', text = '', key = '', submit = true, submitKey = '' } = {}
+      { type = 'text', text = '', key = '', submit = true, submitKey = '', imagePaths = [] } = {}
     ) => {
       const rec = externalTerminals.get(id);
-      if (!rec || !rec.summary || !rec.summary.xid) return false;
+      if (!rec || !rec.summary || (!rec.summary.xid && !rec.summary.platformApp)) return false;
       if (key && !SAFE_X11_KEYS.has(key)) return false;
       acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
       const climatesFocused =
@@ -2273,8 +2312,22 @@ function ensureRemoteServer() {
       const returnXid = climatesFocused ? getWindowXid() || 0 : 0;
       const keepTop = Boolean(climatesFocused && workspaceConfig.windowMode === 'window');
       const resolvedSubmitKey = resolveDefaultSubmitKey(rec.summary, text, submitKey);
+      const safeImagePaths = Array.isArray(imagePaths)
+        ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
+        : [];
 
-      if (key || type === 'key') {
+      if (process.platform !== 'linux') {
+        sendPlatformExternalInput(
+          rec.summary,
+          {
+            text: String(text || '').slice(0, 32768),
+            key: key || (type === 'key' ? key : ''),
+            submit: Boolean(submit),
+            submitKey: resolvedSubmitKey,
+          },
+          { returnHwnd: returnXid, keepReturnOnTop: keepTop }
+        );
+      } else if (key || type === 'key') {
         sendX11BridgeMessage({
           type: 'key',
           targetXid: rec.summary.xid,
@@ -2282,12 +2335,13 @@ function ensureRemoteServer() {
           key,
           keepReturnOnTop: keepTop,
         });
-      } else if (text || submit) {
+      } else if (text || submit || safeImagePaths.length > 0) {
         sendX11BridgeMessage({
           type: 'submit_text',
           targetXid: rec.summary.xid,
           returnXid,
           text: String(text || '').slice(0, 32768),
+          imagePaths: safeImagePaths,
           submit: Boolean(submit),
           submitKey: resolvedSubmitKey,
           keepReturnOnTop: keepTop,

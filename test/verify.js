@@ -9,16 +9,19 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { TerminalStatusTracker } = require('../src/status-engine');
-const { inspectTerminalProcess } = require('../src/proc-inspector');
+const { inspectTerminalProcess, inspectProcessFromGraph } = require('../src/proc-inspector');
 const { pollExternalTerminals } = require('../src/external-ingestor');
+const { computeAdaptiveTileBoxes } = require('../src/platform');
 const {
   analyzeClaudeSession,
   analyzeCodexSession,
   parseAntigravityConversation,
   resolveAuthorizedSessionFile,
+  stageSessionAttachment,
   shellQuote,
 } = require('../src/cli-intelligence');
 const RichTranscript = require('../src/renderer/rich-transcript');
+const CliCommands = require('../src/renderer/cli-commands');
 const { resolveSystemThemeState, parseWindowControls } = require('../src/system-theme');
 const {
   getPaths: getQuotaPaths,
@@ -1549,6 +1552,227 @@ async function testRichTranscriptArtifactsAndSecurity() {
   console.log('   ✓ Untruncated transcripts, rich Markdown AST, artifacts, & path security passed');
 }
 
+async function testStudioCommandsAttachmentsAndCrossPlatform() {
+  console.log('2h. Testing Studio /commands, file/image attachments, tool-retry error hiding & cross-platform adapters...');
+
+  // 1. CLI Profile Detection & Slash Command Autocomplete
+  assert.strictEqual(CliCommands.detectCliProfile({ cliBrand: 'antigravity' }), 'antigravity');
+  assert.strictEqual(CliCommands.detectCliProfile({ fgCommand: 'claude' }), 'claude');
+  assert.strictEqual(CliCommands.detectCliProfile({ cliBrand: 'codex' }), 'codex');
+  assert.strictEqual(CliCommands.detectCliProfile({ fgCommand: 'zsh' }), 'shell');
+  assert.strictEqual(CliCommands.supportsModeCycle({ cliBrand: 'antigravity' }), true);
+  assert.strictEqual(CliCommands.supportsModeCycle({ cliBrand: 'claude' }), true);
+  assert.strictEqual(CliCommands.supportsModeCycle({ cliBrand: 'codex' }), false);
+
+  const agyMatches = CliCommands.matchSlashAutocomplete({ cliBrand: 'antigravity' }, '/co');
+  assert(Array.isArray(agyMatches) && agyMatches.some((m) => m.cmd === '/compact'));
+  // Must NOT trigger slash autocomplete on filesystem paths or once arguments start
+  assert.strictEqual(
+    CliCommands.matchSlashAutocomplete({ cliBrand: 'antigravity' }, '/home/user/notes.md'),
+    null
+  );
+  assert.strictEqual(
+    CliCommands.matchSlashAutocomplete({ cliBrand: 'antigravity' }, '/Users/alice/code'),
+    null
+  );
+  assert.strictEqual(
+    CliCommands.matchSlashAutocomplete({ cliBrand: 'antigravity' }, '/plan build studio'),
+    null
+  );
+
+  // 2. Attachment Submission Payload Builder (Linux X11 native image paste vs cross-platform @mention)
+  const sampleAtts = [
+    { filePath: '/tmp/shot.png', kind: 'image', ext: '.png' },
+    { filePath: '/tmp/my spec.md', kind: 'document', ext: '.md' },
+  ];
+  const linuxX11Sub = CliCommands.buildSubmissionWithAttachments(
+    { cliBrand: 'antigravity', isExternal: true, xid: 420001 },
+    sampleAtts,
+    'Please inspect this UI',
+    {
+      preferNativeImagePaste: (s) => Boolean(s && s.isExternal && s.xid > 0 && !s.platformApp),
+    }
+  );
+  assert.deepStrictEqual(linuxX11Sub.imagePaths, ['/tmp/shot.png']);
+  assert.strictEqual(linuxX11Sub.text, '@"/tmp/my spec.md"\nPlease inspect this UI');
+
+  const macSub = CliCommands.buildSubmissionWithAttachments(
+    { cliBrand: 'antigravity', isExternal: true, xid: 12, platformApp: 'iTerm2' },
+    sampleAtts,
+    'Check layout',
+    {
+      preferNativeImagePaste: (s) => Boolean(s && s.isExternal && s.xid > 0 && !s.platformApp),
+    }
+  );
+  assert.deepStrictEqual(macSub.imagePaths, []);
+  assert.strictEqual(macSub.text, '@/tmp/shot.png @"/tmp/my spec.md"\nCheck layout');
+
+  // 3. Adaptive Tile Geometry & Cross-Platform Process Graph Inspector
+  const bounds = { x: 0, y: 0, width: 1200, height: 800 };
+  assert.strictEqual(computeAdaptiveTileBoxes(1, bounds, 8).length, 1);
+  assert.strictEqual(computeAdaptiveTileBoxes(2, bounds, 8).length, 2);
+  const hero3 = computeAdaptiveTileBoxes(3, bounds, 8);
+  assert.strictEqual(hero3.length, 3);
+  assert(hero3[0].h > hero3[1].h && hero3[1].y < hero3[2].y, '3-window layout must use 1 hero + 2 stacked');
+  assert.strictEqual(computeAdaptiveTileBoxes(4, bounds, 8).length, 4);
+
+  const winProcs = new Map([
+    [100, { pid: 100, ppid: 1, comm: 'pwsh', cmdline: 'pwsh.exe' }],
+    [200, { pid: 200, ppid: 100, comm: 'agy', cmdline: 'C:\\Users\\dev\\agy.exe --auto' }],
+  ]);
+  const winChildren = new Map([[100, [200]]]);
+  const graphSnap = inspectProcessFromGraph(100, winProcs, winChildren, 'C:\\Users\\dev\\proj');
+  assert.strictEqual(graphSnap.isAtShellPrompt, false);
+  assert.strictEqual(graphSnap.category, 'ai');
+  assert.strictEqual(graphSnap.fgComm, 'agy');
+
+  // 4. Internal GENERIC Tool-Retry Error Must Stay Inside Tool Drawer (No Red Top-Level Error Card)
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-studio-test-'));
+  const tempCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-studio-cfg-'));
+  const origHome = process.env.HOME;
+  process.env.HOME = fakeHome;
+
+  try {
+    const convId = 'b1111111-2222-3333-4444-555555555555';
+    const brainConv = path.join(fakeHome, '.gemini', 'antigravity-cli', 'brain', convId);
+    const logsDir = path.join(brainConv, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const transcriptFile = path.join(logsDir, 'transcript.jsonl');
+    fs.writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          content: '<USER_REQUEST>Refactor file.js</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          content: '',
+          tool_calls: [{ id: 'tc1', name: 'edit_file', args: { Path: '/workspace/file.js' } }],
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'GENERIC',
+          status: 'ERROR',
+          content:
+            'Encountered error in step execution: no edits were applied; edit 2: target content not found',
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          content: 'Read lines first and applied the edit cleanly!',
+        }),
+      ].join('\n') + '\n'
+    );
+
+    const retryParsed = parseAntigravityConversation(convId);
+    assert(retryParsed, 'Expected parsed conversation');
+    assert.strictEqual(
+      retryParsed.feed.some((item) => item.kind === 'error'),
+      false,
+      'Internal GENERIC tool-retry failure must NOT emit a top-level red error card'
+    );
+    const toolFeedItem = retryParsed.feed.find((item) => Array.isArray(item.tools) && item.tools.length > 0);
+    assert(toolFeedItem && toolFeedItem.tools.length === 1);
+    assert.strictEqual(toolFeedItem.tools[0].isError, true);
+    assert(String(toolFeedItem.tools[0].output || '').includes('target content not found'));
+
+    // 5. Attachment Staging + Sensitive File Denial + Tailscale /attach & /studio HTTP Round-Trip
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+      'base64'
+    );
+    const sessionSummary = { id: 'ext-agy-studio', ...retryParsed };
+    const stagedDirect = stageSessionAttachment(sessionSummary, {
+      fileName: 'ui-wireframe.png',
+      dataBase64: pngBytes.toString('base64'),
+    });
+    assert.strictEqual(stagedDirect.ok, true);
+    assert.strictEqual(stagedDirect.kind, 'image');
+    assert.strictEqual(resolveAuthorizedSessionFile(sessionSummary, stagedDirect.filePath).ok, true);
+
+    const secretEnvFile = path.join(fakeHome, '.env');
+    fs.writeFileSync(secretEnvFile, 'SECRET_KEY=topsecret\n');
+    const deniedSecret = stageSessionAttachment(sessionSummary, { sourcePath: secretEnvFile });
+    assert.strictEqual(deniedSecret.ok, false, 'Sensitive .env file must be rejected');
+
+    const srv = new TailscaleRemoteServer({
+      configDir: tempCfg,
+      homeDir: fakeHome,
+      mode: 'integrated',
+      getNativeTerminals: () => [],
+      getExternalTerminals: () => [sessionSummary],
+      getScrollback: () => '',
+      getPresets: () => [],
+      getQuota: () => null,
+      refreshQuota: async () => null,
+      scanExternal: async () => [sessionSummary],
+      createTerminal: async () => null,
+      writeTerminal: () => {},
+      resizeTerminal: () => {},
+      signalTerminal: () => {},
+      killTerminal: () => {},
+      updateTerminalMeta: () => null,
+      acknowledgeTerminal: () => {},
+      acknowledgeAll: () => {},
+      sendExternalInput: async () => true,
+      adoptExternal: async () => null,
+    });
+
+    const started = await srv.start({ port: 0, bindLoopbackOnly: true });
+    try {
+      const authHdr = { Authorization: `Bearer ${started.accessToken}` };
+
+      const cliCmdJs = await httpJsonRequest({
+        port: started.port,
+        reqPath: '/cli-commands.js',
+      });
+      assert.strictEqual(cliCmdJs.statusCode, 200);
+      assert(cliCmdJs.raw.includes('mountStudioComposerController'));
+
+      const attachRes = await httpJsonRequest({
+        port: started.port,
+        method: 'POST',
+        reqPath: '/api/v1/sessions/ext-agy-studio/attach',
+        headers: authHdr,
+        body: {
+          fileName: 'mobile-photo.png',
+          dataBase64: pngBytes.toString('base64'),
+        },
+      });
+      assert.strictEqual(attachRes.statusCode, 200);
+      assert.strictEqual(attachRes.json.ok, true);
+      assert(attachRes.json.assetUrl.includes('/api/v1/sessions/ext-agy-studio/asset?path='));
+
+      const uploadedAssetRes = await httpJsonRequest({
+        port: started.port,
+        reqPath: attachRes.json.assetUrl,
+        headers: authHdr,
+      });
+      assert.strictEqual(uploadedAssetRes.statusCode, 200);
+      assert.strictEqual(uploadedAssetRes.headers['content-type'], 'image/png');
+
+      const studioAliasRes = await httpJsonRequest({
+        port: started.port,
+        reqPath: '/api/v1/sessions/ext-agy-studio/studio',
+        headers: authHdr,
+      });
+      assert.strictEqual(studioAliasRes.statusCode, 200);
+      assert.strictEqual(studioAliasRes.json.ok, true);
+    } finally {
+      await srv.stop();
+    }
+  } finally {
+    process.env.HOME = origHome;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+    fs.rmSync(tempCfg, { recursive: true, force: true });
+  }
+
+  console.log('   ✓ Studio /commands, attachments, tool-retry error hiding & cross-platform adapters passed');
+}
+
 async function testElectronSmoke() {
   console.log('3. Testing full Electron desktop app boot & DOM rendering...');
   const electronBin = path.join(__dirname, '..', 'node_modules', '.bin', 'electron');
@@ -1573,6 +1797,7 @@ async function testElectronSmoke() {
     await testSystemThemeAdaptation();
     await testTailscaleRemoteAddOn();
     await testRichTranscriptArtifactsAndSecurity();
+    await testStudioCommandsAttachmentsAndCrossPlatform();
     await testElectronSmoke();
     console.log('\nALL VERIFICATION CHECKS PASSED!');
     process.exit(0);

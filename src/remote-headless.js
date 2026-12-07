@@ -20,6 +20,7 @@ const {
 const {
   pollExternalTerminals,
   acknowledgeExternalTerminal,
+  sendPlatformExternalInput,
   releaseExternalForAdoption,
   spawnDedicatedOsTerminal,
   SAFE_X11_KEYS,
@@ -438,7 +439,7 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     },
     scanExternal: async () => syncExternalOnce({ silentInitial: true }),
     spawnOsTerminal: async (opts = {}) => {
-      if (!process.env.DISPLAY) return null;
+      if (process.platform === 'linux' && !process.env.DISPLAY) return null;
       const beforeIds = new Set(externalTerminals.keys());
       const ok = spawnDedicatedOsTerminal({
         cwd: opts.cwd || os.homedir(),
@@ -555,10 +556,10 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     },
     sendExternalInput: async (
       id,
-      { type = 'text', text = '', key = '', submit = true, submitKey = '' } = {}
+      { type = 'text', text = '', key = '', submit = true, submitKey = '', imagePaths = [] } = {}
     ) => {
       const rec = externalTerminals.get(id);
-      if (!rec || !rec.summary || !rec.summary.xid) return false;
+      if (!rec || !rec.summary || (!rec.summary.xid && !rec.summary.platformApp)) return false;
       if (key && !SAFE_X11_KEYS.has(key)) return false;
       acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
       const trimmed = String(text || '').trim();
@@ -570,6 +571,19 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
           : isAntigravity && trimmed && !/^[yn]$/i.test(trimmed)
             ? 'alt+m'
             : 'Return';
+      const safeImagePaths = Array.isArray(imagePaths)
+        ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
+        : [];
+      if (process.platform !== 'linux') {
+        const ok = sendPlatformExternalInput(rec.summary, {
+          text: String(text || '').slice(0, 32768),
+          key: key || (type === 'key' ? key : ''),
+          submit: Boolean(submit),
+          submitKey: resolvedSubmitKey,
+        });
+        setTimeout(() => syncExternalOnce({ silentInitial: true }), 520);
+        return ok;
+      }
       if (key || type === 'key') {
         const ok = sendX11Bridge({
           type: 'key',
@@ -581,12 +595,13 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
         setTimeout(() => syncExternalOnce({ silentInitial: true }), 350);
         return ok;
       }
-      if (text || submit) {
+      if (text || submit || safeImagePaths.length > 0) {
         const ok = sendX11Bridge({
           type: 'submit_text',
           targetXid: rec.summary.xid,
           returnXid: 0,
           text: String(text || '').slice(0, 32768),
+          imagePaths: safeImagePaths,
           submit: Boolean(submit),
           submitKey: resolvedSubmitKey,
           keepReturnOnTop: false,

@@ -1,9 +1,11 @@
 'use strict';
 
+const { execFileSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { fileURLToPath } = require('url');
 
 const parsedFileCache = new Map(); // cacheKey -> { sig, parsed }
 const codexMetaCache = new Map(); // filePath -> { cwd, sessionId }
@@ -191,15 +193,18 @@ function normalizeFileUriOrPath(rawRef, baseDir = '') {
     return '';
   }
   if (ref.startsWith('file://')) {
+    const cleanUrl = ref.split('#')[0].split('?')[0];
     try {
-      const u = new URL(ref);
-      ref = decodeURIComponent(u.pathname || '');
+      ref = fileURLToPath(cleanUrl);
     } catch {
-      ref = ref.replace(/^file:\/\//i, '').split('#')[0].split('?')[0];
       try {
-        ref = decodeURIComponent(ref);
+        const u = new URL(cleanUrl);
+        ref = decodeURIComponent(u.pathname || '');
+        if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(ref)) {
+          ref = ref.slice(1);
+        }
       } catch {
-        // keep raw
+        ref = cleanUrl.replace(/^file:\/\//i, '');
       }
     }
   } else {
@@ -1141,19 +1146,24 @@ function readAgyTelemetrySession(convId) {
   }
 }
 
-function classifyMainCliProcess(pid, commHint = '') {
-  const comm = (commHint || '').toLowerCase();
+function classifyMainCliProcess(pid, commHint = '', argsOverride = null) {
+  const comm = (commHint || '')
+    .toLowerCase()
+    .replace(/\.(exe|cmd|bat|ps1)$/i, '');
   if (comm === 'agy' || comm === 'antigravity') return 'antigravity';
   if (comm === 'claude') return 'claude';
   if (comm === 'codex') return 'codex';
 
-  const args = readCmdlineArgs(pid);
+  const args = Array.isArray(argsOverride) && argsOverride.length > 0 ? argsOverride : readCmdlineArgs(pid);
   if (args.length === 0) return null;
 
-  for (let i = 0; i < Math.min(3, args.length); i++) {
-    const token = args[i];
+  for (let i = 0; i < Math.min(4, args.length); i++) {
+    const token = String(args[i] || '').replace(/^['"]+|['"]+$/g, '');
     if (token.startsWith('-')) continue;
-    const base = path.basename(token).toLowerCase();
+    const base = path
+      .basename(token)
+      .toLowerCase()
+      .replace(/\.(exe|cmd|bat|ps1|js)$/i, '');
     if (base === 'agy' || base === 'antigravity') return 'antigravity';
     if (base === 'claude' || base.startsWith('claude-code')) return 'claude';
     if (base === 'codex') {
@@ -1186,22 +1196,83 @@ function countActiveToolChildren(cliPid, childrenMap, procs) {
 // 1. ANTIGRAVITY (agy) SESSION & TRANSCRIPT ANALYZER
 // ============================================================================
 
-function findAgyConversationId(pid) {
-  try {
-    const entries = fs.readdirSync(`/proc/${pid}/fd`);
-    for (const fd of entries) {
-      try {
-        const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
-        const m = target.match(
-          /\/antigravity-cli\/(?:presence|conversations)\/([0-9a-f-]{36})\.(?:lock|db)/i
-        );
-        if (m) return m[1];
-      } catch {
-        // ignore closed fd
+function findAgyConversationId(pid, { argsList = null, cwd = '' } = {}) {
+  // 1. Linux fast /proc/<pid>/fd symlink check
+  if (process.platform === 'linux' && pid) {
+    try {
+      const entries = fs.readdirSync(`/proc/${pid}/fd`);
+      for (const fd of entries) {
+        try {
+          const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+          const m = target.match(
+            /\/antigravity-cli\/(?:presence|conversations)\/([0-9a-f-]{36})\.(?:lock|db)/i
+          );
+          if (m) return m[1];
+        } catch {
+          // ignore closed fd
+        }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
+  }
+
+  // 2. Explicit --conversation flag in process arguments (Linux, macOS, Windows)
+  const args = Array.isArray(argsList) && argsList.length > 0 ? argsList : pid ? readCmdlineArgs(pid) : [];
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i] || '');
+    if ((a === '--conversation' || a === '--resume') && args[i + 1] && isSafeSessionId(args[i + 1])) {
+      return args[i + 1];
+    }
+    const eq = a.match(/^--conversation=([0-9a-f-]{36})$/i);
+    if (eq) return eq[1];
+  }
+
+  // 3. macOS lsof open lock/db fd check
+  if (process.platform === 'darwin' && pid) {
+    try {
+      const out = execFileSync('lsof', ['-a', '-p', String(pid), '-Fn'], {
+        encoding: 'utf8',
+        timeout: 900,
+      });
+      const m = out.match(
+        /antigravity-cli[\\/](?:presence|conversations)[\\/]([0-9a-f-]{36})\.(?:lock|db)/i
+      );
+      if (m) return m[1];
+    } catch {
+      // fallback below
+    }
+  }
+
+  // 4. Cross-platform statusLine session telemetry match by CWD (works on Windows, macOS, Linux)
+  if (cwd) {
+    try {
+      const baseDir =
+        process.env.CLIMATES_CONFIG_DIR || path.join(os.homedir(), '.config', 'climates');
+      const sessDir = path.join(baseDir, 'telemetry', 'sessions');
+      if (fs.existsSync(sessDir)) {
+        let bestId = null;
+        let bestTs = 0;
+        const normCwd = path.resolve(cwd).toLowerCase();
+        for (const f of fs.readdirSync(sessDir)) {
+          if (!f.endsWith('.json')) continue;
+          const obj = JSON.parse(fs.readFileSync(path.join(sessDir, f), 'utf8'));
+          if (
+            obj &&
+            obj.cwd &&
+            path.resolve(obj.cwd).toLowerCase() === normCwd &&
+            isSafeSessionId(obj.conversationId) &&
+            (Number(obj.updatedAtMs) || 0) > bestTs
+          ) {
+            bestTs = Number(obj.updatedAtMs) || 0;
+            bestId = obj.conversationId;
+          }
+        }
+        if (bestId) return bestId;
+      }
+    } catch {
+      // ignore
+    }
   }
   return null;
 }
@@ -1506,22 +1577,19 @@ function parseAntigravityConversation(
           .find((t) => t.kind === 'question' && !t.answered);
         if (qTool) {
           applyQuestionToolResponse(qTool, step.content);
+        } else {
+          // Attach tool execution output/error to the matching tool item rather than
+          // emitting top-level red error banners during routine internal tool retries.
+          const targetTool =
+            [...lastFeedWithTools.tools]
+              .reverse()
+              .find((t) => t.kind === 'command' && !t.output) ||
+            [...lastFeedWithTools.tools].reverse().find((t) => !t.output && t.kind !== 'steps');
+          if (targetTool && cleaned.snippet) {
+            targetTool.output = cleaned.snippet;
+            targetTool.isError = Boolean(cleaned.isError || step.status === 'ERROR');
+          }
         }
-        const cmdTool = [...lastFeedWithTools.tools]
-          .reverse()
-          .find((t) => t.kind === 'command' && !t.output);
-        if (cmdTool && cleaned.snippet) {
-          cmdTool.output = cleaned.snippet;
-          cmdTool.isError = cleaned.isError;
-        }
-      }
-      if (step.status === 'ERROR' && cleaned.snippet) {
-        feed.push({
-          kind: 'error',
-          label: 'Antigravity · Error',
-          text: cleaned.snippet,
-          ts: step.created_at || undefined,
-        });
       }
     }
     prevStepType = step.type || '';
@@ -1540,7 +1608,7 @@ function parseAntigravityConversation(
           .filter(Boolean)
       : [];
 
-    if (lastStep.status === 'ERROR') {
+    if (lastStep.status === 'ERROR' && lastStep.type !== 'GENERIC') {
       phase = 'error';
       reason = 'AGY: Error';
     } else if (lastTools.includes('ask_question')) {
@@ -1621,7 +1689,9 @@ function parseAntigravityConversation(
 }
 
 function analyzeAntigravitySession(pid, opts = {}) {
-  const convId = opts.convIdOverride || findAgyConversationId(pid);
+  const convId =
+    opts.convIdOverride ||
+    findAgyConversationId(pid, { argsList: opts.argsList || null, cwd: opts.cwd || '' });
   const resumeCommand = buildAgyResumeCommand(pid, convId);
   if (!convId) {
     return {
@@ -1686,6 +1756,7 @@ function analyzeAntigravitySession(pid, opts = {}) {
     reason: effectiveReason,
     modelName: effectiveModel,
     modelShort: formatShortModelLabel(effectiveModel),
+    cycleMode: (liveSl && liveSl.cycleMode) || '',
     contextPct,
     resumeCommand,
   };
@@ -2772,6 +2843,94 @@ function readFullSessionTranscript(summary) {
   return null;
 }
 
+function getClimatesSessionUploadDir(summary) {
+  const cfgDir = process.env.CLIMATES_CONFIG_DIR || path.join(os.homedir(), '.config', 'climates');
+  const rawKey =
+    (summary && isSafeSessionId(summary.sessionId) && summary.sessionId) ||
+    String((summary && summary.id) || 'default').replace(/[^A-Za-z0-9_-]/g, '_');
+  return path.join(cfgDir, 'uploads', rawKey.slice(0, 80));
+}
+
+function stageSessionAttachment(summary, { fileName = '', dataBase64 = '', sourcePath = '' } = {}) {
+  if (!summary || typeof summary !== 'object') {
+    return { ok: false, status: 404, error: 'Session not found' };
+  }
+
+  let rawBuffer = null;
+  let origName = String(fileName || '').trim();
+
+  if (sourcePath && typeof sourcePath === 'string') {
+    try {
+      const realSrc = fs.realpathSync(sourcePath);
+      const st = fs.statSync(realSrc);
+      if (!st.isFile()) {
+        return { ok: false, status: 400, error: 'Selected path is not a regular file' };
+      }
+      if (st.size > MAX_AUTHORIZED_ASSET_BYTES) {
+        return { ok: false, status: 413, error: 'Attachment exceeds 25 MiB limit' };
+      }
+      if (isSensitiveDeniedPath(realSrc)) {
+        return { ok: false, status: 403, error: 'Forbidden: sensitive file blocked' };
+      }
+      rawBuffer = fs.readFileSync(realSrc);
+      if (!origName) origName = path.basename(realSrc);
+    } catch {
+      return { ok: false, status: 404, error: 'Source file could not be read' };
+    }
+  } else if (dataBase64 && typeof dataBase64 === 'string') {
+    const cleanB64 = dataBase64.replace(/^data:[^;]+;base64,/, '');
+    rawBuffer = Buffer.from(cleanB64, 'base64');
+    if (rawBuffer.length === 0 || rawBuffer.length > MAX_AUTHORIZED_ASSET_BYTES) {
+      return { ok: false, status: 413, error: 'Invalid or oversized attachment payload (max 25 MiB)' };
+    }
+  } else {
+    return { ok: false, status: 400, error: 'Missing attachment content' };
+  }
+
+  const parsedExt = path.extname(origName || '').toLowerCase() || '.png';
+  const safeBase = path
+    .basename(origName || 'attachment', path.extname(origName || ''))
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64) || 'attachment';
+  const finalName = `${safeBase}-${Date.now()}${parsedExt}`;
+
+  let targetDir;
+  if (summary.cliBrand === 'antigravity' && isSafeSessionId(summary.sessionId)) {
+    targetDir = path.join(
+      os.homedir(),
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      summary.sessionId,
+      '.user_uploaded'
+    );
+  } else if (summary.cliBrand === 'claude' && isSafeSessionId(summary.sessionId)) {
+    targetDir = path.join(os.homedir(), '.claude', 'uploads', summary.sessionId);
+  } else {
+    targetDir = getClimatesSessionUploadDir(summary);
+  }
+
+  try {
+    fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+    const destPath = path.join(targetDir, finalName);
+    fs.writeFileSync(destPath, rawBuffer, { mode: 0o600 });
+    const isImage = IMAGE_EXTS.has(parsedExt);
+    return {
+      ok: true,
+      fileName: finalName,
+      displayName: origName || finalName,
+      filePath: destPath,
+      ext: parsedExt,
+      kind: isImage ? 'image' : parsedExt === '.pdf' ? 'pdf' : 'document',
+      mimeType: MIME_BY_EXT[parsedExt] || 'application/octet-stream',
+      size: rawBuffer.length,
+    };
+  } catch (err) {
+    return { ok: false, status: 500, error: err.message || 'Failed to save attachment' };
+  }
+}
+
 function isInsideDirectory(childRealPath, parentDirPath) {
   if (!childRealPath || !parentDirPath) return false;
   try {
@@ -2902,6 +3061,14 @@ function resolveAuthorizedSessionFile(summary, rawRequestedPath) {
     }
   }
 
+  // 3b. CLImates universal session upload staging folder
+  if (!authorized) {
+    const climatesUploadDir = getClimatesSessionUploadDir(summary);
+    if (isInsideDirectory(realPath, climatesUploadDir)) {
+      authorized = true;
+    }
+  }
+
   // 4. Explicit allowlist of artifacts, images & documents referenced in this session's transcript
   if (!authorized) {
     const allowedPaths = new Set();
@@ -2979,10 +3146,11 @@ function resolveAuthorizedSessionFile(summary, rawRequestedPath) {
 // ============================================================================
 
 function inspectMainCliForShell(shellPid, { cwd = '', procs = null, childrenMap = null } = {}) {
-  if (!shellPid || process.platform !== 'linux') return null;
+  if (!shellPid) return null;
+  if (process.platform !== 'linux' && (!procs || !childrenMap)) return null;
 
   let localChildren = childrenMap;
-  if (!localChildren) {
+  if (!localChildren && process.platform === 'linux') {
     localChildren = new Map();
     const walk = (pid) => {
       try {
@@ -2996,11 +3164,14 @@ function inspectMainCliForShell(shellPid, { cwd = '', procs = null, childrenMap 
     };
     walk(shellPid);
   }
+  if (!localChildren) return null;
 
-  const queue = [...(localChildren.get(shellPid) || [])];
+  // Include shellPid itself in case Windows/macOS launched the CLI directly without an outer shell
+  const queue = [shellPid, ...(localChildren.get(shellPid) || [])];
   const visited = new Set();
   let matchedBrand = null;
   let matchedPid = 0;
+  let matchedNode = null;
 
   while (queue.length > 0) {
     const pid = queue.shift();
@@ -3008,9 +3179,10 @@ function inspectMainCliForShell(shellPid, { cwd = '', procs = null, childrenMap 
     visited.add(pid);
 
     let comm = '';
-    if (procs && procs.has(pid)) {
-      comm = procs.get(pid).comm;
-    } else {
+    const pNode = procs && procs.has(pid) ? procs.get(pid) : null;
+    if (pNode) {
+      comm = pNode.comm || '';
+    } else if (process.platform === 'linux') {
       try {
         comm = fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim();
       } catch {
@@ -3018,10 +3190,11 @@ function inspectMainCliForShell(shellPid, { cwd = '', procs = null, childrenMap 
       }
     }
 
-    const brand = classifyMainCliProcess(pid, comm);
+    const brand = classifyMainCliProcess(pid, comm, pNode ? pNode.argsList : null);
     if (brand) {
       matchedBrand = brand;
       matchedPid = pid;
+      matchedNode = pNode;
       break;
     }
 
@@ -3032,18 +3205,23 @@ function inspectMainCliForShell(shellPid, { cwd = '', procs = null, childrenMap 
 
   if (!matchedBrand || !matchedPid) return null;
 
-  let cliCwd = cwd;
-  try {
-    cliCwd = fs.readlinkSync(`/proc/${matchedPid}/cwd`) || cliCwd;
-  } catch {
-    // ignore
+  let cliCwd = (matchedNode && matchedNode.cwd) || cwd;
+  if (process.platform === 'linux') {
+    try {
+      cliCwd = fs.readlinkSync(`/proc/${matchedPid}/cwd`) || cliCwd;
+    } catch {
+      // ignore
+    }
   }
 
   const activeChildCount = countActiveToolChildren(matchedPid, localChildren, procs);
 
   if (matchedBrand === 'antigravity') {
-    const info = analyzeAntigravitySession(matchedPid);
-    return info ? { ...info, cliPid: matchedPid, cwd: cliCwd } : null;
+    const info = analyzeAntigravitySession(matchedPid, {
+      cwd: cliCwd,
+      argsList: matchedNode ? matchedNode.argsList : null,
+    });
+    return info ? { ...info, cliPid: matchedPid, cwd: cliCwd || info.cwd || '' } : null;
   }
   if (matchedBrand === 'claude') {
     const info = analyzeClaudeSession(matchedPid, cliCwd, activeChildCount);
@@ -3067,6 +3245,8 @@ module.exports = {
   analyzeCodexSession,
   readFullSessionTranscript,
   resolveAuthorizedSessionFile,
+  stageSessionAttachment,
+  getClimatesSessionUploadDir,
   parseUserPromptRich,
   extractMarkdownMediaRefs,
   shellQuote,

@@ -1677,40 +1677,41 @@
     const wrap = document.createElement('div');
     wrap.className = 'rt-question-card';
     const sessionKey = (ctx && ctx.sessionId) || 'session';
+    const questions = Array.isArray(questionTool.questions) ? questionTool.questions : [];
+    const totalQs = questions.length;
 
-    (questionTool.questions || []).forEach((q, qIdx) => {
-      const qBlock = document.createElement('div');
-      qBlock.className = 'rt-q-item';
-      const stateKey = `${sessionKey}::${q.question || qIdx}`;
-      const isMulti = Boolean(q.multiSelect);
+    const getStateKey = (q, qIdx) => `${sessionKey}::${q.question || qIdx}`;
 
-      if (q.answered && questionSelectionState.has(stateKey)) {
-        // Keep cache aligned once CLI confirms ground-truth answer
-        if (Array.isArray(q.selectedOptionIndices) && q.selectedOptionIndices.length > 0) {
+    const isQuestionLocallyOrConfirmedDone = (q, qIdx) => {
+      if (q.answered) return true;
+      const local = questionSelectionState.get(getStateKey(q, qIdx));
+      return Boolean(local && local.submitted);
+    };
+
+    const renderWizard = () => {
+      wrap.innerHTML = '';
+
+      // Sync cache when ground-truth transcript answers arrive
+      questions.forEach((q, qIdx) => {
+        const stateKey = getStateKey(q, qIdx);
+        if (q.answered && Array.isArray(q.selectedOptionIndices) && q.selectedOptionIndices.length > 0) {
           questionSelectionState.set(stateKey, {
             indices: new Set(q.selectedOptionIndices),
             submittedAt: 0,
+            submitted: true,
             confirmed: true,
           });
         }
-      }
+      });
 
-      const headerRow = document.createElement('div');
-      headerRow.className = 'rt-q-header';
+      const allDone = questions.every((q, idx) => isQuestionLocallyOrConfirmedDone(q, idx));
+      const activeWizardIdx = allDone
+        ? -1
+        : questions.findIndex((q, idx) => !isQuestionLocallyOrConfirmedDone(q, idx));
 
-      const qTitle = document.createElement('div');
-      qTitle.className = 'rt-q-prompt';
-      qTitle.textContent = `❓ ${q.question || 'Select an option'}`;
-      headerRow.appendChild(qTitle);
-
-      const statusPill = document.createElement('span');
-      statusPill.className = 'rt-q-status-pill';
-      headerRow.appendChild(statusPill);
-      qBlock.appendChild(headerRow);
-
-      const btnRefs = [];
-
-      const syncVisualSelection = (animateIdx = -1) => {
+      questions.forEach((q, qIdx) => {
+        const stateKey = getStateKey(q, qIdx);
+        const isMulti = Boolean(q.multiSelect);
         const local = questionSelectionState.get(stateKey);
         const confirmedSet = new Set(
           Array.isArray(q.selectedOptionIndices) ? q.selectedOptionIndices : []
@@ -1721,148 +1722,216 @@
             : local && local.indices instanceof Set
               ? local.indices
               : new Set();
-        const isAnswered = Boolean(q.answered);
-        const hasChoice = isAnswered || activeSet.size > 0;
 
-        qBlock.classList.toggle('has-selection', hasChoice);
-        qBlock.classList.toggle('is-answered', isAnswered);
-
-        if (isAnswered) {
-          statusPill.className = 'rt-q-status-pill is-confirmed';
-          const nums = Array.from(activeSet)
-            .sort((a, b) => a - b)
-            .map((i) => `#${i + 1}`)
-            .join(', ');
-          statusPill.textContent = nums ? `✓ Answered (${nums})` : '✓ Answered';
-        } else if (activeSet.size > 0) {
-          statusPill.className = 'rt-q-status-pill is-submitted';
-          const nums = Array.from(activeSet)
-            .sort((a, b) => a - b)
-            .map((i) => `#${i + 1}`)
-            .join(', ');
-          statusPill.textContent =
-            isMulti && !(local && local.submitted)
-              ? `Selected ${nums}`
-              : `✓ Choice ${nums} sent`;
-        } else {
-          statusPill.className = 'rt-q-status-pill';
-          statusPill.textContent = isMulti ? 'Select one or more' : 'Tap option to submit';
+        // In multi-question mode while still answering, show one active question at a time:
+        // earlier answered questions collapse into crisp green summary rows; later pending questions wait their turn.
+        if (!allDone && totalQs > 1) {
+          if (qIdx < activeWizardIdx) {
+            const doneRow = document.createElement('div');
+            doneRow.className = 'rt-q-wizard-done-row';
+            const badge = document.createElement('span');
+            badge.className = 'rt-q-status-pill is-confirmed';
+            badge.textContent = `✓ Q${qIdx + 1} Answered`;
+            const summaryTxt = document.createElement('span');
+            summaryTxt.className = 'rt-q-wizard-done-text';
+            const chosenLabels = Array.from(activeSet)
+              .sort((a, b) => a - b)
+              .map((i) => (q.options && q.options[i]) || `#${i + 1}`)
+              .join(', ');
+            summaryTxt.textContent = chosenLabels || q.answerText || q.question || '';
+            doneRow.append(badge, summaryTxt);
+            wrap.appendChild(doneRow);
+            return;
+          }
+          if (qIdx > activeWizardIdx) {
+            return;
+          }
         }
 
-        btnRefs.forEach(({ btn, numBadge, stateBadge, idx }) => {
-          const selected = activeSet.has(idx);
-          const confirmed = isAnswered && confirmedSet.has(idx);
-          btn.classList.toggle('is-selected', selected);
-          btn.classList.toggle('is-sent', selected);
-          btn.classList.toggle('is-confirmed', confirmed);
-          btn.classList.toggle('is-dimmed', hasChoice && !selected);
-          btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+        const qBlock = document.createElement('div');
+        qBlock.className = 'rt-q-item';
 
-          numBadge.textContent = selected ? `✓` : String(idx + 1);
-          if (confirmed) {
-            stateBadge.textContent = 'Answered';
-            stateBadge.className = 'rt-q-opt-badge is-confirmed';
-          } else if (selected) {
-            stateBadge.textContent = isMulti && !(local && local.submitted) ? 'Selected' : 'Sent ✓';
-            stateBadge.className = 'rt-q-opt-badge is-submitted';
+        const headerRow = document.createElement('div');
+        headerRow.className = 'rt-q-header';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'rt-q-prompt';
+        const stepPrefix =
+          totalQs > 1 && !allDone ? `(${qIdx + 1}/${totalQs}) ` : '';
+        qTitle.textContent = `❓ ${stepPrefix}${q.question || 'Select an option'}`;
+        headerRow.appendChild(qTitle);
+
+        const statusPill = document.createElement('span');
+        statusPill.className = 'rt-q-status-pill';
+        headerRow.appendChild(statusPill);
+        qBlock.appendChild(headerRow);
+
+        const btnRefs = [];
+
+        const syncVisualSelection = (animateIdx = -1) => {
+          const curLocal = questionSelectionState.get(stateKey);
+          const curActiveSet =
+            confirmedSet.size > 0
+              ? confirmedSet
+              : curLocal && curLocal.indices instanceof Set
+                ? curLocal.indices
+                : new Set();
+          const isSubmitted = Boolean(q.answered || (curLocal && curLocal.submitted));
+          const hasChoice = isSubmitted || curActiveSet.size > 0;
+
+          qBlock.classList.toggle('has-selection', hasChoice);
+          qBlock.classList.toggle('is-answered', isSubmitted);
+
+          if (isSubmitted) {
+            statusPill.className = 'rt-q-status-pill is-confirmed';
+            const nums = Array.from(curActiveSet)
+              .sort((a, b) => a - b)
+              .map((i) => `#${i + 1}`)
+              .join(', ');
+            statusPill.textContent = nums ? `✓ Answered (${nums})` : '✓ Answered';
+          } else if (curActiveSet.size > 0) {
+            statusPill.className = 'rt-q-status-pill is-submitted';
+            const nums = Array.from(curActiveSet)
+              .sort((a, b) => a - b)
+              .map((i) => `#${i + 1}`)
+              .join(', ');
+            statusPill.textContent = `Selected ${nums}`;
           } else {
-            stateBadge.textContent = '';
-            stateBadge.className = 'rt-q-opt-badge hidden';
+            statusPill.className = 'rt-q-status-pill';
+            statusPill.textContent =
+              totalQs > 1 && !allDone
+                ? `Question ${qIdx + 1} of ${totalQs}`
+                : isMulti
+                  ? 'Select one or more'
+                  : 'Tap option to answer';
           }
 
-          if (animateIdx === idx) {
-            btn.classList.remove('just-submitted');
-            void btn.offsetWidth;
-            btn.classList.add('just-submitted');
-          }
-        });
-      };
+          btnRefs.forEach(({ btn, numBadge, stateBadge, idx }) => {
+            const selected = curActiveSet.has(idx);
+            const confirmed = isSubmitted && selected;
+            btn.classList.toggle('is-selected', selected);
+            btn.classList.toggle('is-sent', selected);
+            btn.classList.toggle('is-confirmed', confirmed);
+            btn.classList.toggle('is-dimmed', hasChoice && !selected);
+            btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
 
-      if (Array.isArray(q.options) && q.options.length > 0) {
-        const optsWrap = document.createElement('div');
-        optsWrap.className = 'rt-q-options';
-        q.options.forEach((optText, idx) => {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'rt-q-opt-btn';
-
-          const numBadge = document.createElement('span');
-          numBadge.className = 'rt-q-opt-num';
-          numBadge.textContent = String(idx + 1);
-
-          const labelSpan = document.createElement('span');
-          labelSpan.className = 'rt-q-opt-text';
-          labelSpan.textContent = optText;
-
-          const stateBadge = document.createElement('span');
-          stateBadge.className = 'rt-q-opt-badge hidden';
-
-          btn.append(numBadge, labelSpan, stateBadge);
-          btn.title = `Submit option ${idx + 1} to CLI`;
-          btn.addEventListener('click', () => {
-            if (!ctx || typeof ctx.onSendInput !== 'function') return;
-            if (isMulti) {
-              const prev = questionSelectionState.get(stateKey);
-              const nextSet =
-                prev && prev.indices instanceof Set ? new Set(prev.indices) : new Set();
-              if (nextSet.has(idx)) nextSet.delete(idx);
-              else nextSet.add(idx);
-              questionSelectionState.set(stateKey, {
-                indices: nextSet,
-                submittedAt: Date.now(),
-                submitted: false,
-              });
-              ctx.onSendInput(String(idx + 1), false, 'Return');
-              syncVisualSelection(idx);
+            numBadge.textContent = selected ? '✓' : String(idx + 1);
+            if (confirmed) {
+              stateBadge.textContent = 'Answered';
+              stateBadge.className = 'rt-q-opt-badge is-confirmed';
+            } else if (selected) {
+              stateBadge.textContent = 'Selected';
+              stateBadge.className = 'rt-q-opt-badge is-submitted';
             } else {
+              stateBadge.textContent = '';
+              stateBadge.className = 'rt-q-opt-badge hidden';
+            }
+
+            if (animateIdx === idx) {
+              btn.classList.remove('just-submitted');
+              void btn.offsetWidth;
+              btn.classList.add('just-submitted');
+            }
+          });
+        };
+
+        if (Array.isArray(q.options) && q.options.length > 0) {
+          const optsWrap = document.createElement('div');
+          optsWrap.className = 'rt-q-options';
+          q.options.forEach((optText, idx) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'rt-q-opt-btn';
+
+            const numBadge = document.createElement('span');
+            numBadge.className = 'rt-q-opt-num';
+            numBadge.textContent = String(idx + 1);
+
+            const labelSpan = document.createElement('span');
+            labelSpan.className = 'rt-q-opt-text';
+            labelSpan.textContent = optText;
+
+            const stateBadge = document.createElement('span');
+            stateBadge.className = 'rt-q-opt-badge hidden';
+
+            btn.append(numBadge, labelSpan, stateBadge);
+            btn.title = `Submit option ${idx + 1}`;
+            btn.addEventListener('click', () => {
+              if (!ctx || typeof ctx.onSendInput !== 'function') return;
+              const isIntermediate = qIdx < totalQs - 1;
+              if (isMulti) {
+                const prev = questionSelectionState.get(stateKey);
+                const nextSet =
+                  prev && prev.indices instanceof Set ? new Set(prev.indices) : new Set();
+                if (nextSet.has(idx)) nextSet.delete(idx);
+                else nextSet.add(idx);
+                questionSelectionState.set(stateKey, {
+                  indices: nextSet,
+                  submittedAt: Date.now(),
+                  submitted: false,
+                });
+                ctx.onSendInput(String(idx + 1), false, 'Return', { isIntermediateQuestion: true });
+                syncVisualSelection(idx);
+              } else {
+                questionSelectionState.set(stateKey, {
+                  indices: new Set([idx]),
+                  submittedAt: Date.now(),
+                  submitted: true,
+                });
+                ctx.onSendInput(String(idx + 1), true, 'Return', {
+                  isIntermediateQuestion: isIntermediate,
+                });
+                if (totalQs > 1 && isIntermediate) {
+                  renderWizard();
+                } else {
+                  syncVisualSelection(idx);
+                }
+              }
+            });
+            btnRefs.push({ btn, numBadge, stateBadge, idx });
+            optsWrap.appendChild(btn);
+          });
+          qBlock.appendChild(optsWrap);
+
+          if (isMulti && !isQuestionLocallyOrConfirmedDone(q, qIdx)) {
+            const confirmMultiBtn = document.createElement('button');
+            confirmMultiBtn.type = 'button';
+            confirmMultiBtn.className = 'rt-q-multi-submit-btn';
+            confirmMultiBtn.textContent =
+              qIdx < totalQs - 1 ? 'Confirm & Next Question →' : 'Submit Selected Options ↵';
+            confirmMultiBtn.addEventListener('click', () => {
+              if (!ctx || typeof ctx.onSendInput !== 'function') return;
+              const isIntermediate = qIdx < totalQs - 1;
+              const prev = questionSelectionState.get(stateKey);
               questionSelectionState.set(stateKey, {
-                indices: new Set([idx]),
+                indices: prev && prev.indices instanceof Set ? prev.indices : new Set(),
                 submittedAt: Date.now(),
                 submitted: true,
               });
-              syncVisualSelection(idx);
-              ctx.onSendInput(String(idx + 1), true, 'Return');
-            }
-          });
-          btnRefs.push({ btn, numBadge, stateBadge, idx });
-          optsWrap.appendChild(btn);
-        });
-        qBlock.appendChild(optsWrap);
-
-        if (isMulti && !q.answered) {
-          const confirmMultiBtn = document.createElement('button');
-          confirmMultiBtn.type = 'button';
-          confirmMultiBtn.className = 'rt-q-multi-submit-btn';
-          confirmMultiBtn.textContent = 'Submit Selected Options ↵';
-          confirmMultiBtn.addEventListener('click', () => {
-            if (!ctx || typeof ctx.onSendInput !== 'function') return;
-            const prev = questionSelectionState.get(stateKey);
-            questionSelectionState.set(stateKey, {
-              indices: prev && prev.indices instanceof Set ? prev.indices : new Set(),
-              submittedAt: Date.now(),
-              submitted: true,
+              ctx.onSendInput('', true, 'Return', { isIntermediateQuestion: isIntermediate });
+              renderWizard();
             });
-            syncVisualSelection();
-            ctx.onSendInput('', true, 'Return');
-          });
-          qBlock.appendChild(confirmMultiBtn);
+            qBlock.appendChild(confirmMultiBtn);
+          }
         }
-      }
 
-      if (
-        q.answered &&
-        q.answerText &&
-        (!Array.isArray(q.selectedOptionIndices) || q.selectedOptionIndices.length === 0)
-      ) {
-        const customAns = document.createElement('div');
-        customAns.className = 'rt-q-custom-answer';
-        customAns.textContent = `✓ Answered: ${q.answerText}`;
-        qBlock.appendChild(customAns);
-      }
+        if (
+          q.answered &&
+          q.answerText &&
+          (!Array.isArray(q.selectedOptionIndices) || q.selectedOptionIndices.length === 0)
+        ) {
+          const customAns = document.createElement('div');
+          customAns.className = 'rt-q-custom-answer';
+          customAns.textContent = `✓ Answered: ${q.answerText}`;
+          qBlock.appendChild(customAns);
+        }
 
-      syncVisualSelection();
-      wrap.appendChild(qBlock);
-    });
+        syncVisualSelection();
+        wrap.appendChild(qBlock);
+      });
+    };
+
+    renderWizard();
     return wrap;
   }
 

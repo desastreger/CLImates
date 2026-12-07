@@ -4,8 +4,27 @@ const { spawn, execFile, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { inspectTerminalProcess, SHELL_BINARIES } = require('./proc-inspector');
+const {
+  inspectTerminalProcess,
+  inspectProcessFromGraph,
+  SHELL_BINARIES,
+} = require('./proc-inspector');
 const { inspectMainCliForShell } = require('./cli-intelligence');
+const {
+  computeAdaptiveTileBoxes,
+  scanDarwinProcessTree,
+  readDarwinLsofCwds,
+  queryDarwinTerminalWindows,
+  spawnDarwinOsTerminal,
+  focusDarwinExternalWindow,
+  sendDarwinExternalInput,
+  tileDarwinExternalWindows,
+  scanWin32ProcessTree,
+  spawnWin32OsTerminal,
+  focusWin32ExternalWindow,
+  sendWin32ExternalInput,
+  tileWin32ExternalWindows,
+} = require('./platform');
 
 const TERMINAL_WM_RE =
   /cosmic-term|cosmic terminal|x-terminal-emulator|xfce4-terminal|gnome-terminal|kitty|alacritty|wezterm|tilix|terminator|konsole|ghostty|xterm|urxvt|foot|lxterminal|mate-terminal|sakura/i;
@@ -38,6 +57,8 @@ const SAFE_X11_KEYS = new Set([
   'BackSpace',
   'Escape',
   'Tab',
+  'shift+Tab',
+  'ISO_Left_Tab',
   'Up',
   'Down',
   'Left',
@@ -249,11 +270,271 @@ function collectDescendants(rootPid, childrenMap) {
   return out;
 }
 
+async function pollNonLinuxExternalTerminals({ excludePids = [], focusedExtId = null } = {}) {
+  const now = Date.now();
+  const results = [];
+  const activeExtIds = new Set();
+
+  if (process.platform === 'darwin') {
+    const [{ procs, childrenMap, excludedAll }, ttyWinMap] = await Promise.all([
+      scanDarwinProcessTree(excludePids),
+      queryDarwinTerminalWindows(),
+    ]);
+
+    const shellCandidates = [];
+    for (const p of procs.values()) {
+      if (excludedAll.has(p.pid) || !p.tty) continue;
+      if (!SHELL_BINARIES.has(p.comm)) continue;
+      const parent = procs.get(p.ppid);
+      if (parent && SHELL_BINARIES.has(parent.comm) && parent.tty === p.tty) continue;
+      if (parent && NON_TERMINAL_PARENTS.has(parent.comm)) continue;
+      shellCandidates.push(p);
+    }
+
+    const cwdPids = [];
+    for (const sh of shellCandidates) {
+      cwdPids.push(sh.pid);
+      for (const d of collectDescendants(sh.pid, childrenMap)) cwdPids.push(d);
+    }
+    const cwdMap = await readDarwinLsofCwds(cwdPids);
+
+    for (const sh of shellCandidates) {
+      const extId = `ext-${sh.tty.replace(/[^a-zA-Z0-9]/g, '')}-${sh.pid}`;
+      activeExtIds.add(extId);
+      if (!externalState.has(extId)) externalState.set(extId, { ackedStep: -1, ackedAt: 0 });
+      const st = externalState.get(extId);
+      const winInfo = ttyWinMap.get(sh.tty) || { appName: 'Terminal', winId: 0, isFocused: false };
+      const snap = inspectProcessFromGraph(sh.pid, procs, childrenMap, cwdMap);
+      if (!snap) continue;
+      const cliInfo = inspectMainCliForShell(sh.pid, {
+        cwd: snap.cwd,
+        procs,
+        childrenMap,
+      });
+      results.push(
+        buildExternalTerminalRecord({
+          extId,
+          ptsLabel: sh.tty,
+          shellPid: sh.pid,
+          xid: winInfo.winId || 0,
+          platformApp: winInfo.appName || 'Terminal',
+          wmName: `${winInfo.appName || 'Terminal'} (${sh.tty})`,
+          isOsWindowFocused: Boolean(winInfo.isFocused),
+          isClimatesViewing: Boolean(focusedExtId && focusedExtId === extId),
+          snap,
+          cliInfo,
+          st,
+          ptsMtimeMs: now,
+          bgTasks: [],
+          now,
+        })
+      );
+    }
+  } else if (process.platform === 'win32') {
+    const { procs, childrenMap, excludedAll } = await scanWin32ProcessTree(excludePids);
+    const WIN_TERM_PARENTS = new Set(['windowsterminal', 'openconsole', 'conhost', 'explorer', 'wezterm-gui', 'alacritty']);
+    for (const p of procs.values()) {
+      if (excludedAll.has(p.pid)) continue;
+      const isShell = SHELL_BINARIES.has(p.comm);
+      const isDirectCli = p.comm === 'agy' || p.comm === 'claude' || p.comm === 'codex';
+      if (!isShell && !isDirectCli) continue;
+      const parent = procs.get(p.ppid);
+      if (parent && (SHELL_BINARIES.has(parent.comm) || NON_TERMINAL_PARENTS.has(parent.comm))) {
+        continue;
+      }
+      if (parent && !WIN_TERM_PARENTS.has(parent.comm) && !p.hwnd && !parent.hwnd) {
+        continue;
+      }
+      const hwnd = p.hwnd || (parent && parent.hwnd) || 0;
+      const winTitle = p.winTitle || (parent && parent.winTitle) || p.comm;
+      const extId = `ext-win-${p.pid}`;
+      activeExtIds.add(extId);
+      if (!externalState.has(extId)) externalState.set(extId, { ackedStep: -1, ackedAt: 0 });
+      const st = externalState.get(extId);
+      const snap = inspectProcessFromGraph(p.pid, procs, childrenMap, null);
+      if (!snap) continue;
+      const cliInfo = inspectMainCliForShell(p.pid, {
+        cwd: snap.cwd || os.homedir(),
+        procs,
+        childrenMap,
+      });
+      results.push(
+        buildExternalTerminalRecord({
+          extId,
+          ptsLabel: `pid/${p.pid}`,
+          shellPid: p.pid,
+          xid: hwnd,
+          platformApp: 'WindowsTerminal',
+          wmName: winTitle,
+          isOsWindowFocused: false,
+          isClimatesViewing: Boolean(focusedExtId && focusedExtId === extId),
+          snap,
+          cliInfo,
+          st,
+          ptsMtimeMs: now,
+          bgTasks: [],
+          now,
+        })
+      );
+    }
+  }
+
+  for (const oldId of Array.from(externalState.keys())) {
+    if (!activeExtIds.has(oldId)) externalState.delete(oldId);
+  }
+  results.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  return results;
+}
+
+function buildExternalTerminalRecord({
+  extId,
+  ptsLabel,
+  shellPid,
+  xid,
+  platformApp = '',
+  wmName,
+  isOsWindowFocused,
+  isClimatesViewing,
+  snap,
+  cliInfo,
+  st,
+  ptsMtimeMs,
+  bgTasks,
+  now,
+}) {
+  const isActivelyViewed = isOsWindowFocused || isClimatesViewing;
+  let status = 'idle';
+  let statusReason = 'Idle';
+  let needsAttention = false;
+  let lastLine = '';
+  let lastUserPrompt = '';
+  let feed = [];
+  let isMidTurn = false;
+  const effectiveCwd = (cliInfo && cliInfo.cwd) || snap.cwd || os.homedir();
+
+  if (cliInfo) {
+    lastUserPrompt = cliInfo.lastUserPrompt || '';
+    lastLine = cliInfo.previewLine || '';
+    feed = cliInfo.feed || [];
+
+    if (isActivelyViewed && cliInfo.phase === 'turn_done' && cliInfo.stepCursor > 0) {
+      st.ackedStep = cliInfo.stepCursor;
+    }
+    const isStepAcked = st.ackedStep >= cliInfo.stepCursor && cliInfo.stepCursor > 0;
+
+    if (cliInfo.phase === 'scheduled') {
+      status = 'idle';
+      statusReason = cliInfo.reason;
+      needsAttention = false;
+    } else if (cliInfo.phase === 'question' || cliInfo.phase === 'approval') {
+      if (isStepAcked) {
+        status = 'idle';
+        statusReason = cliInfo.reason;
+      } else {
+        status = 'needs_action';
+        statusReason = cliInfo.reason;
+        needsAttention = true;
+      }
+    } else if (cliInfo.phase === 'error') {
+      if (isStepAcked) {
+        status = 'idle';
+        statusReason = `${cliInfo.cliShort}: Ready`;
+      } else {
+        status = 'error';
+        statusReason = cliInfo.reason;
+        needsAttention = true;
+      }
+    } else if (cliInfo.phase === 'tool_running' || cliInfo.phase === 'thinking') {
+      status = 'running';
+      statusReason = cliInfo.reason;
+      isMidTurn = true;
+    } else if (cliInfo.phase === 'turn_done') {
+      if (isStepAcked || isActivelyViewed) {
+        status = 'idle';
+        statusReason = `${cliInfo.cliShort}: Ready`;
+      } else {
+        status = 'needs_action';
+        statusReason = cliInfo.reason;
+        needsAttention = true;
+      }
+    } else {
+      status = 'idle';
+      statusReason = cliInfo.reason;
+    }
+  } else if (!snap.isAtShellPrompt) {
+    status = 'running';
+    statusReason =
+      snap.category === 'server' ? 'Server running' : `Running ${snap.fgComm || 'CLI'}`;
+    isMidTurn = true;
+    lastLine = wmName || snap.fgCommand;
+  } else {
+    status = 'idle';
+    statusReason = 'Idle';
+    lastLine = wmName || effectiveCwd;
+  }
+
+  if (bgTasks && bgTasks.length > 0 && !lastLine.includes('bg:')) {
+    const uniqBg = Array.from(new Set(bgTasks)).slice(0, 2).join(', ');
+    lastLine = lastLine ? `${lastLine}  [+bg: ${uniqBg}]` : `Background: ${uniqBg}`;
+  }
+
+  return {
+    id: extId,
+    isExternal: true,
+    platformApp,
+    pts: ptsLabel,
+    shellPid,
+    fgPid: snap.fgPid,
+    cliPid: cliInfo ? cliInfo.cliPid : 0,
+    cliBrand: cliInfo ? cliInfo.cliBrand : '',
+    cliShort: cliInfo ? cliInfo.cliShort : '',
+    cliLabel: cliInfo ? cliInfo.cliLabel : '',
+    sessionId: cliInfo ? cliInfo.sessionId : '',
+    modelName: cliInfo ? cliInfo.modelName || '' : '',
+    modelShort: cliInfo ? cliInfo.modelShort || '' : '',
+    cycleMode: cliInfo ? cliInfo.cycleMode || '' : '',
+    contextTokens: cliInfo ? cliInfo.contextTokens || 0 : 0,
+    contextPct: cliInfo && typeof cliInfo.contextPct === 'number' ? cliInfo.contextPct : null,
+    sessionTitle: cliInfo ? cliInfo.sessionTitle || '' : '',
+    resumeCommand: cliInfo ? cliInfo.resumeCommand || '' : '',
+    stepCursor: cliInfo ? cliInfo.stepCursor : 0,
+    xid,
+    mediaSourceId: xid > 0 ? `window:${xid}:0` : '',
+    wmName,
+    isOsWindowFocused,
+    cwd: effectiveCwd,
+    oscTitle: wmName,
+    status,
+    statusReason,
+    needsAttention,
+    fgCommand: cliInfo
+      ? cliInfo.cliBrand === 'antigravity'
+        ? 'agy'
+        : cliInfo.cliBrand
+      : snap.fgCommand || 'shell',
+    fgComm: cliInfo ? cliInfo.cliBrand : snap.fgComm || 'shell',
+    isAtShellPrompt: Boolean(snap.isAtShellPrompt && !cliInfo),
+    category: cliInfo ? 'ai' : snap.category,
+    roleOverride: '',
+    localUrl: '',
+    lastLine,
+    lastUserPrompt,
+    feed,
+    feedTotalCount: cliInfo ? cliInfo.feedTotalCount || feed.length : 0,
+    hasOlderHistory: Boolean(cliInfo && cliInfo.hasOlderHistory),
+    artifacts: cliInfo && Array.isArray(cliInfo.artifacts) ? cliInfo.artifacts : [],
+    isMidTurn,
+    lastOutputAt: ptsMtimeMs || now,
+  };
+}
+
 /**
  * Discover and inspect all existing external OS terminals (with deep X-ray for Antigravity, Codex, and Claude Code).
  */
 async function pollExternalTerminals({ excludePids = [], focusedExtId = null } = {}) {
-  if (process.platform !== 'linux') return [];
+  if (process.platform !== 'linux') {
+    return pollNonLinuxExternalTerminals({ excludePids, focusedExtId });
+  }
 
   const [{ windows, activeXid }, { procs, childrenMap, excludedAll }] = await Promise.all([
     scanX11TerminalWindows(process.pid),
@@ -493,6 +774,7 @@ async function pollExternalTerminals({ excludePids = [], focusedExtId = null } =
       sessionId: cliInfo ? cliInfo.sessionId : '',
       modelName: cliInfo ? cliInfo.modelName || '' : '',
       modelShort: cliInfo ? cliInfo.modelShort || '' : '',
+      cycleMode: cliInfo ? cliInfo.cycleMode || '' : '',
       contextTokens: cliInfo ? cliInfo.contextTokens || 0 : 0,
       contextPct: cliInfo && typeof cliInfo.contextPct === 'number' ? cliInfo.contextPct : null,
       sessionTitle: cliInfo ? cliInfo.sessionTitle || '' : '',
@@ -543,7 +825,16 @@ function acknowledgeExternalTerminal(extId, currentStepCursor = 999999999) {
   externalState.set(extId, st);
 }
 
-function focusExternalWindow(xid, { safeBounds = null } = {}) {
+function focusExternalWindow(xidOrSummary, { safeBounds = null, summary = null } = {}) {
+  const targetSummary =
+    summary || (xidOrSummary && typeof xidOrSummary === 'object' ? xidOrSummary : null);
+  if (process.platform === 'darwin') {
+    return focusDarwinExternalWindow(targetSummary || { xid: xidOrSummary });
+  }
+  if (process.platform === 'win32') {
+    return focusWin32ExternalWindow(targetSummary || { xid: xidOrSummary });
+  }
+  const xid = targetSummary ? targetSummary.xid : xidOrSummary;
   if (!isValidXid(xid)) return false;
   const safeXid = String(Number(xid));
   if (safeBounds && safeBounds.x > 0) {
@@ -629,9 +920,28 @@ function sendInputToExternalWindow(
   return true;
 }
 
-function tileExternalWindowsOnScreen(xids, targetBounds) {
-  const valid = (xids || []).map((n) => Number(n)).filter((n) => isValidXid(n));
-  if (valid.length === 0 || !targetBounds) return false;
+function sendPlatformExternalInput(summary, payload = {}, opts = {}) {
+  if (process.platform === 'darwin') {
+    return sendDarwinExternalInput(summary, payload, opts);
+  }
+  if (process.platform === 'win32') {
+    return sendWin32ExternalInput(summary, payload, opts);
+  }
+  return false;
+}
+
+function tileExternalWindowsOnScreen(xidsOrSummaries, targetBounds) {
+  if (!targetBounds) return false;
+  if (process.platform === 'darwin') {
+    return tileDarwinExternalWindows(xidsOrSummaries, targetBounds);
+  }
+  if (process.platform === 'win32') {
+    return tileWin32ExternalWindows(xidsOrSummaries, targetBounds);
+  }
+  const valid = (xidsOrSummaries || [])
+    .map((item) => Number(item && typeof item === 'object' ? item.xid : item))
+    .filter((n) => isValidXid(n));
+  if (valid.length === 0) return false;
 
   const pyUnmax = `
 import ctypes, sys
@@ -671,56 +981,7 @@ if d:
     // fallback
   }
 
-  const count = valid.length;
-  const gap = 8;
-  const boxes = [];
-
-  if (count === 1) {
-    boxes.push({
-      x: targetBounds.x + gap,
-      y: targetBounds.y + gap,
-      w: targetBounds.width - gap * 2,
-      h: targetBounds.height - gap * 2,
-    });
-  } else if (count === 2) {
-    // 2 terminals: 2 equal side-by-side halves
-    const halfW = Math.floor((targetBounds.width - gap * 3) / 2);
-    const fullH = targetBounds.height - gap * 2;
-    boxes.push(
-      { x: targetBounds.x + gap, y: targetBounds.y + gap, w: halfW, h: fullH },
-      { x: targetBounds.x + gap * 2 + halfW, y: targetBounds.y + gap, w: halfW, h: fullH }
-    );
-  } else if (count === 3) {
-    // 3 terminals: 1 large full-height pane on left + 2 smaller stacked panes on right
-    const leftW = Math.floor((targetBounds.width - gap * 3) * 0.54);
-    const rightW = targetBounds.width - gap * 3 - leftW;
-    const fullH = targetBounds.height - gap * 2;
-    const halfH = Math.floor((targetBounds.height - gap * 3) / 2);
-    const rightX = targetBounds.x + gap * 2 + leftW;
-    boxes.push(
-      { x: targetBounds.x + gap, y: targetBounds.y + gap, w: leftW, h: fullH },
-      { x: rightX, y: targetBounds.y + gap, w: rightW, h: halfH },
-      { x: rightX, y: targetBounds.y + gap * 2 + halfH, w: rightW, h: fullH - gap - halfH }
-    );
-  } else {
-    const cols = count <= 4 ? 2 : 3;
-    const rows = Math.ceil(count / cols);
-    const cellH = Math.floor((targetBounds.height - gap * (rows + 1)) / rows);
-    let idx = 0;
-    for (let r = 0; r < rows; r++) {
-      const itemsInRow = r === rows - 1 ? count - idx : Math.min(cols, count - idx);
-      const rowCellW = Math.floor((targetBounds.width - gap * (itemsInRow + 1)) / itemsInRow);
-      for (let c = 0; c < itemsInRow; c++) {
-        boxes.push({
-          x: targetBounds.x + gap + c * (rowCellW + gap),
-          y: targetBounds.y + gap + r * (cellH + gap),
-          w: rowCellW,
-          h: cellH,
-        });
-        idx++;
-      }
-    }
-  }
+  const boxes = computeAdaptiveTileBoxes(valid.length, targetBounds, 8);
 
   valid.forEach((xid, idx) => {
     const b = boxes[idx];
@@ -896,6 +1157,12 @@ function buildTerminalLaunchArgs(termName, validCwd, hasCmd) {
  * (or detached session) so its lifecycle never depends on CLImates staying open.
  */
 function spawnDedicatedOsTerminal({ cwd = '', initialCommand = '' } = {}) {
+  if (process.platform === 'darwin') {
+    return spawnDarwinOsTerminal({ cwd, initialCommand });
+  }
+  if (process.platform === 'win32') {
+    return spawnWin32OsTerminal({ cwd, initialCommand });
+  }
   if (process.platform !== 'linux' || !process.env.DISPLAY) {
     return false;
   }
@@ -973,7 +1240,9 @@ module.exports = {
   acknowledgeExternalTerminal,
   focusExternalWindow,
   sendInputToExternalWindow,
+  sendPlatformExternalInput,
   tileExternalWindowsOnScreen,
+  computeAdaptiveTileBoxes,
   releaseExternalForAdoption,
   spawnDedicatedOsTerminal,
   SAFE_X11_KEYS,

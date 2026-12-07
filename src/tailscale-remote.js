@@ -11,6 +11,7 @@ const { renderQrSvg, renderQrTerminal } = require('./qr-svg');
 const {
   readFullSessionTranscript,
   resolveAuthorizedSessionFile,
+  stageSessionAttachment,
 } = require('./cli-intelligence');
 
 const DEFAULT_REMOTE_PORT = 7780;
@@ -39,6 +40,7 @@ const STATIC_ASSETS = new Map([
   ['/styles.css', { file: path.join(STATIC_WEB_DIR, 'styles.css'), type: 'text/css; charset=utf-8' }],
   ['/rich-transcript.css', { file: path.join(__dirname, 'renderer', 'rich-transcript.css'), type: 'text/css; charset=utf-8' }],
   ['/rich-transcript.js', { file: path.join(__dirname, 'renderer', 'rich-transcript.js'), type: 'application/javascript; charset=utf-8' }],
+  ['/cli-commands.js', { file: path.join(__dirname, 'renderer', 'cli-commands.js'), type: 'application/javascript; charset=utf-8' }],
   ['/app.js', { file: path.join(STATIC_WEB_DIR, 'app.js'), type: 'application/javascript; charset=utf-8' }],
   ['/manifest.webmanifest', { file: path.join(STATIC_WEB_DIR, 'manifest.webmanifest'), type: 'application/manifest+json; charset=utf-8' }],
   ['/icon.svg', { file: path.join(ASSETS_DIR, 'icon.svg'), type: 'image/svg+xml' }],
@@ -137,10 +139,28 @@ function detectTailscaleInterfaceSync() {
   return preferred || fallback;
 }
 
+function resolveTailscaleCliBinary() {
+  if (process.platform === 'darwin') {
+    for (const c of [
+      '/opt/homebrew/bin/tailscale',
+      '/usr/local/bin/tailscale',
+      '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+    ]) {
+      if (fs.existsSync(c)) return c;
+    }
+  } else if (process.platform === 'win32') {
+    const pf = process.env.ProgramFiles || 'C:\\Program Files';
+    const winBin = path.join(pf, 'Tailscale', 'tailscale.exe');
+    if (fs.existsSync(winBin)) return winBin;
+  }
+  return 'tailscale';
+}
+
 function detectTailscaleInfo() {
   const iface = detectTailscaleInterfaceSync();
+  const tsBin = resolveTailscaleCliBinary();
   return new Promise((resolve) => {
-    execFile('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 1200 }, (err, stdout) => {
+    execFile(tsBin, ['status', '--json'], { encoding: 'utf8', timeout: 1200, windowsHide: true }, (err, stdout) => {
       let dnsName = '';
       let hostName = os.hostname();
       let backendState = iface ? 'Running' : 'Unavailable';
@@ -711,13 +731,13 @@ class TailscaleRemoteServer {
     res.end(JSON.stringify(data));
   }
 
-  _readJsonBody(req) {
+  _readJsonBody(req, maxBytes = MAX_HTTP_BODY_BYTES) {
     return new Promise((resolve, reject) => {
       const chunks = [];
       let bytes = 0;
       req.on('data', (chunk) => {
         bytes += chunk.length;
-        if (bytes > MAX_HTTP_BODY_BYTES) {
+        if (bytes > maxBytes) {
           reject(new Error('Request body too large'));
           req.destroy();
           return;
@@ -985,12 +1005,41 @@ class TailscaleRemoteServer {
       return;
     }
 
+    const sessionAttachMatch = pathname.match(
+      /^\/api\/v1\/sessions\/([A-Za-z0-9_-]{2,96})\/attach$/
+    );
+    if (sessionAttachMatch && method === 'POST') {
+      const id = sessionAttachMatch[1];
+      const summary = this._findSessionSummary(id);
+      if (!summary) {
+        this._sendJson(res, 404, { error: 'Session not found' });
+        return;
+      }
+      // Allow up to 36 MiB JSON body for <=25 MiB base64 file/image uploads
+      const body = await this._readJsonBody(req, 36 * 1024 * 1024);
+      const staged = stageSessionAttachment(summary, {
+        fileName: typeof body.fileName === 'string' ? body.fileName : '',
+        dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : '',
+      });
+      if (!staged.ok) {
+        this._sendJson(res, staged.status || 400, { error: staged.error || 'Upload failed' });
+        return;
+      }
+      this._sendJson(res, 200, {
+        ...staged,
+        assetUrl: `/api/v1/sessions/${encodeURIComponent(id)}/asset?path=${encodeURIComponent(
+          staged.filePath
+        )}`,
+      });
+      return;
+    }
+
     const sessionRouteMatch = pathname.match(
-      /^\/api\/v1\/sessions\/([A-Za-z0-9_-]{2,96})\/(transcript|artifact|asset)$/
+      /^\/api\/v1\/sessions\/([A-Za-z0-9_-]{2,96})\/(transcript|studio|artifact|asset)$/
     );
     if (sessionRouteMatch && (method === 'GET' || method === 'HEAD')) {
       const id = sessionRouteMatch[1];
-      const subRoute = sessionRouteMatch[2];
+      const subRoute = sessionRouteMatch[2] === 'studio' ? 'transcript' : sessionRouteMatch[2];
       const summary = this._findSessionSummary(id);
       if (!summary) {
         this._sendJson(res, 404, { error: 'Session not found' });
@@ -1317,6 +1366,7 @@ class TailscaleRemoteServer {
             key: typeof msg.key === 'string' ? msg.key : '',
             submit: msg.submit !== false,
             submitKey: typeof msg.submitKey === 'string' ? msg.submitKey : '',
+            imagePaths: Array.isArray(msg.imagePaths) ? msg.imagePaths : [],
           });
           this._scheduleBurstFrames(id);
         }

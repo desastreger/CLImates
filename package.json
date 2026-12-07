@@ -1,7 +1,7 @@
 {
   "name": "climates",
   "version": "1.0.0",
-  "description": "System-adaptive Linux desktop terminal manager and left-docked widget for parallel AI coding CLIs (built for Antigravity/agy, extensible to Codex/Claude), Needs-Action queue, and multi-pane grid.",
+  "description": "Cross-platform desktop CLI Studio, terminal manager, left-docked widget, and Tailscale mobile companion for parallel AI coding CLIs (Antigravity/agy, Claude Code, OpenAI Codex) on Linux, macOS, and Windows.",
   "main": "src/main.js",
   "bin": {
     "climates": "./bin/climates"
@@ -30,13 +30,19 @@
   },
   "keywords": [
     "climates",
+    "cli-studio",
     "terminal",
     "terminal-manager",
     "multiplexer",
     "linux",
-    "x11",
+    "macos",
+    "windows",
+    "cross-platform",
     "antigravity",
     "agy",
+    "claude-code",
+    "codex",
+    "tailscale",
     "ai-agents",
     "cli",
     "electron",

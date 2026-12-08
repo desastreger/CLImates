@@ -43,6 +43,18 @@
     }
   }
 
+  function getThinkingDisplayPref() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const v = localStorage.getItem('climates_thinking_display');
+        if (v === 'expanded' || v === 'hidden' || v === 'collapsed') return v;
+      }
+    } catch {
+      // ignore
+    }
+    return 'collapsed';
+  }
+
   function formatByteSize(bytes) {
     const n = Number(bytes) || 0;
     if (n <= 0) return '';
@@ -2610,6 +2622,23 @@
     }
     card.appendChild(header);
 
+    const thinkingMode = getThinkingDisplayPref();
+    if (item.thinking && thinkingMode !== 'hidden') {
+      const thinkDetails = document.createElement('details');
+      thinkDetails.className = 'rt-thinking-details';
+      if (thinkingMode === 'expanded') {
+        thinkDetails.open = true;
+      }
+      const thinkSum = document.createElement('summary');
+      thinkSum.className = 'rt-thinking-summary';
+      thinkSum.textContent = '💭 Reasoning';
+      const thinkBody = document.createElement('div');
+      thinkBody.className = 'rt-thinking-body';
+      renderMarkdownInto(thinkBody, item.thinking, ctx);
+      thinkDetails.append(thinkSum, thinkBody);
+      card.appendChild(thinkDetails);
+    }
+
     if (item.text) {
       const prose = document.createElement('div');
       prose.className = 'rt-prose';
@@ -2771,6 +2800,8 @@
     renderSessionTranscript,
     resolvePendingQuestionComposerIntercept,
     computeWriteInLeadPayload,
+    getShowToolsPref,
+    setShowToolsPref,
     openArtifactModal,
     scrollToBottom,
   };

@@ -258,6 +258,11 @@ function loadWorkspaceConfig() {
         windowBounds: parsed.windowBounds || { width: 1440, height: 900 },
         desktopNotifications: parsed.desktopNotifications !== false,
         soundAlerts: Boolean(parsed.soundAlerts),
+        quotaNotifications: parsed.quotaNotifications !== false,
+        userSettings:
+          parsed.userSettings && typeof parsed.userSettings === 'object'
+            ? parsed.userSettings
+            : null,
         remoteEnabled: Boolean(parsed.remoteEnabled),
         remotePort: Math.max(
           1024,
@@ -1031,6 +1036,7 @@ function computeQuotaSignature(snap) {
 
 function dispatchQuotaAlerts(alerts, snap = latestQuotaSnapshot) {
   if (!Array.isArray(alerts) || alerts.length === 0) return;
+  if (workspaceConfig.quotaNotifications === false) return;
   for (const alert of alerts) {
     if (!alert) continue;
     sendToRenderer('quota:alert', { alert, quota: snap });
@@ -1394,6 +1400,8 @@ function registerIpcHandlers() {
       'themePreference',
       'desktopNotifications',
       'soundAlerts',
+      'quotaNotifications',
+      'userSettings',
       'presets',
       'savedTerminals',
       'externalCustomMeta',

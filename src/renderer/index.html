@@ -52,6 +52,13 @@
         📡
       </button>
       <button
+        id="btnRailSettings"
+        class="rail-ctrl-btn"
+        title="Settings &amp; Accessibility (Ctrl+,)"
+      >
+        ⚙
+      </button>
+      <button
         id="btnRailNewTerm"
         class="rail-ctrl-btn"
         title="New Terminal in Dock"
@@ -117,6 +124,13 @@
           title="Tailscale Remote Server (Review &amp; control CLIs from phone/browser)"
         >
           📡
+        </button>
+        <button
+          id="btnDockSettings"
+          class="dock-tool-btn"
+          title="Settings &amp; Accessibility (Ctrl+,)"
+        >
+          ⚙
         </button>
         <button
           id="btnUndockWindow"
@@ -440,6 +454,13 @@
             ◐
           </button>
           <button
+            id="btnSettingsModal"
+            class="toolbar-btn"
+            title="Settings, Color Schemes &amp; Accessibility (Ctrl+,)"
+          >
+            ⚙
+          </button>
+          <button
             id="btnHelpModal"
             class="toolbar-btn"
             title="Keyboard Shortcuts & Status Guide"
@@ -654,6 +675,7 @@
             <li><kbd>Ctrl + Shift + D</kbd> <span>Duplicate active terminal &amp; directory</span></li>
             <li><kbd>Ctrl + Shift + Enter</kbd> <span>Zoom / Maximize active pane</span></li>
             <li><kbd>Alt + Shift + ← / →</kbd> <span>Shuffle active pane left / right</span></li>
+            <li><kbd>Ctrl + ,</kbd> <span>Open <b>Settings &amp; Accessibility</b></span></li>
             <li><kbd>F2</kbd> <span>Rename active terminal</span></li>
           </ul>
         </div>
@@ -688,6 +710,7 @@
   <script src="../../node_modules/@xterm/addon-search/lib/addon-search.js"></script>
   <script src="./rich-transcript.js"></script>
   <script src="./cli-commands.js"></script>
+  <script src="./app-settings.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

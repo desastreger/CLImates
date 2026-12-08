@@ -41,6 +41,7 @@ const STATIC_ASSETS = new Map([
   ['/rich-transcript.css', { file: path.join(__dirname, 'renderer', 'rich-transcript.css'), type: 'text/css; charset=utf-8' }],
   ['/rich-transcript.js', { file: path.join(__dirname, 'renderer', 'rich-transcript.js'), type: 'application/javascript; charset=utf-8' }],
   ['/cli-commands.js', { file: path.join(__dirname, 'renderer', 'cli-commands.js'), type: 'application/javascript; charset=utf-8' }],
+  ['/app-settings.js', { file: path.join(__dirname, 'renderer', 'app-settings.js'), type: 'application/javascript; charset=utf-8' }],
   ['/app.js', { file: path.join(STATIC_WEB_DIR, 'app.js'), type: 'application/javascript; charset=utf-8' }],
   ['/manifest.webmanifest', { file: path.join(STATIC_WEB_DIR, 'manifest.webmanifest'), type: 'application/manifest+json; charset=utf-8' }],
   ['/icon.svg', { file: path.join(ASSETS_DIR, 'icon.svg'), type: 'image/svg+xml' }],

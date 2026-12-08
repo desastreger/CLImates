@@ -122,6 +122,10 @@
     sidebarCollapsed: false,
     desktopNotifications: true,
     soundAlerts: false,
+    quotaNotifications: true,
+    userSettings: null,
+    resolvedAppearance: null,
+    settingsModalCtrl: null,
     presets: [],
     externalCustomMeta: {}, // cwd -> { customTitle, color, note }
     quota: null,
@@ -149,6 +153,7 @@
     railTermsList: document.getElementById('railTermsList'),
     btnRailNewTerm: document.getElementById('btnRailNewTerm'),
     btnRailTailscale: document.getElementById('btnRailTailscale'),
+    btnRailSettings: document.getElementById('btnRailSettings'),
     btnRailFullWindow: document.getElementById('btnRailFullWindow'),
 
     dockHeaderBar: document.getElementById('dockHeaderBar'),
@@ -159,6 +164,7 @@
     btnDockAutoCollapse: document.getElementById('btnDockAutoCollapse'),
     btnUndockWindow: document.getElementById('btnUndockWindow'),
     btnDockTailscale: document.getElementById('btnDockTailscale'),
+    btnDockSettings: document.getElementById('btnDockSettings'),
     btnDockCloseApp: document.getElementById('btnDockCloseApp'),
 
     dockSplitter: document.getElementById('dockSplitter'),
@@ -215,6 +221,7 @@
     btnToggleNotif: document.getElementById('btnToggleNotif'),
     btnToggleSound: document.getElementById('btnToggleSound'),
     btnCycleTheme: document.getElementById('btnCycleTheme'),
+    btnSettingsModal: document.getElementById('btnSettingsModal'),
     btnHelpModal: document.getElementById('btnHelpModal'),
 
     windowTopbar: document.getElementById('windowTopbar'),
@@ -276,6 +283,9 @@
   };
 
   function getActiveXtermTheme() {
+    if (state.resolvedAppearance && state.resolvedAppearance.xtermTheme) {
+      return state.resolvedAppearance.xtermTheme;
+    }
     if (state.themeState && state.themeState.xtermTheme) {
       return state.themeState.xtermTheme;
     }
@@ -285,12 +295,14 @@
   }
 
   function getActiveXtermOptions() {
-    const opts = (state.themeState && state.themeState.xtermOptions) || {};
+    const resolvedOpts = state.resolvedAppearance && state.resolvedAppearance.xtermOptions;
+    const opts = resolvedOpts || (state.themeState && state.themeState.xtermOptions) || {};
     return {
       fontFamily: opts.fontFamily || "'DejaVu Sans Mono', 'Ubuntu Mono', monospace",
       fontSize: opts.fontSize || 13,
       cursorBlink: opts.cursorBlink !== false,
       cursorStyle: opts.cursorStyle || 'block',
+      scrollback: opts.scrollback || 5000,
     };
   }
 
@@ -344,11 +356,29 @@
     if (themeState.middleClickTitlebar) state.middleClickTitlebar = themeState.middleClickTitlebar;
 
     const root = document.documentElement;
-    root.dataset.theme = themeState.mode === 'dark' ? 'dark' : 'light';
     root.dataset.de = themeState.de || 'gtk';
-    if (themeState.cssVars && typeof themeState.cssVars === 'object') {
-      for (const [k, v] of Object.entries(themeState.cssVars)) {
-        root.style.setProperty(k, v);
+    if (window.ClimatesSettings) {
+      if (!state.userSettings) {
+        state.userSettings = window.ClimatesSettings.sanitizeSettings(
+          {
+            themeMode: state.themePreference,
+            desktopNotifications: state.desktopNotifications,
+            soundAlerts: state.soundAlerts,
+            quotaNotifications: state.quotaNotifications,
+          },
+          'desktop'
+        );
+      }
+      state.resolvedAppearance = window.ClimatesSettings.applySettingsToDocument(
+        state.userSettings,
+        { platform: 'desktop', baseThemeState: themeState }
+      );
+    } else {
+      root.dataset.theme = themeState.mode === 'dark' ? 'dark' : 'light';
+      if (themeState.cssVars && typeof themeState.cssVars === 'object') {
+        for (const [k, v] of Object.entries(themeState.cssVars)) {
+          root.style.setProperty(k, v);
+        }
       }
     }
 
@@ -392,6 +422,7 @@
           }
           rec.xterm.options.cursorBlink = xOpts.cursorBlink;
           rec.xterm.options.cursorStyle = xOpts.cursorStyle;
+          if (xOpts.scrollback) rec.xterm.options.scrollback = xOpts.scrollback;
         } catch {
           // ignore
         }
@@ -404,8 +435,8 @@
 
   let audioCtx = null;
 
-  function playAlertChime() {
-    if (!state.soundAlerts) return;
+  function playAlertChime(forcePlay = false) {
+    if (!forcePlay && !state.soundAlerts) return;
     try {
       if (!audioCtx) {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -1148,6 +1179,8 @@
         layoutMode: state.layoutMode,
         desktopNotifications: state.desktopNotifications,
         soundAlerts: state.soundAlerts,
+        quotaNotifications: state.quotaNotifications,
+        userSettings: state.userSettings,
         presets: state.presets,
         savedTerminals,
         externalCustomMeta: state.externalCustomMeta,
@@ -1467,10 +1500,14 @@
             return;
           }
         }
+        const agyDefaultKey =
+          state.userSettings && state.userSettings.agyEnterBehavior === 'return'
+            ? 'Return'
+            : 'alt+m';
         const submitKey = payload.forceReturnKey
           ? 'Return'
           : explicitSubmitKey ||
-            (isAntigravitySession() && !/^[yn]$/i.test(text.trim()) ? 'alt+m' : 'Return');
+            (isAntigravitySession() && !/^[yn]$/i.test(text.trim()) ? agyDefaultKey : 'Return');
         rec._optimisticWorkingUntil = Date.now() + 5500;
         rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
         updateExternalHostContent(rec);
@@ -1649,16 +1686,20 @@
     const isAgy =
       rec.summary &&
       (rec.summary.cliBrand === 'antigravity' || rec.summary.fgCommand === 'agy');
+    const useInstantAgy =
+      !state.userSettings || state.userSettings.agyEnterBehavior !== 'return';
     if (promptInput) {
-      promptInput.placeholder = isAgy
-        ? 'Send prompt or /command… (Enter = Alt+M · 📎 attach/paste · ↑/↓ history)'
-        : 'Send prompt or /command… (Enter sends · 📎 attach/paste · ↑/↓ history)';
+      promptInput.placeholder =
+        isAgy && useInstantAgy
+          ? 'Send prompt or /command… (Enter = Alt+M · 📎 attach/paste · ↑/↓ history)'
+          : 'Send prompt or /command… (Enter sends · 📎 attach/paste · ↑/↓ history)';
     }
     if (submitBtn) {
-      submitBtn.textContent = isAgy ? 'Send ⚡' : 'Send ↵';
-      submitBtn.title = isAgy
-        ? 'Instant Send via Alt+M (Enter) · Ctrl+Enter queues via Return'
-        : 'Send to terminal (Enter)';
+      submitBtn.textContent = isAgy && useInstantAgy ? 'Send ⚡' : 'Send ↵';
+      submitBtn.title =
+        isAgy && useInstantAgy
+          ? 'Instant Send via Alt+M (Enter) · Ctrl+Enter queues via Return'
+          : 'Send to terminal (Enter)';
     }
     if (!feedScroll) return;
 
@@ -1841,8 +1882,10 @@
       } else {
         const savedMeta = (ext.cwd && state.externalCustomMeta[ext.cwd]) || {};
         const seq = state.nextSeq++;
-        // Transcript view is always the default view when opening or selecting a terminal
-        const defaultMode = 'feed';
+        const defaultMode =
+          state.userSettings && state.userSettings.defaultSessionView === 'term'
+            ? 'mirror'
+            : 'feed';
 
         const rec = {
           id: ext.id,
@@ -2143,7 +2186,11 @@
     if (!rec) return;
 
     if (fromSelection && rec.isExternal && typeof rec.applyExtTab === 'function') {
-      rec.applyExtTab('feed');
+      const prefTab =
+        state.userSettings && state.userSettings.defaultSessionView === 'term'
+          ? 'mirror'
+          : 'feed';
+      rec.applyExtTab(prefTab);
     }
 
     if (ensureVisible) {
@@ -3689,6 +3736,7 @@
 
     dom.btnToggleNotif.addEventListener('click', () => {
       state.desktopNotifications = !state.desktopNotifications;
+      if (state.userSettings) state.userSettings.desktopNotifications = state.desktopNotifications;
       dom.btnToggleNotif.classList.toggle('active', state.desktopNotifications);
       dom.btnToggleNotif.textContent = state.desktopNotifications ? '🔔' : '🔕';
       scheduleSaveWorkspace();
@@ -3696,9 +3744,10 @@
 
     dom.btnToggleSound.addEventListener('click', () => {
       state.soundAlerts = !state.soundAlerts;
+      if (state.userSettings) state.userSettings.soundAlerts = state.soundAlerts;
       dom.btnToggleSound.classList.toggle('active', state.soundAlerts);
       dom.btnToggleSound.textContent = state.soundAlerts ? '🔊' : '🔈';
-      if (state.soundAlerts) playAlertChime();
+      if (state.soundAlerts) playAlertChime(true);
       scheduleSaveWorkspace();
     });
 
@@ -3707,8 +3756,26 @@
         const order = ['system', 'light', 'dark'];
         const nextPref = order[(order.indexOf(state.themePreference) + 1) % order.length];
         state.themePreference = nextPref;
+        if (state.userSettings) state.userSettings.themeMode = nextPref;
         const updated = await window.climates.setThemePreference(nextPref);
         if (updated) applySystemTheme(updated);
+        scheduleSaveWorkspace();
+      });
+    }
+
+    const openDesktopSettings = () => {
+      if (state.settingsModalCtrl) state.settingsModalCtrl.open();
+    };
+    if (dom.btnSettingsModal) {
+      dom.btnSettingsModal.addEventListener('click', openDesktopSettings);
+    }
+    if (dom.btnDockSettings) {
+      dom.btnDockSettings.addEventListener('click', openDesktopSettings);
+    }
+    if (dom.btnRailSettings) {
+      dom.btnRailSettings.addEventListener('click', async () => {
+        await window.climates.setWindowMode('dock');
+        openDesktopSettings();
       });
     }
 
@@ -4235,6 +4302,71 @@
     state.isMaximized = Boolean(cfg.isMaximized);
     state.desktopNotifications = cfg.desktopNotifications !== false;
     state.soundAlerts = Boolean(cfg.soundAlerts);
+    state.quotaNotifications = cfg.quotaNotifications !== false;
+    if (window.ClimatesSettings) {
+      const baseToolsPref = window.ClimatesRichTranscript
+        ? window.ClimatesRichTranscript.getShowToolsPref()
+        : true;
+      state.userSettings = window.ClimatesSettings.sanitizeSettings(
+        {
+          showToolsByDefault: baseToolsPref,
+          ...(cfg.userSettings && typeof cfg.userSettings === 'object' ? cfg.userSettings : {}),
+          themeMode:
+            (cfg.userSettings && cfg.userSettings.themeMode) || state.themePreference || 'system',
+          desktopNotifications: state.desktopNotifications,
+          soundAlerts: state.soundAlerts,
+          quotaNotifications: state.quotaNotifications,
+        },
+        'desktop'
+      );
+      if (initialTheme) {
+        applySystemTheme(initialTheme);
+      } else {
+        state.resolvedAppearance = window.ClimatesSettings.applySettingsToDocument(
+          state.userSettings,
+          { platform: 'desktop' }
+        );
+      }
+      state.settingsModalCtrl = window.ClimatesSettings.mountSettingsModal({
+        platform: 'desktop',
+        getSettings: () => state.userSettings,
+        onTestSound: () => playAlertChime(true),
+        onUpdateSettings: async (nextSettings, patch = {}) => {
+          state.userSettings = nextSettings;
+          state.desktopNotifications = nextSettings.desktopNotifications;
+          state.soundAlerts = nextSettings.soundAlerts;
+          state.quotaNotifications = nextSettings.quotaNotifications;
+          dom.btnToggleNotif.classList.toggle('active', state.desktopNotifications);
+          dom.btnToggleNotif.textContent = state.desktopNotifications ? '🔔' : '🔕';
+          dom.btnToggleSound.classList.toggle('active', state.soundAlerts);
+          dom.btnToggleSound.textContent = state.soundAlerts ? '🔊' : '🔈';
+
+          if ('themeMode' in patch && nextSettings.themeMode !== state.themePreference) {
+            state.themePreference = nextSettings.themeMode;
+            const updated = await window.climates.setThemePreference(nextSettings.themeMode);
+            if (updated) {
+              applySystemTheme(updated);
+            }
+          } else if (state.themeState) {
+            applySystemTheme(state.themeState);
+          } else {
+            state.resolvedAppearance = window.ClimatesSettings.applySettingsToDocument(
+              state.userSettings,
+              { platform: 'desktop' }
+            );
+          }
+
+          for (const rec of state.terminals.values()) {
+            if (rec.isExternal) {
+              rec._lastFeedSig = '';
+              updateExternalHostContent(rec);
+            }
+          }
+          setTimeout(fitAllVisible, 40);
+          scheduleSaveWorkspace();
+        },
+      });
+    }
     state.presets = Array.isArray(cfg.presets) ? cfg.presets : [];
     state.externalCustomMeta =
       cfg.externalCustomMeta && typeof cfg.externalCustomMeta === 'object'

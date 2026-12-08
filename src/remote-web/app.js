@@ -84,6 +84,9 @@
     fitAddon: null,
     activeXtermSessionId: null,
     studioCtrl: null,
+    settings: null,
+    resolvedAppearance: null,
+    settingsModalCtrl: null,
   };
 
   const dom = {
@@ -97,6 +100,7 @@
     connBadge: document.getElementById('connBadge'),
     hostSubtitle: document.getElementById('hostSubtitle'),
     btnThemeToggle: document.getElementById('btnThemeToggle'),
+    btnSettingsModal: document.getElementById('btnSettingsModal'),
     btnOpenNewModal: document.getElementById('btnOpenNewModal'),
 
     rosterAttentionBar: document.getElementById('rosterAttentionBar'),
@@ -139,6 +143,7 @@
 
     btnSessionMenu: document.getElementById('btnSessionMenu'),
     sessionDropdown: document.getElementById('sessionDropdown'),
+    menuSettings: document.getElementById('menuSettings'),
     menuFitPty: document.getElementById('menuFitPty'),
     menuRename: document.getElementById('menuRename'),
     menuCtrlC: document.getElementById('menuCtrlC'),
@@ -243,14 +248,108 @@
     return false;
   }
 
-  function applyTheme(nextTheme) {
-    state.theme = nextTheme === 'light' ? 'light' : 'dark';
-    localStorage.setItem('climates_remote_theme', state.theme);
-    document.documentElement.dataset.theme = state.theme;
-    dom.btnThemeToggle.textContent = state.theme === 'light' ? '☀' : '☾';
-    if (state.xterm) {
-      state.xterm.options.theme = state.theme === 'light' ? XTERM_LIGHT : XTERM_DARK;
+  function loadSavedRemoteSettings() {
+    let raw = {};
+    try {
+      const stored = localStorage.getItem('climates_remote_settings');
+      if (stored) {
+        raw = JSON.parse(stored) || {};
+      } else {
+        // Migrate legacy keys on first load
+        const legacyTheme = localStorage.getItem('climates_remote_theme');
+        if (legacyTheme === 'light' || legacyTheme === 'dark') {
+          raw.themeMode = legacyTheme;
+        }
+        if (localStorage.getItem('climates_fit_pty') === 'false') {
+          raw.fitRemotePty = false;
+        }
+      }
+      if (
+        !('showToolsByDefault' in raw) &&
+        window.ClimatesRichTranscript &&
+        typeof window.ClimatesRichTranscript.getShowToolsPref === 'function'
+      ) {
+        raw.showToolsByDefault = window.ClimatesRichTranscript.getShowToolsPref();
+      }
+    } catch {
+      raw = {};
     }
+    return window.ClimatesSettings
+      ? window.ClimatesSettings.sanitizeSettings(raw, 'remote')
+      : {
+          themeMode: state.theme || 'dark',
+          fitRemotePty: state.fitPtyToScreen,
+          agyEnterBehavior: 'instant',
+          defaultSessionView: 'feed',
+          hapticFeedback: true,
+          desktopNotifications: true,
+        };
+  }
+
+  function applyRemoteSettings(nextSettings, { persist = true } = {}) {
+    state.settings = window.ClimatesSettings
+      ? window.ClimatesSettings.sanitizeSettings(nextSettings, 'remote')
+      : nextSettings;
+    state.fitPtyToScreen = state.settings.fitRemotePty !== false;
+
+    if (persist) {
+      try {
+        localStorage.setItem('climates_remote_settings', JSON.stringify(state.settings));
+        localStorage.setItem('climates_fit_pty', String(state.fitPtyToScreen));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+
+    if (window.ClimatesSettings) {
+      state.resolvedAppearance = window.ClimatesSettings.applySettingsToDocument(state.settings, {
+        platform: 'remote',
+      });
+      state.theme = state.resolvedAppearance.effectiveMode;
+      localStorage.setItem('climates_remote_theme', state.theme);
+    } else {
+      state.theme = state.settings.themeMode === 'light' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = state.theme;
+    }
+
+    if (dom.btnThemeToggle) {
+      const tm = state.settings.themeMode || 'system';
+      dom.btnThemeToggle.textContent = tm === 'light' ? '☀' : tm === 'dark' ? '☾' : '◐';
+    }
+
+    if (state.xterm) {
+      const resolvedTheme =
+        (state.resolvedAppearance && state.resolvedAppearance.xtermTheme) ||
+        (state.theme === 'light' ? XTERM_LIGHT : XTERM_DARK);
+      const xOpts = (state.resolvedAppearance && state.resolvedAppearance.xtermOptions) || {};
+      let needsFit = false;
+      state.xterm.options.theme = resolvedTheme;
+      if (xOpts.fontFamily && state.xterm.options.fontFamily !== xOpts.fontFamily) {
+        state.xterm.options.fontFamily = xOpts.fontFamily;
+        needsFit = true;
+      }
+      if (xOpts.fontSize && state.xterm.options.fontSize !== xOpts.fontSize) {
+        state.xterm.options.fontSize = xOpts.fontSize;
+        needsFit = true;
+      }
+      if (typeof xOpts.cursorBlink === 'boolean') {
+        state.xterm.options.cursorBlink = xOpts.cursorBlink;
+      }
+      if (xOpts.cursorStyle) {
+        state.xterm.options.cursorStyle = xOpts.cursorStyle;
+      }
+      if (xOpts.scrollback) {
+        state.xterm.options.scrollback = xOpts.scrollback;
+      }
+      if (needsFit || state.fitPtyToScreen) {
+        requestAnimationFrame(() => fitXtermIfNeeded());
+      }
+    }
+  }
+
+  function applyTheme(nextTheme) {
+    const cur = state.settings || loadSavedRemoteSettings();
+    applyRemoteSettings({ ...cur, themeMode: nextTheme }, { persist: true });
   }
 
   function setMobileView(view) {
@@ -265,13 +364,19 @@
 
   function ensureXtermInstance() {
     if (state.xterm) return;
+    const xOpts = (state.resolvedAppearance && state.resolvedAppearance.xtermOptions) || {};
+    const resolvedTheme =
+      (state.resolvedAppearance && state.resolvedAppearance.xtermTheme) ||
+      (state.theme === 'light' ? XTERM_LIGHT : XTERM_DARK);
     const xterm = new window.Terminal({
-      cursorBlink: true,
-      fontSize: window.innerWidth < 600 ? 12.5 : 13.5,
-      fontFamily: "'JetBrains Mono', 'DejaVu Sans Mono', 'Ubuntu Mono', monospace",
-      scrollback: 4000,
+      cursorBlink: xOpts.cursorBlink !== false,
+      cursorStyle: xOpts.cursorStyle || 'block',
+      fontSize: xOpts.fontSize || (window.innerWidth < 600 ? 12.5 : 13.5),
+      fontFamily:
+        xOpts.fontFamily || "'JetBrains Mono', 'DejaVu Sans Mono', 'Ubuntu Mono', monospace",
+      scrollback: xOpts.scrollback || 5000,
       convertEol: false,
-      theme: state.theme === 'light' ? XTERM_LIGHT : XTERM_DARK,
+      theme: resolvedTheme,
       allowProposedApi: true,
     });
 
@@ -806,18 +911,21 @@
 
     const mode = getEffectiveViewMode(rec);
     const isAgy = Boolean(s.cliBrand === 'antigravity' || s.fgCommand === 'agy');
+    const useInstantAgy = !state.settings || state.settings.agyEnterBehavior !== 'return';
     if (dom.feedComposerInput) {
-      dom.feedComposerInput.placeholder = isAgy
-        ? 'Send prompt or /command… (Enter = Alt+M · 📎 attach · ↑/↓ history)'
-        : 'Send prompt or /command… (Enter sends · 📎 attach · ↑/↓ history)';
+      dom.feedComposerInput.placeholder =
+        isAgy && useInstantAgy
+          ? 'Send prompt or /command… (Enter = Alt+M · 📎 attach · ↑/↓ history)'
+          : 'Send prompt or /command… (Enter sends · 📎 attach · ↑/↓ history)';
     }
     const sendBtn =
       dom.feedComposerForm && dom.feedComposerForm.querySelector('.composer-send-btn');
     if (sendBtn) {
-      sendBtn.textContent = isAgy ? 'Send ⚡' : 'Send ↵';
-      sendBtn.title = isAgy
-        ? 'Instant Send via Alt+M (Enter) · Ctrl+Enter queues'
-        : 'Send (Enter)';
+      sendBtn.textContent = isAgy && useInstantAgy ? 'Send ⚡' : 'Send ↵';
+      sendBtn.title =
+        isAgy && useInstantAgy
+          ? 'Instant Send via Alt+M (Enter) · Ctrl+Enter queues'
+          : 'Send (Enter)';
     }
     dom.tabViewFeed.classList.toggle('active', mode === 'feed');
     dom.tabViewTerm.classList.toggle('active', mode === 'term');
@@ -1025,7 +1133,9 @@
     if (!rec) return;
     state.selectedId = id;
     if (!preserveViewMode) {
-      state.viewModeBySession.set(id, 'feed');
+      const defaultView =
+        state.settings && state.settings.defaultSessionView === 'term' ? 'term' : 'feed';
+      state.viewModeBySession.set(id, defaultView);
     }
 
     if (switchMobileToSession) {
@@ -1086,11 +1196,13 @@
     if (!rec) return;
     const s = rec.summary || {};
     const isAgy = Boolean(s.cliBrand === 'antigravity' || s.fgCommand === 'agy');
+    const agyDefaultKey =
+      state.settings && state.settings.agyEnterBehavior === 'return' ? 'Return' : 'alt+m';
     const resolvedSubmitKey =
       submitKey === 'Return' || submitKey === 'alt+m'
         ? submitKey
         : isAgy && String(text || '').trim() && !/^[yn]$/i.test(String(text || '').trim())
-          ? 'alt+m'
+          ? agyDefaultKey
           : 'Return';
     const safeRepeat = Math.max(1, Math.min(12, Number(repeatCount) || 1));
 
@@ -1433,7 +1545,10 @@
         }
         if (msg.alert && msg.alert.body) {
           showRemoteQuotaToast(msg.alert);
-          if (navigator.vibrate) {
+          if (
+            navigator.vibrate &&
+            (!state.settings || state.settings.hapticFeedback !== false)
+          ) {
             try {
               navigator.vibrate(70);
             } catch {
@@ -1441,6 +1556,7 @@
             }
           }
           if (
+            (!state.settings || state.settings.desktopNotifications !== false) &&
             typeof Notification !== 'undefined' &&
             Notification.permission === 'granted' &&
             document.hidden
@@ -1458,9 +1574,28 @@
       }
 
       case 'attention:alert': {
-        if (msg.alert && navigator.vibrate) {
+        if (
+          msg.alert &&
+          navigator.vibrate &&
+          (!state.settings || state.settings.hapticFeedback !== false)
+        ) {
           try {
             navigator.vibrate(80);
+          } catch {
+            // ignore
+          }
+        }
+        if (
+          msg.alert &&
+          (!state.settings || state.settings.desktopNotifications !== false) &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted' &&
+          document.hidden
+        ) {
+          try {
+            new Notification(`CLImates · ${msg.alert.title || 'CLI'} Needs Action`, {
+              body: msg.alert.reason || msg.alert.lastLine || 'Waiting for your input',
+            });
           } catch {
             // ignore
           }
@@ -1491,7 +1626,31 @@
   }
 
   function wireEvents() {
-    applyTheme(state.theme);
+    applyRemoteSettings(loadSavedRemoteSettings(), { persist: false });
+
+    if (window.ClimatesSettings) {
+      state.settingsModalCtrl = window.ClimatesSettings.mountSettingsModal({
+        platform: 'remote',
+        getSettings: () => state.settings,
+        onUpdateSettings: (nextSettings) => {
+          applyRemoteSettings(nextSettings, { persist: true });
+          dom.feedScroll.dataset.sig = '';
+          renderSelectedSession();
+        },
+      });
+    }
+
+    if (window.matchMedia) {
+      try {
+        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+          if (state.settings && state.settings.themeMode === 'system') {
+            applyRemoteSettings(state.settings, { persist: false });
+          }
+        });
+      } catch {
+        // ignore older browsers
+      }
+    }
 
     dom.authForm.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1511,8 +1670,22 @@
     });
 
     dom.btnThemeToggle.addEventListener('click', () => {
-      applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+      const order = ['system', 'light', 'dark'];
+      const curMode = (state.settings && state.settings.themeMode) || 'dark';
+      const nextMode = order[(order.indexOf(curMode) + 1) % order.length];
+      applyTheme(nextMode);
     });
+
+    const openRemoteSettings = () => {
+      dom.sessionDropdown.classList.add('hidden');
+      if (state.settingsModalCtrl) state.settingsModalCtrl.open();
+    };
+    if (dom.btnSettingsModal) {
+      dom.btnSettingsModal.addEventListener('click', openRemoteSettings);
+    }
+    if (dom.menuSettings) {
+      dom.menuSettings.addEventListener('click', openRemoteSettings);
+    }
 
     dom.btnJumpNextRoster.addEventListener('click', jumpToNextAttention);
     dom.btnNextAttentionTop.addEventListener('click', jumpToNextAttention);
@@ -1599,7 +1772,11 @@
 
     dom.menuFitPty.addEventListener('click', () => {
       state.fitPtyToScreen = !state.fitPtyToScreen;
-      localStorage.setItem('climates_fit_pty', String(state.fitPtyToScreen));
+      if (state.settings) {
+        applyRemoteSettings({ ...state.settings, fitRemotePty: state.fitPtyToScreen }, { persist: true });
+      } else {
+        localStorage.setItem('climates_fit_pty', String(state.fitPtyToScreen));
+      }
       dom.sessionDropdown.classList.add('hidden');
       renderSelectedSession();
       if (state.fitPtyToScreen) fitXtermIfNeeded();

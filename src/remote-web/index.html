@@ -64,6 +64,7 @@
         </div>
         <div class="roster-header-actions">
           <button id="btnThemeToggle" class="icon-btn" type="button" title="Toggle Dark / Light theme">◐</button>
+          <button id="btnSettingsModal" class="icon-btn" type="button" title="Settings, Color Schemes &amp; Accessibility (Ctrl+,)">⚙</button>
           <button id="btnOpenNewModal" class="btn-primary-sm" type="button" title="Launch new CLI or shell">+ New</button>
         </div>
       </header>
@@ -167,6 +168,7 @@
               <div class="menu-anchor">
                 <button id="btnSessionMenu" class="icon-btn" type="button" title="Session options">⋯</button>
                 <div id="sessionDropdown" class="dropdown-menu hidden">
+                  <button id="menuSettings" class="dropdown-item" type="button">⚙ Settings &amp; Accessibility</button>
                   <button id="menuFitPty" class="dropdown-item" type="button">⇄ Fit PTY to My Screen: ON</button>
                   <button id="menuRename" class="dropdown-item" type="button">✎ Rename Session</button>
                   <button id="menuCtrlC" class="dropdown-item" type="button">⏹ Send Ctrl+C (SIGINT)</button>
@@ -298,6 +300,7 @@
   <script src="/vendor/xterm/addon-web-links.js"></script>
   <script src="/rich-transcript.js"></script>
   <script src="/cli-commands.js"></script>
+  <script src="/app-settings.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

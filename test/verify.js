@@ -22,6 +22,7 @@ const {
 } = require('../src/cli-intelligence');
 const RichTranscript = require('../src/renderer/rich-transcript');
 const CliCommands = require('../src/renderer/cli-commands');
+const AppSettings = require('../src/renderer/app-settings');
 const { resolveSystemThemeState, parseWindowControls } = require('../src/system-theme');
 const {
   getPaths: getQuotaPaths,
@@ -1826,6 +1827,13 @@ async function testStudioCommandsAttachmentsAndCrossPlatform() {
       assert.strictEqual(cliCmdJs.statusCode, 200);
       assert(cliCmdJs.raw.includes('mountStudioComposerController'));
 
+      const appSettingsJs = await httpJsonRequest({
+        port: started.port,
+        reqPath: '/app-settings.js',
+      });
+      assert.strictEqual(appSettingsJs.statusCode, 200);
+      assert(appSettingsJs.raw.includes('mountSettingsModal'));
+
       const attachRes = await httpJsonRequest({
         port: started.port,
         method: 'POST',
@@ -1867,6 +1875,81 @@ async function testStudioCommandsAttachmentsAndCrossPlatform() {
   console.log('   ✓ Studio /commands, attachments, tool-retry error hiding & cross-platform adapters passed');
 }
 
+async function testSettingsAndAccessibilitySuite() {
+  console.log('2i. Testing unified Settings, Color Schemes, Font Scaling, & Colorblind Accessibility...');
+
+  // 1. Sanitization & bounds clamping
+  const clamped = AppSettings.sanitizeSettings(
+    {
+      themeMode: 'invalid-mode',
+      colorScheme: 'bogus-scheme',
+      uiFontSize: 99,
+      termFontSize: 3,
+      colorblindMode: 'red-green',
+      dyslexiaSpacing: true,
+      reduceMotion: true,
+      agyEnterBehavior: 'return',
+    },
+    'desktop'
+  );
+  assert.strictEqual(clamped.themeMode, 'system');
+  assert.strictEqual(clamped.colorScheme, 'default');
+  assert.strictEqual(clamped.uiFontSize, 20);
+  assert.strictEqual(clamped.termFontSize, 10);
+  assert.strictEqual(clamped.colorblindMode, 'red-green');
+  assert.strictEqual(clamped.dyslexiaSpacing, true);
+  assert.strictEqual(clamped.reduceMotion, true);
+  assert.strictEqual(clamped.agyEnterBehavior, 'return');
+
+  // 2. OLED Midnight dark-locked scheme + custom accent
+  const oledResolved = AppSettings.computeResolvedAppearance(
+    {
+      themeMode: 'light', // OLED locks to dark
+      colorScheme: 'oled',
+      accentColor: 'violet',
+      uiFontSize: 16,
+      termFontSize: 15,
+      cursorStyle: 'bar',
+      cursorBlink: false,
+    },
+    { platform: 'remote' }
+  );
+  assert.strictEqual(oledResolved.effectiveMode, 'dark');
+  assert.strictEqual(oledResolved.cssVars['--bg-app'], '#000000');
+  assert.strictEqual(oledResolved.cssVars['--accent'], '#a78bfa');
+  assert.strictEqual(oledResolved.cssVars['--ui-font-size'], '16px');
+  assert.strictEqual(oledResolved.xtermTheme.background, '#000000');
+  assert.strictEqual(oledResolved.xtermTheme.cursor, '#a78bfa');
+  assert.strictEqual(oledResolved.xtermOptions.fontSize, 15);
+  assert.strictEqual(oledResolved.xtermOptions.cursorStyle, 'bar');
+  assert.strictEqual(oledResolved.xtermOptions.cursorBlink, false);
+
+  // 3. Dual-variant scheme (Solarized Dark vs Light)
+  const solDark = AppSettings.computeResolvedAppearance({
+    themeMode: 'dark',
+    colorScheme: 'solarized',
+  });
+  const solLight = AppSettings.computeResolvedAppearance({
+    themeMode: 'light',
+    colorScheme: 'solarized',
+  });
+  assert.strictEqual(solDark.cssVars['--bg-pane'], '#002b36');
+  assert.strictEqual(solLight.cssVars['--bg-pane'], '#fdf6e3');
+
+  // 4. Colorblind-safe Okabe-Ito semantic palette + Dyslexia font preset
+  const cbResolved = AppSettings.computeResolvedAppearance({
+    themeMode: 'light',
+    colorblindMode: 'red-green',
+    fontPreset: 'dyslexia',
+  });
+  assert.strictEqual(cbResolved.cssVars['--status-ok'], '#0072b2');
+  assert.strictEqual(cbResolved.cssVars['--rt-ok'], '#0072b2');
+  assert.strictEqual(cbResolved.cssVars['--status-err'], '#b83280');
+  assert(cbResolved.cssVars['--font-sans'].includes('OpenDyslexic'));
+
+  console.log('   ✓ Settings, Color Schemes, Font Scaling, & Colorblind Accessibility passed');
+}
+
 async function testElectronSmoke() {
   console.log('3. Testing full Electron desktop app boot & DOM rendering...');
   const electronBin = path.join(__dirname, '..', 'node_modules', '.bin', 'electron');
@@ -1892,6 +1975,7 @@ async function testElectronSmoke() {
     await testTailscaleRemoteAddOn();
     await testRichTranscriptArtifactsAndSecurity();
     await testStudioCommandsAttachmentsAndCrossPlatform();
+    await testSettingsAndAccessibilitySuite();
     await testElectronSmoke();
     console.log('\nALL VERIFICATION CHECKS PASSED!');
     process.exit(0);

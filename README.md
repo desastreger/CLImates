@@ -77,8 +77,13 @@ Switch anytime with one click or shortcut:
 - **Left-Docked Screen Widget (`climates --dock-left`)**: Snaps flush to your monitor's left edge (reserving desktop workarea via X11 EWMH Struts on Linux or floating always-on-top on macOS/Windows).
 - **Slim `58px` Left Edge Rail (`Ctrl + Shift + [` / `climates --rail`)**: Minimal vertical strip with CLI icons, quota meter, and pulsing **Needs Action** indicators.
 
-### 5. Native OS Theme, Font, & Window Control Adaptation
-- Adapts automatically to **Linux** (GTK3 `StyleContext` / KDE `kdeglobals` colors, `fc-match` fonts, WM button order), **macOS** (`macOS Aqua`, left traffic-light controls, SF Pro / SF Mono, system dark/light & accent color), and **Windows** (`Windows Fluent`, right controls, Segoe UI Variable / Cascadia Mono, system accent color).
+### 5. Native OS Theme Adaptation, Color Schemes, & Accessibility (`⚙ Settings`)
+- Adapts automatically by default to **Linux** (GTK3 `StyleContext` / KDE `kdeglobals` colors, `fc-match` fonts, WM button order), **macOS** (`macOS Aqua`, left traffic-light controls, SF Pro / SF Mono), and **Windows** (`Windows Fluent`, right controls, Segoe UI Variable / Cascadia Mono).
+- Open **`⚙ Settings & Accessibility`** (`Ctrl + ,` on Desktop, or **`⚙`** on Tailscale Mobile/Web) for live-preview customization across devices:
+  - **8 Color Schemes & Accents**: `System / Default`, `OLED Midnight` (true black), `Nord Frost`, `Solarized` (Dark & Light), `Catppuccin` (Mocha & Latte), `Dracula`, `Gruvbox` (Dark & Light), and `High Contrast (AAA)`, each with matching 16-color `xterm.js` ANSI palettes and custom accent overrides.
+  - **Typography & Density**: Independent Studio UI (`11px–20px`) and Terminal PTY (`10px–22px`) font size steppers, font presets (`System`, `Modern Sans & JetBrains Mono`, `Monospace Everywhere`, `Dyslexia-Friendly`), `Compact / Comfortable / Spacious` density, cursor shape/blink, and scrollback size.
+  - **Colorblind & Accessibility Options**: Okabe-Ito **Deuteranopia / Protanopia Safe** (Blue · Orange · Magenta), **Tritanopia Safe** (Teal · Coral · Ruby), and **Monochrome + Pattern Shapes** semantic palettes across status badges, quota meters, diffs, and question cards, plus shape/border reinforcement, high-contrast focus rings, reduced motion, and dyslexia-friendly reading spacing.
+  - **Studio & Alert Preferences**: Toggle Antigravity `Enter` behavior (`Instant Alt+M` vs `Standard Return`), default view (`✦ Studio` vs `📺 Terminal`), `💭 Reasoning` blocks (`Collapsed / Expanded / Hidden`), default `⚙ Tools` visibility, notifications, alert chime test, and mobile haptics.
 
 ### 6. Tailscale Remote Add-On (Mobile Web / PWA & Android-Ready API)
 
@@ -146,6 +151,7 @@ Installs `~/.local/bin/climates` + `~/.local/share/applications/climates.desktop
 | `Ctrl + Shift + T` | Launch new dedicated OS terminal in active directory |
 | `Ctrl + Shift + Enter` | Maximize / Restore active pane |
 | `Alt + Shift + ← / →` | Reorder active pane left / right |
+| `Ctrl + ,` | Open **Settings, Color Schemes & Accessibility** |
 | `F2` | Rename active terminal |
 
 ---

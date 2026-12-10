@@ -1622,7 +1622,16 @@
     grid.className = 'rt-turn-attachments';
 
     for (const att of attachments) {
-      if (att.kind === 'image') {
+      if (att.kind === 'image' && att.previewUrl) {
+        const fig = document.createElement('figure');
+        fig.className = 'rt-img-card is-attachment';
+        const img = document.createElement('img');
+        img.className = 'rt-img-el';
+        img.src = att.previewUrl;
+        img.alt = att.name || 'attachment';
+        fig.appendChild(img);
+        grid.appendChild(fig);
+      } else if (att.kind === 'image') {
         const fig = buildImageFigureDom(att.name, att.path, ctx);
         fig.classList.add('is-attachment');
         grid.appendChild(fig);
@@ -2585,12 +2594,147 @@
     label.className = 'rt-working-label';
     label.textContent = isThinking ? 'Thinking' : 'Working';
 
-    const sub = document.createElement('span');
-    sub.className = 'rt-working-sub';
-    sub.textContent = 'work in progress…';
-
-    row.append(dots, label, sub);
+    row.append(dots, label);
     return row;
+  }
+
+  function normalizePendingPromptText(raw) {
+    const s = String(raw || '').replace(/\r\n/g, '\n').trim();
+    if (!s) return '';
+    // Strip leading @path / @"path" attachment mention lines added by Studio composer
+    const withoutMentions = s.replace(/^(?:@(?:"[^"]+"|\S+)\s*)+\n?/, '');
+    return (withoutMentions || s).replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  function isNonTurnUtilitySlashCommand(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed.startsWith('/')) return false;
+    return /^\/(compact|clear|new|usage|cost|help|status|doctor|memory|diff|approval|init)\b/i.test(
+      trimmed
+    );
+  }
+
+  function createPendingSendEntry({
+    text = '',
+    rawUserText = '',
+    attachments = [],
+    feedItems = [],
+    summary = null,
+  } = {}) {
+    const displayUserText = String(rawUserText || text || '').trim();
+    const attList = Array.isArray(attachments) ? attachments : [];
+    if (!displayUserText && attList.length === 0) return null;
+    if (attList.length === 0 && isNonTurnUtilitySlashCommand(displayUserText)) return null;
+
+    const list = Array.isArray(feedItems) ? feedItems : [];
+    let baseUserCount = 0;
+    for (const item of list) {
+      if (item && item.kind === 'user') baseUserCount += 1;
+    }
+
+    return {
+      id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      kind: 'user',
+      label: 'You',
+      pendingState: 'sending',
+      text: displayUserText,
+      submittedText: String(text || '').trim(),
+      normSig: normalizePendingPromptText(displayUserText || text),
+      attachments: attList.length > 0 ? attList : undefined,
+      createdAt: Date.now(),
+      transportDoneAt: 0,
+      baseUserCount,
+      baseFeedTotalCount:
+        (summary && Number(summary.feedTotalCount)) || list.length,
+      baseStepCursor: (summary && Number(summary.stepCursor)) || 0,
+    };
+  }
+
+  function reconcilePendingMessages(pendingList, feedItems = [], summary = null) {
+    if (!Array.isArray(pendingList) || pendingList.length === 0) return [];
+    const now = Date.now();
+    const s = summary || {};
+    const isAiSession = Boolean(s.cliBrand);
+    const list = Array.isArray(feedItems) ? feedItems : [];
+    const userItems = [];
+    for (const item of list) {
+      if (item && item.kind === 'user') userItems.push(item);
+    }
+    const curFeedTotal = Number(s.feedTotalCount) || list.length;
+    const maxTtlMs = s.isMidTurn ? 180000 : 45000;
+    const consumedRealIndices = new Set();
+
+    const kept = [];
+    for (const entry of pendingList) {
+      if (!entry || now - (entry.createdAt || 0) > maxTtlMs) {
+        continue;
+      }
+      // Plain non-AI shells don't emit structured user cards in transcript JSONL
+      if (!isAiSession && list.length === 0) {
+        if (entry.transportDoneAt && now - entry.transportDoneAt >= 900) {
+          continue;
+        }
+        kept.push(entry);
+        continue;
+      }
+
+      const startIdx = Math.max(
+        0,
+        Math.min(userItems.length, Number(entry.baseUserCount) || 0)
+      );
+      let matchedReal = false;
+
+      // 1. Check any user turns added after `baseUserCount`
+      for (let ui = startIdx; ui < userItems.length; ui++) {
+        if (consumedRealIndices.has(ui)) continue;
+        const realItem = userItems[ui];
+        const realNorm = normalizePendingPromptText(realItem && realItem.text);
+        if (
+          (entry.normSig &&
+            realNorm &&
+            (realNorm === entry.normSig ||
+              (entry.normSig.length >= 6 &&
+                (realNorm.includes(entry.normSig) || entry.normSig.includes(realNorm))))) ||
+          (!entry.normSig &&
+            Array.isArray(entry.attachments) &&
+            entry.attachments.length > 0 &&
+            Array.isArray(realItem && realItem.attachments) &&
+            realItem.attachments.length > 0)
+        ) {
+          consumedRealIndices.add(ui);
+          matchedReal = true;
+          break;
+        }
+      }
+
+      // 2. If a slash prompt (e.g. `/plan ...` or `/goal ...`) expanded into a skill prompt,
+      // clear once a new user turn appeared in the transcript after submission.
+      if (!matchedReal && userItems.length > startIdx) {
+        for (let ui = startIdx; ui < userItems.length; ui++) {
+          if (!consumedRealIndices.has(ui)) {
+            consumedRealIndices.add(ui);
+            matchedReal = true;
+            break;
+          }
+        }
+      }
+
+      // 3. Sliding window fallback if `feedItems` hit `maxFeedItems` cap while `feedTotalCount` grew
+      if (!matchedReal && curFeedTotal > (entry.baseFeedTotalCount || 0) && userItems.length > 0) {
+        const tailUser = userItems[userItems.length - 1];
+        const tailNorm = normalizePendingPromptText(tailUser && tailUser.text);
+        if (entry.normSig && tailNorm && tailNorm === entry.normSig) {
+          matchedReal = true;
+        }
+      }
+
+      if (!matchedReal) {
+        kept.push(entry);
+      }
+    }
+
+    pendingList.splice(0, pendingList.length, ...kept);
+    return kept;
   }
 
   function buildFeedTurnCardDom(item, ctx) {
@@ -2598,8 +2742,9 @@
       return buildCompactionCardDom(item, ctx);
     }
     const kind = item.kind || 'assistant';
+    const isPendingSend = item.pendingState === 'sending';
     const card = document.createElement('article');
-    card.className = `rt-turn-card kind-${kind}`;
+    card.className = `rt-turn-card kind-${kind}${isPendingSend ? ' is-pending-send' : ''}`;
 
     const header = document.createElement('div');
     header.className = 'rt-turn-head';
@@ -2609,7 +2754,18 @@
     role.textContent = item.label || kind;
     header.appendChild(role);
 
-    if (item.text && item.text.length > 80) {
+    if (isPendingSend) {
+      const sendBadge = document.createElement('span');
+      sendBadge.className = 'rt-turn-sending-badge';
+      sendBadge.setAttribute('aria-live', 'polite');
+      const dot = document.createElement('span');
+      dot.className = 'rt-sending-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      const txt = document.createElement('span');
+      txt.textContent = 'Sending…';
+      sendBadge.append(dot, txt);
+      header.appendChild(sendBadge);
+    } else if (item.text && item.text.length > 80) {
       const copyTurnBtn = document.createElement('button');
       copyTurnBtn.type = 'button';
       copyTurnBtn.className = 'rt-turn-copy-btn';
@@ -2744,10 +2900,17 @@
         (summary.status === 'running' && summary.category !== 'server')
     );
 
-    // 3. Full Untruncated Conversation Feed
-    if (feedItems.length > 0) {
+    const activePending = Array.isArray(opts.pendingMessages)
+      ? reconcilePendingMessages(opts.pendingMessages, feedItems, summary)
+      : [];
+
+    // 3. Full Untruncated Conversation Feed + Pending Outbound ("Sending…") Bubbles
+    if (feedItems.length > 0 || activePending.length > 0) {
       for (const item of feedItems) {
         containerEl.appendChild(buildFeedTurnCardDom(item, ctx));
+      }
+      for (const pItem of activePending) {
+        containerEl.appendChild(buildFeedTurnCardDom(pItem, ctx));
       }
       if (isWorking) {
         containerEl.appendChild(buildLiveWorkingIndicatorDom(summary));
@@ -2798,6 +2961,8 @@
     tokenizeInline,
     renderMarkdownInto,
     renderSessionTranscript,
+    createPendingSendEntry,
+    reconcilePendingMessages,
     resolvePendingQuestionComposerIntercept,
     computeWriteInLeadPayload,
     getShowToolsPref,

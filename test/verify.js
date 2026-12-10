@@ -23,6 +23,7 @@ const {
 const RichTranscript = require('../src/renderer/rich-transcript');
 const CliCommands = require('../src/renderer/cli-commands');
 const AppSettings = require('../src/renderer/app-settings');
+const ModelCatalog = require('../src/model-catalog');
 const { resolveSystemThemeState, parseWindowControls } = require('../src/system-theme');
 const {
   getPaths: getQuotaPaths,
@@ -1950,6 +1951,222 @@ async function testSettingsAndAccessibilitySuite() {
   console.log('   ✓ Settings, Color Schemes, Font Scaling, & Colorblind Accessibility passed');
 }
 
+async function testAntigravityModelSelectionAndPendingSend() {
+  console.log('2i. Testing Antigravity Model & Effort Catalog, Switching, Pending Sending, & Compact Thinking...');
+
+  // 1. Spinner + ANSI carriage-return stripping in `agy models` parser
+  const sampleAgyStdout = [
+    '\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high             Gemini 4 Neon (High)',
+    'gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)',
+    'gemini-4-neon-medium           Gemini 4 Neon (Medium)',
+    'gemini-4-neon-low              Gemini 4 Neon (Low)',
+    'gemini-4-carbon-high           Gemini 4 Carbon (High)',
+    'gemini-pro-orchestrator-neon   Orchestrator (Neon)',
+    'gemini-pro-orchestrator        Orchestrator (Carbon)',
+    'claude-opus-5-5-high           Claude Opus 5.5 (High)',
+    'claude-sonnet-5-5-medium       Claude Sonnet 5.5 (Medium)',
+  ].join('\r\n');
+
+  const parsedModels = ModelCatalog.parseAgyModelsOutput(sampleAgyStdout);
+  assert.strictEqual(parsedModels.length, 9, 'Expected 9 parsed models after stripping spinner CR');
+  assert.strictEqual(parsedModels[0].id, 'gemini-4-neon-high');
+  assert.strictEqual(parsedModels[0].shortLabel, 'Neon · High');
+  assert.strictEqual(parsedModels[0].effort, 'high');
+  assert.strictEqual(parsedModels[1].shortLabel, 'Neon · XHigh');
+  assert.strictEqual(parsedModels[1].effort, 'xhigh');
+  assert.strictEqual(parsedModels[5].shortLabel, 'Orch · Neon');
+  assert.strictEqual(parsedModels[5].isOrchestrator, true);
+  assert.strictEqual(parsedModels[7].shortLabel, 'Opus 5.5 · High');
+  assert.strictEqual(parsedModels[7].quotaGroup, '3p');
+
+  const grouped = ModelCatalog.groupModelsIntoFamilies(parsedModels);
+  assert.strictEqual(grouped[0].familyId, 'gemini-pro-orchestrator');
+  const neonFam = grouped.find((f) => f.familyId === 'gemini-4-neon');
+  assert.deepStrictEqual(neonFam.supportedEfforts, ['low', 'medium', 'high', 'xhigh']);
+
+  // 2. Atomic model + effort command resolution & security allowlist
+  const swAtomic = ModelCatalog.resolveModelSwitchCommand({
+    cliBrand: 'antigravity',
+    modelId: 'gemini-4-neon',
+    effort: 'xhigh',
+    catalogModels: parsedModels,
+  });
+  assert.strictEqual(swAtomic.ok, true);
+  assert.strictEqual(swAtomic.command, '/model gemini-4-neon-xhigh');
+  assert.strictEqual(swAtomic.targetMeta.shortLabel, 'Neon · XHigh');
+
+  const swOrchEffort = ModelCatalog.resolveModelSwitchCommand({
+    cliBrand: 'antigravity',
+    effort: 'low',
+    currentModel: 'Orchestrator (Carbon)',
+    catalogModels: parsedModels,
+  });
+  assert.strictEqual(swOrchEffort.ok, false, 'Orchestrator must reject standalone effort adjustment');
+
+  const swInject = ModelCatalog.resolveModelSwitchCommand({
+    cliBrand: 'antigravity',
+    modelId: 'gemini-4-neon-high; rm -rf /',
+    catalogModels: parsedModels,
+  });
+  assert.strictEqual(swInject.ok, false, 'Injection characters in modelId must be rejected');
+
+  // 3. Slash autocomplete (`/model <query>`, `/effort <query>`) & bare `/model` TUI-trap guard
+  const agySummary = { cliBrand: 'antigravity', fgCommand: 'agy', modelName: 'Gemini 4 Carbon (High)' };
+  const acModel = CliCommands.matchSlashAutocomplete(agySummary, '/model neon xh');
+  assert(acModel && acModel.length === 1 && acModel[0].selectModelId === 'gemini-4-neon-xhigh');
+
+  const acEffort = CliCommands.matchSlashAutocomplete(agySummary, '/effort xh');
+  assert(acEffort && acEffort.length === 1 && acEffort[0].selectEffort === 'xhigh');
+
+  const bareModelGuard = CliCommands.classifyModelSlashInput(agySummary, '/model');
+  assert.deepStrictEqual(bareModelGuard, { kind: 'open-picker', focusEffort: false });
+
+  const bareEffortGuard = CliCommands.classifyModelSlashInput(agySummary, '/effort');
+  assert.deepStrictEqual(bareEffortGuard, { kind: 'open-picker', focusEffort: true });
+
+  const directSlug = CliCommands.classifyModelSlashInput(agySummary, '/model gemini-4-neon-xhigh');
+  assert.deepStrictEqual(directSlug, {
+    kind: 'switch-model',
+    modelId: 'gemini-4-neon-xhigh',
+    effort: '',
+  });
+
+  const oneShotPrompt = CliCommands.classifyModelSlashInput(
+    agySummary,
+    '/model gemini-4-neon-xhigh Explain why this race happens'
+  );
+  assert.strictEqual(oneShotPrompt, null, 'One-shot `/model <slug> <prompt>` must pass through as a prompt');
+
+  // 4. Tailscale Remote `/api/v1/models` and `/api/v1/sessions/:id/model` E2E verification
+  const tempCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-models-api-'));
+  const deliveredExt = [];
+  const srv = new TailscaleRemoteServer({
+    configDir: tempCfg,
+    homeDir: os.homedir(),
+    mode: 'integrated',
+    getNativeTerminals: () => [],
+    getExternalTerminals: () => [
+      {
+        id: 'ext-agy-1',
+        isExternal: true,
+        summary: {
+          id: 'ext-agy-1',
+          isExternal: true,
+          cliBrand: 'antigravity',
+          fgCommand: 'agy',
+          sessionId: '11111111-2222-3333-4444-555555555555',
+          modelName: 'Gemini 4 Carbon (High)',
+          isMidTurn: false,
+          status: 'idle',
+        },
+      },
+    ],
+    getScrollback: () => '',
+    getPresets: () => [],
+    getQuota: () => null,
+    refreshQuota: async () => null,
+    scanExternal: async () => [],
+    createTerminal: async () => null,
+    writeTerminal: () => {},
+    resizeTerminal: () => {},
+    signalTerminal: () => {},
+    killTerminal: () => {},
+    updateTerminalMeta: () => null,
+    acknowledgeTerminal: () => {},
+    acknowledgeAll: () => {},
+    sendExternalInput: async (id, payload) => {
+      deliveredExt.push({ id, ...payload });
+      return true;
+    },
+    adoptExternal: async () => null,
+  });
+
+  try {
+    const st = await srv.start({ port: 0, bindLoopbackOnly: true });
+    const authHeaders = { Authorization: `Bearer ${st.accessToken}` };
+
+    const listRes = await httpJsonRequest({
+      port: st.port,
+      reqPath: '/api/v1/models?brand=antigravity',
+      headers: authHeaders,
+    });
+    assert.strictEqual(listRes.statusCode, 200);
+    assert.strictEqual(listRes.json.ok, true);
+    assert(listRes.json.models.length >= 10, 'Expected Antigravity models catalog');
+    assert(Array.isArray(listRes.json.families) && listRes.json.families.length >= 4);
+
+    const switchRes = await httpJsonRequest({
+      port: st.port,
+      method: 'POST',
+      reqPath: '/api/v1/sessions/ext-agy-1/model',
+      headers: authHeaders,
+      body: { modelId: 'gemini-4-neon-xhigh' },
+    });
+    assert.strictEqual(switchRes.statusCode, 200);
+    assert.strictEqual(switchRes.json.ok, true);
+    assert.strictEqual(switchRes.json.command, '/model gemini-4-neon-xhigh');
+    assert.strictEqual(switchRes.json.model.shortLabel, 'Neon · XHigh');
+    assert.strictEqual(deliveredExt.length, 1);
+    assert.strictEqual(deliveredExt[0].text, '/model gemini-4-neon-xhigh');
+    assert.strictEqual(deliveredExt[0].submitKey, 'Return');
+    assert.deepStrictEqual(deliveredExt[0].leadKeys, ['Escape', 'ctrl+u']);
+  } finally {
+    await srv.stop();
+    fs.rmSync(tempCfg, { recursive: true, force: true });
+  }
+
+  // 5. Pending Outbound ("Sending…") Lifecycle & Compact Thinking Indicator Check
+  const initialFeed = [{ kind: 'user', label: 'You', text: 'First prompt' }];
+  const pendingList = [];
+  const pEntry = RichTranscript.createPendingSendEntry({
+    text: '@/tmp/img.png\nFix the layout bug',
+    rawUserText: 'Fix the layout bug',
+    feedItems: initialFeed,
+    summary: { cliBrand: 'antigravity', feedTotalCount: 1, stepCursor: 2 },
+  });
+  assert(pEntry && pEntry.pendingState === 'sending');
+  pendingList.push(pEntry);
+
+  // Utility command `/compact` must NOT create a lingering chat bubble
+  const utilEntry = RichTranscript.createPendingSendEntry({
+    text: '/compact',
+    rawUserText: '/compact',
+    feedItems: initialFeed,
+    summary: { cliBrand: 'antigravity' },
+  });
+  assert.strictEqual(utilEntry, null);
+
+  // Before transcript updates, pending entry remains in-flight
+  RichTranscript.reconcilePendingMessages(pendingList, initialFeed, {
+    cliBrand: 'antigravity',
+    feedTotalCount: 1,
+  });
+  assert.strictEqual(pendingList.length, 1, 'Pending message must remain visible as Sending…');
+
+  // Once transcript records the new user turn, pending entry graduates and disappears automatically
+  const updatedFeed = [
+    ...initialFeed,
+    { kind: 'user', label: 'You', text: 'Fix the layout bug' },
+  ];
+  RichTranscript.reconcilePendingMessages(pendingList, updatedFeed, {
+    cliBrand: 'antigravity',
+    feedTotalCount: 2,
+  });
+  assert.strictEqual(pendingList.length, 0, 'Pending message must clear once real user turn lands');
+
+  // Verify "work in progress…" was removed from lower-left Working/Thinking dialog
+  const rtSrc = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'renderer', 'rich-transcript.js'),
+    'utf8'
+  );
+  assert(
+    !rtSrc.includes('work in progress'),
+    'Expected lower-left Thinking/Working indicator not to include "work in progress"'
+  );
+
+  console.log('   ✓ Antigravity Model & Effort Selection, Pending Sending…, & Compact Thinking passed');
+}
+
 async function testElectronSmoke() {
   console.log('3. Testing full Electron desktop app boot & DOM rendering...');
   const electronBin = path.join(__dirname, '..', 'node_modules', '.bin', 'electron');
@@ -1976,6 +2193,7 @@ async function testElectronSmoke() {
     await testRichTranscriptArtifactsAndSecurity();
     await testStudioCommandsAttachmentsAndCrossPlatform();
     await testSettingsAndAccessibilitySuite();
+    await testAntigravityModelSelectionAndPendingSend();
     await testElectronSmoke();
     console.log('\nALL VERIFICATION CHECKS PASSED!');
     process.exit(0);

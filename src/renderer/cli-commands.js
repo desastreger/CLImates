@@ -11,8 +11,446 @@
   const FS_PATH_PREFIX_RE =
     /^\/(?:home|usr|etc|tmp|var|opt|mnt|proc|dev|srv|root|lib|bin|sbin|Users|Applications|System|Volumes|private)\//;
 
+  const EFFORT_LABELS = {
+    none: 'None',
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'XHigh',
+    max: 'Max',
+  };
+
+  const DEFAULT_FALLBACK_CATALOGS = {
+    antigravity: {
+      cliBrand: 'antigravity',
+      supportsEffortCommand: true,
+      effortLevels: ['low', 'medium', 'high', 'xhigh'],
+      models: [
+        {
+          id: 'gemini-pro-orchestrator-neon',
+          displayName: 'Orchestrator (Neon)',
+          familyId: 'gemini-pro-orchestrator',
+          familyLabel: 'Orchestrator',
+          desc: 'Planner + fast executor pair in one conversation',
+          variantKey: 'neon',
+          variantLabel: 'Neon',
+          shortLabel: 'Orch · Neon',
+          provider: 'google',
+          quotaGroup: 'gemini',
+          isOrchestrator: true,
+        },
+        {
+          id: 'gemini-pro-orchestrator',
+          displayName: 'Orchestrator (Carbon)',
+          familyId: 'gemini-pro-orchestrator',
+          familyLabel: 'Orchestrator',
+          desc: 'Planner + fast executor pair in one conversation',
+          variantKey: 'carbon',
+          variantLabel: 'Carbon',
+          shortLabel: 'Orch · Carbon',
+          provider: 'google',
+          quotaGroup: 'gemini',
+          isOrchestrator: true,
+        },
+        {
+          id: 'gemini-pro-orchestrator-argon',
+          displayName: 'Orchestrator (Argon)',
+          familyId: 'gemini-pro-orchestrator',
+          familyLabel: 'Orchestrator',
+          desc: 'Planner + fast executor pair in one conversation',
+          variantKey: 'argon',
+          variantLabel: 'Argon',
+          shortLabel: 'Orch · Argon',
+          provider: 'google',
+          quotaGroup: 'gemini',
+          isOrchestrator: true,
+        },
+        {
+          id: 'gemini-4-neon-low',
+          displayName: 'Gemini 4 Neon (Low)',
+          familyId: 'gemini-4-neon',
+          familyLabel: 'Gemini 4 Neon',
+          desc: 'Frontier reasoning with Low → XHigh thinking budget',
+          effort: 'low',
+          variantKey: 'low',
+          variantLabel: 'Low',
+          shortLabel: 'Neon · Low',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'gemini-4-neon-medium',
+          displayName: 'Gemini 4 Neon (Medium)',
+          familyId: 'gemini-4-neon',
+          familyLabel: 'Gemini 4 Neon',
+          desc: 'Frontier reasoning with Low → XHigh thinking budget',
+          effort: 'medium',
+          variantKey: 'medium',
+          variantLabel: 'Med',
+          shortLabel: 'Neon · Med',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'gemini-4-neon-high',
+          displayName: 'Gemini 4 Neon (High)',
+          familyId: 'gemini-4-neon',
+          familyLabel: 'Gemini 4 Neon',
+          desc: 'Frontier reasoning with Low → XHigh thinking budget',
+          effort: 'high',
+          variantKey: 'high',
+          variantLabel: 'High',
+          shortLabel: 'Neon · High',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'gemini-4-neon-xhigh',
+          displayName: 'Gemini 4 Neon (XHigh)',
+          familyId: 'gemini-4-neon',
+          familyLabel: 'Gemini 4 Neon',
+          desc: 'Frontier reasoning with Low → XHigh thinking budget',
+          effort: 'xhigh',
+          variantKey: 'xhigh',
+          variantLabel: 'XHigh',
+          shortLabel: 'Neon · XHigh',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'gemini-4-carbon-low',
+          displayName: 'Gemini 4 Carbon (Low)',
+          familyId: 'gemini-4-carbon',
+          familyLabel: 'Gemini 4 Carbon',
+          desc: 'Deep engineering & multi-file architecture reasoning',
+          effort: 'low',
+          variantKey: 'low',
+          variantLabel: 'Low',
+          shortLabel: 'Carbon · Low',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'gemini-4-carbon-medium',
+          displayName: 'Gemini 4 Carbon (Medium)',
+          familyId: 'gemini-4-carbon',
+          familyLabel: 'Gemini 4 Carbon',
+          desc: 'Deep engineering & multi-file architecture reasoning',
+          effort: 'medium',
+          variantKey: 'medium',
+          variantLabel: 'Med',
+          shortLabel: 'Carbon · Med',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'gemini-4-carbon-high',
+          displayName: 'Gemini 4 Carbon (High)',
+          familyId: 'gemini-4-carbon',
+          familyLabel: 'Gemini 4 Carbon',
+          desc: 'Deep engineering & multi-file architecture reasoning',
+          effort: 'high',
+          variantKey: 'high',
+          variantLabel: 'High',
+          shortLabel: 'Carbon · High',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'gemini-4-hydrogen-low',
+          displayName: 'Gemini 4 Hydrogen (Low)',
+          familyId: 'gemini-4-hydrogen',
+          familyLabel: 'Gemini 4 Hydrogen',
+          desc: 'Fast everyday coding with Low → XHigh thinking levels',
+          effort: 'low',
+          variantKey: 'low',
+          variantLabel: 'Low',
+          shortLabel: 'Hydrogen · Low',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'gemini-4-hydrogen-medium',
+          displayName: 'Gemini 4 Hydrogen (Medium)',
+          familyId: 'gemini-4-hydrogen',
+          familyLabel: 'Gemini 4 Hydrogen',
+          desc: 'Fast everyday coding with Low → XHigh thinking levels',
+          effort: 'medium',
+          variantKey: 'medium',
+          variantLabel: 'Med',
+          shortLabel: 'Hydrogen · Med',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'gemini-4-hydrogen-high',
+          displayName: 'Gemini 4 Hydrogen (High)',
+          familyId: 'gemini-4-hydrogen',
+          familyLabel: 'Gemini 4 Hydrogen',
+          desc: 'Fast everyday coding with Low → XHigh thinking levels',
+          effort: 'high',
+          variantKey: 'high',
+          variantLabel: 'High',
+          shortLabel: 'Hydrogen · High',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'gemini-4-hydrogen-xhigh',
+          displayName: 'Gemini 4 Hydrogen (XHigh)',
+          familyId: 'gemini-4-hydrogen',
+          familyLabel: 'Gemini 4 Hydrogen',
+          desc: 'Fast everyday coding with Low → XHigh thinking levels',
+          effort: 'xhigh',
+          variantKey: 'xhigh',
+          variantLabel: 'XHigh',
+          shortLabel: 'Hydrogen · XHigh',
+          provider: 'google',
+          quotaGroup: 'gemini',
+        },
+        {
+          id: 'claude-opus-5-5-low',
+          displayName: 'Claude Opus 5.5 (Low)',
+          familyId: 'claude-opus-5-5',
+          familyLabel: 'Claude Opus 5.5',
+          desc: 'Anthropic frontier reasoning (uses Partner 3P quota)',
+          effort: 'low',
+          variantKey: 'low',
+          variantLabel: 'Low',
+          shortLabel: 'Opus 5.5 · Low',
+          provider: 'partner',
+          quotaGroup: '3p',
+        },
+        {
+          id: 'claude-opus-5-5-medium',
+          displayName: 'Claude Opus 5.5 (Medium)',
+          familyId: 'claude-opus-5-5',
+          familyLabel: 'Claude Opus 5.5',
+          desc: 'Anthropic frontier reasoning (uses Partner 3P quota)',
+          effort: 'medium',
+          variantKey: 'medium',
+          variantLabel: 'Med',
+          shortLabel: 'Opus 5.5 · Med',
+          provider: 'partner',
+          quotaGroup: '3p',
+        },
+        {
+          id: 'claude-opus-5-5-high',
+          displayName: 'Claude Opus 5.5 (High)',
+          familyId: 'claude-opus-5-5',
+          familyLabel: 'Claude Opus 5.5',
+          desc: 'Anthropic frontier reasoning (uses Partner 3P quota)',
+          effort: 'high',
+          variantKey: 'high',
+          variantLabel: 'High',
+          shortLabel: 'Opus 5.5 · High',
+          provider: 'partner',
+          quotaGroup: '3p',
+        },
+        {
+          id: 'claude-sonnet-5-5-low',
+          displayName: 'Claude Sonnet 5.5 (Low)',
+          familyId: 'claude-sonnet-5-5',
+          familyLabel: 'Claude Sonnet 5.5',
+          desc: 'Balanced Anthropic coding model (uses Partner 3P quota)',
+          effort: 'low',
+          variantKey: 'low',
+          variantLabel: 'Low',
+          shortLabel: 'Sonnet 5.5 · Low',
+          provider: 'partner',
+          quotaGroup: '3p',
+        },
+        {
+          id: 'claude-sonnet-5-5-medium',
+          displayName: 'Claude Sonnet 5.5 (Medium)',
+          familyId: 'claude-sonnet-5-5',
+          familyLabel: 'Claude Sonnet 5.5',
+          desc: 'Balanced Anthropic coding model (uses Partner 3P quota)',
+          effort: 'medium',
+          variantKey: 'medium',
+          variantLabel: 'Med',
+          shortLabel: 'Sonnet 5.5 · Med',
+          provider: 'partner',
+          quotaGroup: '3p',
+        },
+        {
+          id: 'claude-sonnet-5-5-high',
+          displayName: 'Claude Sonnet 5.5 (High)',
+          familyId: 'claude-sonnet-5-5',
+          familyLabel: 'Claude Sonnet 5.5',
+          desc: 'Balanced Anthropic coding model (uses Partner 3P quota)',
+          effort: 'high',
+          variantKey: 'high',
+          variantLabel: 'High',
+          shortLabel: 'Sonnet 5.5 · High',
+          provider: 'partner',
+          quotaGroup: '3p',
+        },
+      ],
+    },
+    claude: {
+      cliBrand: 'claude',
+      supportsEffortCommand: true,
+      effortLevels: ['low', 'medium', 'high', 'max'],
+      models: [
+        {
+          id: 'sonnet',
+          displayName: 'Claude Sonnet (Recommended)',
+          familyId: 'claude-sonnet',
+          familyLabel: 'Claude Sonnet',
+          desc: 'Fast, high-capability everyday software engineering model',
+          variantKey: 'sonnet',
+          variantLabel: 'Sonnet',
+          shortLabel: 'Sonnet',
+          provider: 'anthropic',
+          quotaGroup: 'claude',
+        },
+        {
+          id: 'opus',
+          displayName: 'Claude Opus',
+          familyId: 'claude-opus',
+          familyLabel: 'Claude Opus',
+          desc: 'Deepest frontier reasoning for architecture & complex debugging',
+          variantKey: 'opus',
+          variantLabel: 'Opus',
+          shortLabel: 'Opus',
+          provider: 'anthropic',
+          quotaGroup: 'claude',
+        },
+        {
+          id: 'haiku',
+          displayName: 'Claude Haiku',
+          familyId: 'claude-haiku',
+          familyLabel: 'Claude Haiku',
+          desc: 'Fastest lightweight responses for quick edits and lookups',
+          variantKey: 'haiku',
+          variantLabel: 'Haiku',
+          shortLabel: 'Haiku',
+          provider: 'anthropic',
+          quotaGroup: 'claude',
+        },
+      ],
+    },
+    codex: {
+      cliBrand: 'codex',
+      supportsEffortCommand: false,
+      effortLevels: [],
+      models: [
+        {
+          id: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          familyId: 'gpt-5.4',
+          familyLabel: 'GPT-5.4',
+          desc: 'Flagship coding and reasoning model',
+          variantKey: 'gpt-5.4',
+          variantLabel: 'GPT-5.4',
+          shortLabel: 'GPT-5.4',
+          provider: 'openai',
+          quotaGroup: 'codex',
+        },
+        {
+          id: 'gpt-5.3-codex',
+          displayName: 'GPT-5.3 Codex',
+          familyId: 'gpt-5.3-codex',
+          familyLabel: 'GPT-5.3 Codex',
+          desc: 'Agentic software engineering specialist',
+          variantKey: 'gpt-5.3-codex',
+          variantLabel: 'GPT-5.3 Codex',
+          shortLabel: 'GPT-5.3 Codex',
+          provider: 'openai',
+          quotaGroup: 'codex',
+        },
+        {
+          id: 'o3',
+          displayName: 'o3',
+          familyId: 'o3',
+          familyLabel: 'o3',
+          desc: 'Deep analytical reasoning model',
+          variantKey: 'o3',
+          variantLabel: 'o3',
+          shortLabel: 'o3',
+          provider: 'openai',
+          quotaGroup: 'codex',
+        },
+        {
+          id: 'o4-mini',
+          displayName: 'o4-mini',
+          familyId: 'o4-mini',
+          familyLabel: 'o4-mini',
+          desc: 'Fast, cost-efficient reasoning model',
+          variantKey: 'o4-mini',
+          variantLabel: 'o4-mini',
+          shortLabel: 'o4-mini',
+          provider: 'openai',
+          quotaGroup: 'codex',
+        },
+      ],
+    },
+  };
+
+  function buildFamiliesClientSide(models) {
+    const map = new Map();
+    for (const m of models || []) {
+      if (!m || !m.id) continue;
+      const fid = m.familyId || m.id;
+      let fam = map.get(fid);
+      if (!fam) {
+        fam = {
+          familyId: fid,
+          familyLabel: m.familyLabel || m.displayName || m.id,
+          desc: m.desc || '',
+          provider: m.provider || 'google',
+          quotaGroup: m.quotaGroup || 'gemini',
+          isOrchestrator: Boolean(m.isOrchestrator),
+          variants: [],
+        };
+        map.set(fid, fam);
+      }
+      fam.variants.push({
+        id: m.id,
+        displayName: m.displayName || m.id,
+        effort: m.effort || '',
+        variantKey: m.variantKey || m.effort || m.id,
+        variantLabel: m.variantLabel || m.displayName || m.id,
+        shortLabel: m.shortLabel || m.displayName || m.id,
+      });
+    }
+    const families = Array.from(map.values());
+    for (const fam of families) {
+      const preferred =
+        fam.variants.find((v) => v.effort === 'high') ||
+        fam.variants.find((v) => v.effort === 'medium') ||
+        fam.variants[0];
+      fam.defaultModelId = preferred ? preferred.id : '';
+      fam.supportedEfforts = fam.variants.map((v) => v.effort).filter(Boolean);
+    }
+    return families;
+  }
+
+  for (const key of Object.keys(DEFAULT_FALLBACK_CATALOGS)) {
+    const cat = DEFAULT_FALLBACK_CATALOGS[key];
+    cat.families = buildFamiliesClientSide(cat.models);
+  }
+
   const COMMAND_CATALOG = {
     antigravity: [
+      {
+        cmd: '/model',
+        label: '/model',
+        argsHint: '[model]',
+        desc: 'Choose reasoning model & thinking effort (opens visual selector)',
+        openModelPicker: true,
+        category: 'Model',
+      },
+      {
+        cmd: '/effort',
+        label: '/effort',
+        argsHint: '<low|medium|high|xhigh>',
+        desc: 'Adjust reasoning effort budget for active model',
+        openModelPicker: true,
+        focusEffort: true,
+        category: 'Model',
+      },
       {
         cmd: '/plan',
         label: '/plan',
@@ -61,22 +499,6 @@
         autoSubmit: true,
         submitKey: 'Return',
         category: 'Context',
-      },
-      {
-        cmd: '/model',
-        label: '/model',
-        argsHint: '[model]',
-        desc: 'Switch reasoning model (or open model picker)',
-        insertText: '/model ',
-        category: 'Config',
-      },
-      {
-        cmd: '/effort',
-        label: '/effort',
-        argsHint: '<low|medium|high|max>',
-        desc: 'Set reasoning effort level for this session',
-        insertText: '/effort ',
-        category: 'Config',
       },
       {
         cmd: '/learn',
@@ -133,6 +555,23 @@
 
     claude: [
       {
+        cmd: '/model',
+        label: '/model',
+        argsHint: '[model]',
+        desc: 'Select or switch Claude model & thinking effort',
+        openModelPicker: true,
+        category: 'Model',
+      },
+      {
+        cmd: '/effort',
+        label: '/effort',
+        argsHint: '<low|medium|high|max>',
+        desc: 'Adjust extended thinking effort',
+        openModelPicker: true,
+        focusEffort: true,
+        category: 'Model',
+      },
+      {
         cmd: '/compact',
         label: '/compact',
         argsHint: '[instructions]',
@@ -148,22 +587,6 @@
         desc: 'Enter plan mode before making edits',
         insertText: '/plan ',
         category: 'Planning',
-      },
-      {
-        cmd: '/model',
-        label: '/model',
-        argsHint: '[model]',
-        desc: 'Select or switch Claude model',
-        insertText: '/model ',
-        category: 'Config',
-      },
-      {
-        cmd: '/effort',
-        label: '/effort',
-        argsHint: '<low|medium|high|max>',
-        desc: 'Adjust extended thinking effort',
-        insertText: '/effort ',
-        category: 'Config',
       },
       {
         cmd: '/review',
@@ -231,6 +654,14 @@
 
     codex: [
       {
+        cmd: '/model',
+        label: '/model',
+        argsHint: '[model]',
+        desc: 'Choose Codex model',
+        openModelPicker: true,
+        category: 'Model',
+      },
+      {
         cmd: '/compact',
         label: '/compact',
         argsHint: '',
@@ -238,14 +669,6 @@
         autoSubmit: true,
         submitKey: 'Return',
         category: 'Context',
-      },
-      {
-        cmd: '/model',
-        label: '/model',
-        argsHint: '[model]',
-        desc: 'Choose Codex model and reasoning effort',
-        insertText: '/model ',
-        category: 'Config',
       },
       {
         cmd: '/review',
@@ -357,17 +780,87 @@
     return profile === 'antigravity' || profile === 'claude';
   }
 
+  function supportsModelSelection(summary) {
+    const profile = detectCliProfile(summary);
+    return profile === 'antigravity' || profile === 'claude' || profile === 'codex';
+  }
+
   function getCommandsForSession(summary) {
     const profile = detectCliProfile(summary);
     return COMMAND_CATALOG[profile] || COMMAND_CATALOG.shell;
   }
 
-  function matchSlashAutocomplete(summary, rawText) {
+  function getFallbackCatalog(profile) {
+    return DEFAULT_FALLBACK_CATALOGS[profile] || DEFAULT_FALLBACK_CATALOGS.antigravity;
+  }
+
+  /**
+   * Matches either `/cmd` command tokens OR `/model <filter>` and `/effort <filter>`
+   * live model/effort choices right inside the slash autocomplete menu.
+   */
+  function matchSlashAutocomplete(summary, rawText, catalogOverride = null) {
     const txt = String(rawText || '');
     if (!txt.startsWith('/')) return null;
     if (FS_PATH_PREFIX_RE.test(txt)) return null;
-    // Only auto-open while typing the command token itself (before first space or newline)
-    if (/[\s\n]/.test(txt)) return null;
+    if (txt.includes('\n')) return null;
+
+    const profile = detectCliProfile(summary);
+    const catalog = catalogOverride || getFallbackCatalog(profile);
+
+    // 1. Live `/model <query>` argument completion
+    const modelArgMatch = txt.match(/^\/model\s+(.*)$/i);
+    if (modelArgMatch && supportsModelSelection(summary)) {
+      const qTokens = modelArgMatch[1]
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean);
+      const models = (catalog && Array.isArray(catalog.models) ? catalog.models : []).filter(
+        (m) => {
+          if (qTokens.length === 0) return true;
+          const hay = `${m.id} ${m.displayName} ${m.familyLabel || ''} ${m.effort || ''}`.toLowerCase();
+          return qTokens.every((tok) => hay.includes(tok));
+        }
+      );
+      if (models.length > 0) {
+        return models.slice(0, 14).map((m) => ({
+          cmd: `/model ${m.id}`,
+          label: m.displayName || m.id,
+          argsHint: m.id,
+          desc: m.desc || `Switch session model to ${m.displayName || m.id}`,
+          category: m.quotaGroup === '3p' ? 'Partner 3P' : 'Model',
+          selectModelId: m.id,
+          selectEffort: '',
+        }));
+      }
+      return null;
+    }
+
+    // 2. Live `/effort <query>` argument completion
+    const effortArgMatch = txt.match(/^\/effort\s+(.*)$/i);
+    if (
+      effortArgMatch &&
+      catalog &&
+      catalog.supportsEffortCommand &&
+      Array.isArray(catalog.effortLevels)
+    ) {
+      const q = effortArgMatch[1].trim().toLowerCase();
+      const levels = catalog.effortLevels.filter((lvl) => !q || lvl.startsWith(q));
+      if (levels.length > 0) {
+        return levels.map((lvl) => ({
+          cmd: `/effort ${lvl}`,
+          label: `/effort ${lvl}`,
+          argsHint: EFFORT_LABELS[lvl] || lvl,
+          desc: `Switch active model reasoning effort to ${EFFORT_LABELS[lvl] || lvl}`,
+          category: 'Effort',
+          selectModelId: '',
+          selectEffort: lvl,
+        }));
+      }
+      return null;
+    }
+
+    if (/\s/.test(txt)) return null;
     const query = txt.toLowerCase();
     const all = getCommandsForSession(summary);
     const matches = all.filter((item) => {
@@ -377,6 +870,101 @@
       return query === '/' || item.label.toLowerCase().includes(query.slice(1));
     });
     return matches.length > 0 ? matches : null;
+  }
+
+  /**
+   * Parses manual `/model` or `/effort` commands typed into Studio so bare `/model`
+   * never traps the background CLI in an unseen TUI picker, and exact `/model <slug>`
+   * switches route cleanly through `setSessionModel`.
+   */
+  function classifyModelSlashInput(summary, rawText, catalogOverride = null) {
+    if (!supportsModelSelection(summary)) return null;
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed.startsWith('/') || trimmed.includes('\n')) return null;
+
+    if (/^\/model$/i.test(trimmed)) {
+      return { kind: 'open-picker', focusEffort: false };
+    }
+    if (/^\/effort$/i.test(trimmed)) {
+      return { kind: 'open-picker', focusEffort: true };
+    }
+
+    const effortMatch = trimmed.match(/^\/effort\s+([A-Za-z0-9_-]+)$/i);
+    if (effortMatch) {
+      const lvl = effortMatch[1].toLowerCase();
+      if (['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(lvl)) {
+        return { kind: 'switch-model', modelId: '', effort: lvl };
+      }
+    }
+
+    const modelOnlyMatch = trimmed.match(/^\/model\s+([A-Za-z0-9._:/-]+)$/i);
+    if (modelOnlyMatch) {
+      return { kind: 'switch-model', modelId: modelOnlyMatch[1], effort: '' };
+    }
+
+    // Check exact display name match (e.g. `/model Gemini 4 Neon (High)`) without trailing prompt
+    const modelRestMatch = trimmed.match(/^\/model\s+(.+)$/i);
+    if (modelRestMatch) {
+      const rest = modelRestMatch[1].trim().replace(/^["']+|["']+$/g, '');
+      const profile = detectCliProfile(summary);
+      const catalog = catalogOverride || getFallbackCatalog(profile);
+      const exactDisplay = ((catalog && catalog.models) || []).find(
+        (m) => m && m.displayName && m.displayName.toLowerCase() === rest.toLowerCase()
+      );
+      if (exactDisplay) {
+        return { kind: 'switch-model', modelId: exactDisplay.id, effort: '' };
+      }
+    }
+
+    return null;
+  }
+
+  function resolveActiveSelectionState(summary, catalog) {
+    const s = summary || {};
+    const rawId = String(s.modelId || '').trim().toLowerCase();
+    const rawName = String(s.modelName || '').trim().toLowerCase();
+    const rawFamily = String(s.modelFamily || '').trim().toLowerCase();
+    const rawEffort = String(s.reasoningEffort || '').trim().toLowerCase();
+    const models = (catalog && Array.isArray(catalog.models) && catalog.models) || [];
+
+    let matched =
+      models.find((m) => m.id.toLowerCase() === rawId) ||
+      models.find((m) => (m.displayName || '').toLowerCase() === rawName) ||
+      models.find((m) => m.id.toLowerCase() === rawName);
+
+    if (!matched && rawFamily) {
+      matched =
+        models.find(
+          (m) =>
+            (m.familyId || '').toLowerCase() === rawFamily &&
+            (!rawEffort || (m.effort || '').toLowerCase() === rawEffort)
+        ) || models.find((m) => (m.familyId || '').toLowerCase() === rawFamily);
+    }
+
+    if (!matched && rawName) {
+      if (rawName.includes('orchestrator')) {
+        const key = rawName.includes('neon')
+          ? 'neon'
+          : rawName.includes('argon')
+            ? 'argon'
+            : 'carbon';
+        matched = models.find((m) => m.isOrchestrator && m.variantKey === key);
+      } else {
+        matched = models.find((m) => rawName.includes((m.familyLabel || '').toLowerCase()));
+      }
+    }
+
+    return {
+      activeModelId: matched ? matched.id : s.modelId || '',
+      activeFamilyId: matched ? matched.familyId : s.modelFamily || '',
+      activeEffort: (matched && matched.effort) || rawEffort || '',
+      activeDisplay:
+        s.modelName || (matched && matched.displayName) || (catalog && catalog.defaultModel) || '',
+      activeShort: s.modelShort || (matched && matched.shortLabel) || '',
+      isOrchestrator: Boolean(
+        (matched && matched.isOrchestrator) || rawName.includes('orchestrator')
+      ),
+    };
   }
 
   function formatMentionToken(filePath, isAiCli) {
@@ -391,7 +979,12 @@
   /**
    * Build the text + optional native X11 image paste payload for staged Studio attachments.
    */
-  function buildSubmissionWithAttachments(summary, attachments, userText, { preferNativeImagePaste = false } = {}) {
+  function buildSubmissionWithAttachments(
+    summary,
+    attachments,
+    userText,
+    { preferNativeImagePaste = false } = {}
+  ) {
     const list = Array.isArray(attachments) ? attachments.filter((a) => a && a.filePath) : [];
     const profile = detectCliProfile(summary);
     const isAi = profile !== 'shell';
@@ -454,8 +1047,8 @@
 
   /**
    * Attaches Studio Composer capabilities (`/` Command Palette, `⇄ Mode` cycler,
-   * `📎` File/Image Picker, Clipboard Screenshot Paste, & Drag-and-Drop attachments)
-   * to any Studio composer `<form>` + `<textarea>`.
+   * `✦ Model & Effort` interactive selector, `📎` File/Image Picker, Clipboard
+   * Screenshot Paste, & Drag-and-Drop attachments) to any Studio composer `<form>`.
    */
   function mountStudioComposerController(opts) {
     const {
@@ -463,9 +1056,12 @@
       inputEl,
       dropTargetEl,
       getSummary,
-      onPickDesktopFiles, // optional async () => [{ filePath, displayName, ... }]
-      onStageBrowserFile, // async ({ fileName, dataBase64 }) => { ok, filePath, displayName, kind, size, previewUrl }
-      onExecuteCommand, // ({ text, sendKey, submitKey, autoSubmit }) => void
+      getQuota, // optional () => quotaSnapshot
+      onListModels, // optional async (cliBrand, { forceRefresh }) => catalog
+      onSelectModel, // optional async ({ modelId, effort }) => { ok, model, error }
+      onPickDesktopFiles,
+      onStageBrowserFile,
+      onExecuteCommand,
       onAutoResize,
       preferNativeImagePaste = false,
     } = opts;
@@ -479,9 +1075,13 @@
       menuItems: [],
       menuIndex: 0,
       suppressedSlashPrefix: '',
+      modelPickerOpen: false,
+      modelCatalogByBrand: {},
+      modelLoading: false,
+      modelStatusNote: '',
+      modelStatusTone: 'ok',
     };
 
-    // Wrap form in a relative studio-composer-shell if needed so popovers anchor cleanly above
     formEl.classList.add('studio-composer-form');
 
     // 1. Staged Attachments Strip (above form controls)
@@ -495,7 +1095,14 @@
     cmdPopover.setAttribute('role', 'listbox');
     formEl.parentNode.insertBefore(cmdPopover, formEl);
 
-    // 3. Hidden `<input type="file" multiple>` for Web / Mobile / Fallback file & camera selection
+    // 3. Floating `✦ Model & Effort` Visual Selector Popover (above composer)
+    const modelPopover = document.createElement('div');
+    modelPopover.className = 'studio-model-popover hidden';
+    modelPopover.setAttribute('role', 'dialog');
+    modelPopover.setAttribute('aria-label', 'Model and reasoning effort selector');
+    formEl.parentNode.insertBefore(modelPopover, formEl);
+
+    // 4. Hidden `<input type="file" multiple>`
     const hiddenFileInput = document.createElement('input');
     hiddenFileInput.type = 'file';
     hiddenFileInput.multiple = true;
@@ -503,7 +1110,7 @@
     hiddenFileInput.style.display = 'none';
     formEl.appendChild(hiddenFileInput);
 
-    // 4. Left Tool Buttons inside form (`📎` Attach, `/` Commands, `⇄ Mode`)
+    // 5. Left Tool Buttons inside form (`📎` Attach, `/` Commands, `⇄ Mode`, `✦ Model ▾`)
     const toolsCluster = document.createElement('div');
     toolsCluster.className = 'studio-composer-tools';
 
@@ -525,11 +1132,54 @@
     btnMode.textContent = '⇄';
     btnMode.title = 'Cycle CLI execution mode (Shift+Tab)';
 
-    toolsCluster.append(btnAttach, btnSlash, btnMode);
+    const btnModel = document.createElement('button');
+    btnModel.type = 'button';
+    btnModel.className = 'studio-tool-btn btn-studio-model hidden';
+    btnModel.textContent = '✦ Model ▾';
+    btnModel.title = 'Switch active model & reasoning effort';
+
+    toolsCluster.append(btnAttach, btnSlash, btnMode, btnModel);
     formEl.insertBefore(toolsCluster, inputEl);
+
+    function getActiveCatalog(profile) {
+      const cached = state.modelCatalogByBrand[profile];
+      if (cached && Array.isArray(cached.models) && cached.models.length > 0) {
+        if (!Array.isArray(cached.families) || cached.families.length === 0) {
+          cached.families = buildFamiliesClientSide(cached.models);
+        }
+        return cached;
+      }
+      return getFallbackCatalog(profile);
+    }
+
+    async function ensureCatalogLoaded(profile, { forceRefresh = false } = {}) {
+      if (typeof onListModels !== 'function') return getActiveCatalog(profile);
+      if (!forceRefresh && state.modelCatalogByBrand[profile]) {
+        return state.modelCatalogByBrand[profile];
+      }
+      state.modelLoading = true;
+      if (state.modelPickerOpen) renderModelPicker();
+      try {
+        const res = await onListModels(profile, { forceRefresh });
+        if (res && Array.isArray(res.models) && res.models.length > 0) {
+          if (!Array.isArray(res.families) || res.families.length === 0) {
+            res.families = buildFamiliesClientSide(res.models);
+          }
+          state.modelCatalogByBrand[profile] = res;
+        }
+      } catch {
+        // fallback catalog stays active
+      } finally {
+        state.modelLoading = false;
+        if (state.modelPickerOpen) renderModelPicker();
+      }
+      return getActiveCatalog(profile);
+    }
 
     function syncSessionButtons() {
       const summary = typeof getSummary === 'function' ? getSummary() : null;
+      const profile = detectCliProfile(summary);
+
       const canCycle = supportsModeCycle(summary);
       btnMode.classList.toggle('hidden', !canCycle);
       if (canCycle) {
@@ -539,15 +1189,389 @@
           modeName ? ` — active: ${modeName}` : ''
         }`;
       }
-      const profile = detectCliProfile(summary);
+
+      const canPickModel = supportsModelSelection(summary);
+      btnModel.classList.toggle('hidden', !canPickModel);
+      if (canPickModel) {
+        const cat = getActiveCatalog(profile);
+        const sel = resolveActiveSelectionState(summary, cat);
+        const icon = profile === 'antigravity' ? '✦' : profile === 'claude' ? '✳' : '◈';
+        const shortText = sel.activeShort || 'Model';
+        btnModel.textContent = `${icon} ${shortText} ▾`;
+        btnModel.title = sel.activeDisplay
+          ? `Active model: ${sel.activeDisplay} — click to switch model or reasoning effort`
+          : 'Choose reasoning model & thinking effort';
+      } else if (state.modelPickerOpen) {
+        closeModelPicker();
+      }
+
       btnSlash.title =
         profile === 'antigravity'
-          ? 'Antigravity CLI commands (/plan, /goal, /compact, /model…)'
+          ? 'Antigravity CLI commands (/model, /effort, /plan, /goal, /compact…)'
           : profile === 'claude'
-            ? 'Claude Code commands (/compact, /plan, /model, /review…)'
+            ? 'Claude Code commands (/model, /effort, /compact, /plan, /review…)'
             : profile === 'codex'
-              ? 'Codex CLI commands (/compact, /model, /review, /diff…)'
+              ? 'Codex CLI commands (/model, /compact, /review, /diff…)'
               : 'Quick shell commands';
+
+      if (state.modelPickerOpen) {
+        renderModelPicker();
+      }
+    }
+
+    async function executeModelOrEffortSelection({ modelId = '', effort = '' } = {}) {
+      const summary = typeof getSummary === 'function' ? getSummary() : null;
+      const profile = detectCliProfile(summary);
+      state.modelStatusNote = 'Switching…';
+      state.modelStatusTone = 'ok';
+      if (state.modelPickerOpen) renderModelPicker();
+
+      if (typeof onSelectModel === 'function') {
+        try {
+          const res = await onSelectModel({ modelId, effort });
+          if (res && res.ok) {
+            const label =
+              (res.model && (res.model.displayName || res.model.shortLabel || res.model.modelId)) ||
+              modelId ||
+              effort;
+            state.modelStatusNote = `✓ Set to ${label}`;
+            state.modelStatusTone = 'ok';
+            syncSessionButtons();
+            setTimeout(() => {
+              closeModelPicker();
+              inputEl.focus();
+            }, 220);
+            return res;
+          }
+          state.modelStatusNote = (res && res.error) || 'Failed to switch model';
+          state.modelStatusTone = 'err';
+          if (state.modelPickerOpen) renderModelPicker();
+          return res;
+        } catch (err) {
+          state.modelStatusNote = (err && err.message) || 'Failed to switch model';
+          state.modelStatusTone = 'err';
+          if (state.modelPickerOpen) renderModelPicker();
+          return { ok: false };
+        }
+      }
+
+      // Fallback if onSelectModel isn't wired: send `/model <id>` or `/effort <lvl>` via Return
+      const cmdText = modelId ? `/model ${modelId}` : effort ? `/effort ${effort}` : '';
+      if (cmdText && typeof onExecuteCommand === 'function') {
+        closeModelPicker();
+        onExecuteCommand({
+          text: cmdText,
+          autoSubmit: true,
+          submitKey: 'Return',
+          isConfigCommand: true,
+           profile,
+        });
+        inputEl.focus();
+      }
+      return { ok: true };
+    }
+
+    function closeModelPicker() {
+      state.modelPickerOpen = false;
+      state.modelStatusNote = '';
+      modelPopover.classList.add('hidden');
+      modelPopover.innerHTML = '';
+      btnModel.classList.remove('active');
+    }
+
+    function openModelPicker({ focusEffort = false } = {}) {
+      const summary = typeof getSummary === 'function' ? getSummary() : null;
+      if (!supportsModelSelection(summary)) return;
+      closeCommandMenu();
+      const profile = detectCliProfile(summary);
+      state.modelPickerOpen = true;
+      state.modelStatusNote = '';
+      btnModel.classList.add('active');
+      renderModelPicker({ focusEffort });
+      ensureCatalogLoaded(profile, { forceRefresh: false });
+    }
+
+    function formatQuotaHint(quotaGroup) {
+      if (typeof getQuota !== 'function') return '';
+      const q = getQuota();
+      if (!q || !q.buckets) return '';
+      if (quotaGroup === 'gemini' && q.buckets.gemini5h) {
+        return `5h ${q.buckets.gemini5h.remainingPct}% left`;
+      }
+      if (quotaGroup === '3p' && q.buckets.partner5h) {
+        return `3P 5h ${q.buckets.partner5h.remainingPct}% left`;
+      }
+      return '';
+    }
+
+    function renderModelPicker({ focusEffort = false } = {}) {
+      if (!state.modelPickerOpen) return;
+      const summary = typeof getSummary === 'function' ? getSummary() : null;
+      const profile = detectCliProfile(summary);
+      const catalog = getActiveCatalog(profile);
+      const sel = resolveActiveSelectionState(summary, catalog);
+      const families = Array.isArray(catalog.families)
+        ? catalog.families
+        : buildFamiliesClientSide(catalog.models);
+
+      modelPopover.innerHTML = '';
+      modelPopover.classList.remove('hidden');
+
+      // 1. Header
+      const head = document.createElement('div');
+      head.className = 'studio-model-head';
+
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'studio-model-title-wrap';
+
+      const titleEl = document.createElement('span');
+      titleEl.className = 'studio-model-title';
+      titleEl.textContent =
+        profile === 'antigravity'
+          ? '✦ Antigravity Model & Effort'
+          : profile === 'claude'
+            ? '✳ Claude Code Model & Effort'
+            : '◈ OpenAI Codex Model';
+      titleWrap.appendChild(titleEl);
+
+      if (sel.activeDisplay) {
+        const curBadge = document.createElement('span');
+        curBadge.className = 'studio-model-active-pill';
+        curBadge.textContent = sel.activeDisplay;
+        titleWrap.appendChild(curBadge);
+      }
+      head.appendChild(titleWrap);
+
+      const headActions = document.createElement('div');
+      headActions.className = 'studio-model-head-actions';
+
+      if (state.modelStatusNote) {
+        const statusEl = document.createElement('span');
+        statusEl.className = `studio-model-status is-${state.modelStatusTone}`;
+        statusEl.textContent = state.modelStatusNote;
+        headActions.appendChild(statusEl);
+      }
+
+      if (profile === 'antigravity' && typeof onListModels === 'function') {
+        const refreshBtn = document.createElement('button');
+        refreshBtn.type = 'button';
+        refreshBtn.className = 'studio-model-refresh-btn';
+        refreshBtn.disabled = state.modelLoading;
+        refreshBtn.textContent = state.modelLoading ? '↻ Syncing…' : '↻ Refresh';
+        refreshBtn.title = 'Query live account models from `agy models`';
+        refreshBtn.addEventListener('click', () => {
+          ensureCatalogLoaded(profile, { forceRefresh: true });
+        });
+        headActions.appendChild(refreshBtn);
+      }
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'studio-model-close-btn';
+      closeBtn.textContent = '×';
+      closeBtn.title = 'Close (Esc)';
+      closeBtn.addEventListener('click', () => {
+        closeModelPicker();
+        inputEl.focus();
+      });
+      headActions.appendChild(closeBtn);
+      head.appendChild(headActions);
+      modelPopover.appendChild(head);
+
+      // 2. Active Reasoning Effort Quick Bar (when active model supports adjustable effort)
+      const activeFamily = families.find((f) => f.familyId === sel.activeFamilyId);
+      const quickEfforts =
+        activeFamily && activeFamily.supportedEfforts && activeFamily.supportedEfforts.length > 1
+          ? activeFamily.supportedEfforts
+          : !sel.isOrchestrator && catalog.supportsEffortCommand && Array.isArray(catalog.effortLevels)
+            ? catalog.effortLevels
+            : [];
+
+      if (quickEfforts.length > 0) {
+        const effortBar = document.createElement('div');
+        effortBar.className = `studio-effort-bar${focusEffort ? ' is-highlighted' : ''}`;
+
+        const effLabel = document.createElement('span');
+        effLabel.className = 'studio-effort-bar-label';
+        effLabel.textContent = 'Reasoning Effort:';
+        effortBar.appendChild(effLabel);
+
+        const effPills = document.createElement('div');
+        effPills.className = 'studio-effort-bar-pills';
+
+        for (const lvl of quickEfforts) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          const isCur = sel.activeEffort === lvl;
+          btn.className = `studio-effort-pill${isCur ? ' is-current' : ''}`;
+          btn.textContent = EFFORT_LABELS[lvl] || lvl;
+          btn.addEventListener('click', () => {
+            if (activeFamily) {
+              const exactVariant = activeFamily.variants.find((v) => v.effort === lvl);
+              if (exactVariant) {
+                executeModelOrEffortSelection({ modelId: exactVariant.id });
+                return;
+              }
+            }
+            executeModelOrEffortSelection({ effort: lvl });
+          });
+          effPills.appendChild(btn);
+        }
+        effortBar.appendChild(effPills);
+        modelPopover.appendChild(effortBar);
+      }
+
+      // 3. Scrollable Model Families List (grouped by quota group on Antigravity)
+      const body = document.createElement('div');
+      body.className = 'studio-model-body';
+
+      const renderFamilySection = (sectionTitle, quotaGroup, list) => {
+        if (!list || list.length === 0) return;
+        if (sectionTitle) {
+          const secHead = document.createElement('div');
+          secHead.className = 'studio-model-sec-head';
+          const secName = document.createElement('span');
+          secName.textContent = sectionTitle;
+          secHead.appendChild(secName);
+
+          const quotaHint = formatQuotaHint(quotaGroup);
+          if (quotaHint) {
+            const qEl = document.createElement('span');
+            qEl.className = 'studio-model-quota-hint';
+            qEl.textContent = quotaHint;
+            secHead.appendChild(qEl);
+          }
+          body.appendChild(secHead);
+        }
+
+        for (const fam of list) {
+          const isFamActive =
+            fam.familyId === sel.activeFamilyId ||
+            fam.variants.some((v) => v.id === sel.activeModelId);
+          const card = document.createElement('div');
+          card.className = `studio-model-family-card${isFamActive ? ' is-active' : ''}`;
+
+          // Clicking main info area selects this model family (preserving effort if available)
+          const mainBtn = document.createElement('button');
+          mainBtn.type = 'button';
+          mainBtn.className = 'studio-model-family-main';
+
+          const nameRow = document.createElement('div');
+          nameRow.className = 'studio-model-family-name-row';
+
+          const check = document.createElement('span');
+          check.className = 'studio-model-check';
+          check.textContent = isFamActive ? '✓' : '○';
+          nameRow.appendChild(check);
+
+          const nameEl = document.createElement('span');
+          nameEl.className = 'studio-model-family-name';
+          nameEl.textContent = fam.familyLabel;
+          nameRow.appendChild(nameEl);
+
+          mainBtn.appendChild(nameRow);
+
+          if (fam.desc) {
+            const descEl = document.createElement('div');
+            descEl.className = 'studio-model-family-desc';
+            descEl.textContent = fam.desc;
+            mainBtn.appendChild(descEl);
+          }
+
+          mainBtn.addEventListener('click', () => {
+            let targetVariant = null;
+            if (!fam.isOrchestrator && sel.activeEffort) {
+              targetVariant = fam.variants.find((v) => v.effort === sel.activeEffort);
+            }
+            if (!targetVariant) {
+              targetVariant =
+                fam.variants.find((v) => v.id === fam.defaultModelId) || fam.variants[0];
+            }
+            if (targetVariant) {
+              executeModelOrEffortSelection({ modelId: targetVariant.id });
+            }
+          });
+          card.appendChild(mainBtn);
+
+          if (fam.variants.length > 1) {
+            const variantsWrap = document.createElement('div');
+            variantsWrap.className = 'studio-model-variants';
+
+            for (const v of fam.variants) {
+              const vBtn = document.createElement('button');
+              vBtn.type = 'button';
+              const isExact =
+                v.id === sel.activeModelId ||
+                (isFamActive &&
+                  ((!fam.isOrchestrator && v.effort && v.effort === sel.activeEffort) ||
+                    (fam.isOrchestrator &&
+                      sel.activeDisplay.toLowerCase().includes(v.variantKey.toLowerCase()))));
+              vBtn.className = `studio-variant-pill${isExact ? ' is-current' : ''}`;
+              vBtn.textContent = v.variantLabel;
+              vBtn.title = `Switch to ${v.displayName} (${v.id})`;
+              vBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                executeModelOrEffortSelection({ modelId: v.id });
+              });
+              variantsWrap.appendChild(vBtn);
+            }
+            card.appendChild(variantsWrap);
+          }
+
+          body.appendChild(card);
+        }
+      };
+
+      if (profile === 'antigravity') {
+        const geminiFams = families.filter((f) => f.quotaGroup !== '3p');
+        const partnerFams = families.filter((f) => f.quotaGroup === '3p');
+        renderFamilySection('Google DeepMind · Gemini', 'gemini', geminiFams);
+        renderFamilySection('Partner Models · 3P Quota', '3p', partnerFams);
+      } else {
+        renderFamilySection('', '', families);
+      }
+
+      modelPopover.appendChild(body);
+
+      // 4. Custom model slug footer (for Enterprise / custom API key models)
+      const foot = document.createElement('div');
+      foot.className = 'studio-model-foot';
+
+      const customInput = document.createElement('input');
+      customInput.type = 'text';
+      customInput.className = 'studio-model-custom-input';
+      customInput.placeholder =
+        profile === 'antigravity'
+          ? 'Custom model ID (e.g. gemini-4-argon-high)…'
+          : 'Custom model ID…';
+      customInput.autocomplete = 'off';
+
+      const customBtn = document.createElement('button');
+      customBtn.type = 'button';
+      customBtn.className = 'studio-model-custom-btn';
+      customBtn.textContent = 'Apply';
+
+      const submitCustom = () => {
+        const slug = customInput.value.trim();
+        if (!slug) return;
+        executeModelOrEffortSelection({ modelId: slug });
+      };
+      customBtn.addEventListener('click', submitCustom);
+      customInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          submitCustom();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeModelPicker();
+          inputEl.focus();
+        }
+      });
+
+      foot.append(customInput, customBtn);
+      modelPopover.appendChild(foot);
     }
 
     function renderAttachments() {
@@ -619,6 +1643,24 @@
     function applyCommandItem(item) {
       if (!item) return;
       closeCommandMenu();
+      if (item.openModelPicker) {
+        if (/^\/(model|effort)\s*$/i.test(inputEl.value.trim()) || inputEl.value.startsWith('/')) {
+          inputEl.value = '';
+          if (typeof onAutoResize === 'function') onAutoResize();
+        }
+        openModelPicker({ focusEffort: Boolean(item.focusEffort) });
+        return;
+      }
+      if (item.selectModelId || item.selectEffort) {
+        inputEl.value = '';
+        if (typeof onAutoResize === 'function') onAutoResize();
+        executeModelOrEffortSelection({
+          modelId: item.selectModelId || '',
+          effort: item.selectEffort || '',
+        });
+        inputEl.focus();
+        return;
+      }
       if (item.sendKey) {
         if (typeof onExecuteCommand === 'function') {
           onExecuteCommand({ sendKey: item.sendKey });
@@ -711,7 +1753,7 @@
           }
         });
         row.addEventListener('mousedown', (e) => {
-          e.preventDefault(); // preserve focus flow
+          e.preventDefault();
         });
         row.addEventListener('click', () => {
           applyCommandItem(item);
@@ -733,8 +1775,15 @@
       }
       state.suppressedSlashPrefix = '';
       const summary = typeof getSummary === 'function' ? getSummary() : null;
-      const matches = matchSlashAutocomplete(summary, val);
+      const profile = detectCliProfile(summary);
+      if (/^\/(model|effort)\b/i.test(val) && !state.modelCatalogByBrand[profile]) {
+        ensureCatalogLoaded(profile, { forceRefresh: false }).then(() => {
+          if (inputEl.value === val) updateAutocompleteFromInput();
+        });
+      }
+      const matches = matchSlashAutocomplete(summary, val, getActiveCatalog(profile));
       if (matches && matches.length > 0) {
+        if (state.modelPickerOpen) closeModelPicker();
         state.menuOpen = true;
         state.menuPinnedByBtn = false;
         state.menuItems = matches;
@@ -799,6 +1848,7 @@
         inputEl.focus();
         return;
       }
+      closeModelPicker();
       const summary = typeof getSummary === 'function' ? getSummary() : null;
       state.menuItems = getCommandsForSession(summary);
       state.menuIndex = 0;
@@ -815,7 +1865,15 @@
       inputEl.focus();
     });
 
-    // Clipboard screenshot / file paste directly inside the prompt textarea
+    btnModel.addEventListener('click', () => {
+      if (state.modelPickerOpen) {
+        closeModelPicker();
+        inputEl.focus();
+      } else {
+        openModelPicker();
+      }
+    });
+
     inputEl.addEventListener('paste', (e) => {
       const cd = e.clipboardData;
       if (!cd || !cd.items) return;
@@ -832,7 +1890,6 @@
       }
     });
 
-    // Drag & Drop files onto Studio pane or composer
     const dropEl = dropTargetEl || formEl;
     dropEl.addEventListener('dragover', (e) => {
       if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
@@ -857,10 +1914,15 @@
       updateAutocompleteFromInput();
     });
 
-    // Capture-phase keydown so `/` command palette handles Up/Down/Tab/Enter/Esc before prompt history
     inputEl.addEventListener(
       'keydown',
       (e) => {
+        if (state.modelPickerOpen && e.key === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeModelPicker();
+          return;
+        }
         if (!state.menuOpen || state.menuItems.length === 0) return;
         if (e.key === 'ArrowDown') {
           e.preventDefault();
@@ -878,9 +1940,17 @@
           e.stopImmediatePropagation();
           applyCommandItem(state.menuItems[state.menuIndex]);
         } else if (e.key === 'Enter' && !e.shiftKey) {
-          // Only intercept Enter if user pressed Enter on a menu item (unless they already typed full custom args)
           const chosen = state.menuItems[state.menuIndex];
-          if (chosen && (state.menuPinnedByBtn || inputEl.value.trim() !== chosen.cmd || chosen.autoSubmit || chosen.insertText)) {
+          if (
+            chosen &&
+            (state.menuPinnedByBtn ||
+              chosen.openModelPicker ||
+              chosen.selectModelId ||
+              chosen.selectEffort ||
+              inputEl.value.trim() !== chosen.cmd ||
+              chosen.autoSubmit ||
+              chosen.insertText)
+          ) {
             e.preventDefault();
             e.stopImmediatePropagation();
             applyCommandItem(chosen);
@@ -904,29 +1974,86 @@
       ) {
         closeCommandMenu();
       }
+      if (
+        state.modelPickerOpen &&
+        !modelPopover.contains(e.target) &&
+        !btnModel.contains(e.target)
+      ) {
+        closeModelPicker();
+      }
     });
 
     syncSessionButtons();
+    const initialSummary = typeof getSummary === 'function' ? getSummary() : null;
+    if (supportsModelSelection(initialSummary)) {
+      ensureCatalogLoaded(detectCliProfile(initialSummary), { forceRefresh: false });
+    }
 
     return {
       syncSessionButtons,
+      openModelPicker,
+      closeModelPicker,
       hasAttachments: () => state.attachments.length > 0,
       consumeSubmissionPayload: (userText) => {
         const summary = typeof getSummary === 'function' ? getSummary() : null;
+        const profile = detectCliProfile(summary);
+
+        // Guard against bare `/model` or `/effort` trapping background TUI, and route
+        // `/model <slug>` / `/effort <lvl>` through clean deterministic model switching!
+        if (state.attachments.length === 0) {
+          const modelCmd = classifyModelSlashInput(summary, userText, getActiveCatalog(profile));
+          if (modelCmd && modelCmd.kind === 'open-picker') {
+            closeCommandMenu();
+            openModelPicker({ focusEffort: modelCmd.focusEffort });
+            return {
+              text: '',
+              imagePaths: [],
+              hadAttachments: false,
+              forceReturnKey: false,
+              intercepted: true,
+            };
+          }
+          if (modelCmd && modelCmd.kind === 'switch-model') {
+            closeCommandMenu();
+            executeModelOrEffortSelection({
+              modelId: modelCmd.modelId,
+              effort: modelCmd.effort,
+            });
+            return {
+              text: '',
+              imagePaths: [],
+              hadAttachments: false,
+              forceReturnKey: false,
+              intercepted: true,
+            };
+          }
+        }
+
+        const stagedSnapshot = state.attachments.map((a) => ({
+          kind: a.kind || 'document',
+          name: a.displayName || a.fileName || 'attachment',
+          fileName: a.displayName || a.fileName || 'attachment',
+          path: a.filePath || '',
+          previewUrl: a.previewUrl || '',
+          size: a.size || 0,
+        }));
         const current = state.attachments.splice(0, state.attachments.length);
         renderAttachments();
         closeCommandMenu();
+        closeModelPicker();
         const payload = buildSubmissionWithAttachments(summary, current, userText, {
           preferNativeImagePaste,
         });
-        // Slash commands like `/compact` or `/model foo` should submit via Return so CLI parses them as commands
+        const trimmedText = String(userText || '').trim();
         const isSlashCommand =
-          /^\/[a-zA-Z0-9_-]+(?:\s|$)/.test(String(userText || '').trim()) &&
-          !FS_PATH_PREFIX_RE.test(String(userText || '').trim());
+          /^\/[a-zA-Z0-9_-]+(?:\s|$)/.test(trimmedText) && !FS_PATH_PREFIX_RE.test(trimmedText);
         return {
           ...payload,
+          rawUserText: String(userText || ''),
+          stagedAttachments: stagedSnapshot,
           hadAttachments: current.length > 0,
           forceReturnKey: isSlashCommand,
+          isSlashCommand,
         };
       },
       closeCommandMenu,
@@ -935,10 +2062,14 @@
 
   return {
     COMMAND_CATALOG,
+    DEFAULT_FALLBACK_CATALOGS,
     detectCliProfile,
     supportsModeCycle,
+    supportsModelSelection,
     getCommandsForSession,
     matchSlashAutocomplete,
+    classifyModelSlashInput,
+    resolveActiveSelectionState,
     buildSubmissionWithAttachments,
     mountStudioComposerController,
   };

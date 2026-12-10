@@ -13,6 +13,11 @@ const {
   resolveAuthorizedSessionFile,
   stageSessionAttachment,
 } = require('./cli-intelligence');
+const {
+  listCliModels,
+  resolveModelSwitchCommand,
+  setOptimisticSessionModel,
+} = require('./model-catalog');
 
 const DEFAULT_REMOTE_PORT = 7780;
 const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days sliding
@@ -1003,6 +1008,123 @@ class TailscaleRemoteServer {
   async _handleProtectedApi(req, res, method, pathname, reqUrl) {
     if (pathname === '/api/v1/state' && method === 'GET') {
       this._sendJson(res, 200, this._buildStateSnapshot());
+      return;
+    }
+
+    if (pathname === '/api/v1/models' && method === 'GET') {
+      const brand = reqUrl ? reqUrl.searchParams.get('brand') || 'antigravity' : 'antigravity';
+      const forceRefresh = Boolean(
+        reqUrl && ['1', 'true'].includes((reqUrl.searchParams.get('refresh') || '').toLowerCase())
+      );
+      const catalog = await listCliModels(brand, {
+        forceRefresh,
+        homeDir: this.host.homeDir || os.homedir(),
+      });
+      this._sendJson(res, 200, catalog);
+      return;
+    }
+
+    const sessionModelMatch = pathname.match(
+      /^\/api\/v1\/sessions\/([A-Za-z0-9_-]{2,96})\/model$/
+    );
+    if (sessionModelMatch && method === 'POST') {
+      const id = sessionModelMatch[1];
+      const body = await this._readJsonBody(req);
+      const modelId = typeof body.modelId === 'string' ? body.modelId : '';
+      const effort = typeof body.effort === 'string' ? body.effort : '';
+
+      if (typeof this.host.setSessionModel === 'function') {
+        const result = await this.host.setSessionModel(id, { modelId, effort });
+        this._sendJson(res, result && result.ok ? 200 : (result && result.status) || 400, result);
+        return;
+      }
+
+      const summary = this._findSessionSummary(id);
+      if (!summary) {
+        this._sendJson(res, 404, { ok: false, error: 'Session not found' });
+        return;
+      }
+      const rawBrand = String(summary.cliBrand || summary.fgCommand || '').toLowerCase();
+      const cliBrand =
+        rawBrand === 'agy' || rawBrand.startsWith('agy ') || rawBrand === 'antigravity'
+          ? 'antigravity'
+          : rawBrand.startsWith('claude')
+            ? 'claude'
+            : rawBrand.startsWith('codex')
+              ? 'codex'
+              : 'antigravity';
+      const catalog = await listCliModels(cliBrand, {
+        homeDir: this.host.homeDir || os.homedir(),
+      });
+      const resolved = resolveModelSwitchCommand({
+        cliBrand,
+        modelId,
+        effort,
+        currentModel: summary.modelName || summary.modelId || '',
+        catalogModels: catalog.models || [],
+      });
+      if (!resolved.ok) {
+        this._sendJson(res, 400, { ok: false, error: resolved.error });
+        return;
+      }
+
+      setOptimisticSessionModel(
+        [id, summary.sessionId || '', summary.cliPid ? `pid:${summary.cliPid}` : ''].filter(
+          Boolean
+        ),
+        resolved.targetMeta
+      );
+
+      const isBusy = Boolean(
+        summary.isMidTurn ||
+          summary.status === 'running' ||
+          summary.phase === 'thinking' ||
+          summary.phase === 'tool_running'
+      );
+      const leadKeys =
+        cliBrand === 'antigravity' && !isBusy ? ['Escape', 'ctrl+u'] : ['ctrl+u'];
+
+      const isExt = Boolean(
+        summary.isExternal ||
+          (this.host.getExternalTerminals &&
+            this.host.getExternalTerminals().some((e) => e && e.id === id))
+      );
+
+      if (isExt && typeof this.host.sendExternalInput === 'function') {
+        await this.host.sendExternalInput(id, {
+          text: resolved.command,
+          submit: true,
+          submitKey: 'Return',
+          leadKeys,
+        });
+        if (resolved.extraCommand) {
+          setTimeout(() => {
+            this.host.sendExternalInput(id, {
+              text: resolved.extraCommand,
+              submit: true,
+              submitKey: 'Return',
+              leadKeys: ['ctrl+u'],
+            });
+          }, 480);
+        }
+      } else if (typeof this.host.writeTerminal === 'function') {
+        if (cliBrand === 'antigravity' && !isBusy) {
+          await this.host.writeTerminal(id, '\x1b');
+          await new Promise((r) => setTimeout(r, 75));
+        }
+        await this.host.writeTerminal(id, `\x15\x1b[200~${resolved.command}\x1b[201~`);
+        setTimeout(() => {
+          this.host.writeTerminal(id, '\r');
+        }, 140);
+      }
+
+      this._sendJson(res, 200, {
+        ok: true,
+        id,
+        cliBrand,
+        command: resolved.command,
+        model: resolved.targetMeta,
+      });
       return;
     }
 

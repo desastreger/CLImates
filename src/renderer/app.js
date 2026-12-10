@@ -520,11 +520,12 @@
     return ROLE_ICONS[cat] || '🐚';
   }
 
-  function buildCliBrandPill(rec) {
+  function buildCliBrandPill(rec, { interactive = false } = {}) {
     const brand = rec.summary.cliBrand;
     if (!brand) return null;
     const pill = document.createElement('span');
-    pill.className = `cli-brand-pill cli-brand-${brand}`;
+    const canPick = Boolean(interactive && rec._studioCtrl);
+    pill.className = `cli-brand-pill cli-brand-${brand}${canPick ? ' is-clickable' : ''}`;
     const shortTag = rec.summary.cliShort || brand.toUpperCase();
     pill.textContent = rec.summary.modelShort ? `${shortTag}·${rec.summary.modelShort}` : shortTag;
     const ctxPart =
@@ -535,7 +536,20 @@
         : '';
     pill.title = `${rec.summary.cliLabel || brand}${
       rec.summary.modelName ? ' · ' + rec.summary.modelName : ''
-    }${ctxPart}${rec.summary.sessionId ? ' · Session ' + rec.summary.sessionId.slice(0, 8) : ''}`;
+    }${ctxPart}${rec.summary.sessionId ? ' · Session ' + rec.summary.sessionId.slice(0, 8) : ''}${
+      canPick ? ' — Click to switch model or effort' : ''
+    }`;
+    if (canPick) {
+      pill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (typeof rec.applyExtTab === 'function' && rec.extViewMode !== 'feed') {
+          rec.applyExtTab('feed');
+        }
+        if (rec._studioCtrl && typeof rec._studioCtrl.openModelPicker === 'function') {
+          rec._studioCtrl.openModelPicker();
+        }
+      });
+    }
     return pill;
   }
 
@@ -1389,6 +1403,28 @@
             inputEl: input,
             dropTargetEl: host,
             getSummary: () => rec.summary,
+            getQuota: () => state.quota,
+            onListModels: (cliBrand, opts) =>
+              window.climates && typeof window.climates.listCliModels === 'function'
+                ? window.climates.listCliModels(cliBrand, opts)
+                : Promise.resolve(null),
+            onSelectModel: async ({ modelId = '', effort = '' } = {}) => {
+              if (!window.climates || typeof window.climates.setSessionModel !== 'function') {
+                return { ok: false, error: 'Model switcher unavailable' };
+              }
+              const res = await window.climates.setSessionModel(rec.id, { modelId, effort });
+              if (res && res.ok && res.model && rec.summary) {
+                rec.summary.modelId = res.model.modelId || rec.summary.modelId || '';
+                rec.summary.modelFamily = res.model.familyId || rec.summary.modelFamily || '';
+                rec.summary.modelName = res.model.displayName || rec.summary.modelName || '';
+                rec.summary.modelShort = res.model.shortLabel || rec.summary.modelShort || '';
+                rec.summary.reasoningEffort = res.model.effort || '';
+                updatePaneHeaderInPlace(rec.id);
+                renderSidebarNow();
+                updateExternalHostContent(rec);
+              }
+              return res;
+            },
             preferNativeImagePaste: (summary) =>
               Boolean(summary && summary.isExternal && summary.xid > 0 && !summary.platformApp),
             onAutoResize: autoSizeInput,
@@ -1441,6 +1477,14 @@
       const payload = studioCtrl
         ? studioCtrl.consumeSubmissionPayload(rawText)
         : { text: rawText, imagePaths: [], hadAttachments: false, forceReturnKey: false };
+      if (payload && payload.intercepted) {
+        input.value = '';
+        input.style.height = 'auto';
+        histState.index = -1;
+        histState.draft = '';
+        histState.list = [];
+        return;
+      }
       const text = payload.text;
       const imagePaths = Array.isArray(payload.imagePaths) ? payload.imagePaths : [];
       input.value = '';
@@ -1508,17 +1552,50 @@
           ? 'Return'
           : explicitSubmitKey ||
             (isAntigravitySession() && !/^[yn]$/i.test(text.trim()) ? agyDefaultKey : 'Return');
+
+        let pendingEntry = null;
+        if (
+          window.ClimatesRichTranscript &&
+          typeof window.ClimatesRichTranscript.createPendingSendEntry === 'function'
+        ) {
+          const curFeed = rec._fullHistoryFeed || (rec.summary && rec.summary.feed) || [];
+          pendingEntry = window.ClimatesRichTranscript.createPendingSendEntry({
+            text,
+            rawUserText: payload.rawUserText || rawText,
+            attachments: payload.stagedAttachments || [],
+            feedItems: curFeed,
+            summary: rec.summary,
+          });
+          if (pendingEntry) {
+            if (!Array.isArray(rec._pendingMessages)) rec._pendingMessages = [];
+            rec._pendingMessages.push(pendingEntry);
+          }
+        }
+
         rec._optimisticWorkingUntil = Date.now() + 5500;
         rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+        rec._lastFeedSig = '';
         updateExternalHostContent(rec);
         if (window.ClimatesRichTranscript) {
           window.ClimatesRichTranscript.scrollToBottom(feedScroll);
         }
-        window.climates.sendExternalInput(rec.id, {
-          text,
-          imagePaths,
-          submit: true,
-          submitKey,
+        Promise.resolve(
+          window.climates.sendExternalInput(rec.id, {
+            text,
+            imagePaths,
+            submit: true,
+            submitKey,
+          })
+        ).finally(() => {
+          if (pendingEntry) {
+            pendingEntry.transportDoneAt = Date.now();
+            if (!rec.summary || !rec.summary.cliBrand) {
+              setTimeout(() => {
+                rec._lastFeedSig = '';
+                updateExternalHostContent(rec);
+              }, 950);
+            }
+          }
         });
       }
     };
@@ -1738,16 +1815,32 @@
         (rec.summary.status === 'running' && rec.summary.category !== 'server')
     );
 
+    if (
+      Array.isArray(rec._pendingMessages) &&
+      rec._pendingMessages.length > 0 &&
+      window.ClimatesRichTranscript &&
+      typeof window.ClimatesRichTranscript.reconcilePendingMessages === 'function'
+    ) {
+      window.ClimatesRichTranscript.reconcilePendingMessages(
+        rec._pendingMessages,
+        activeFeed,
+        rec.summary
+      );
+    }
+
     const feedSig = JSON.stringify({
       cwd: rec.summary.cwd,
       cmd: rec.summary.fgCommand,
       status: rec.summary.status,
       reason: rec.summary.statusReason,
+      model: rec.summary.modelName,
+      effort: rec.summary.reasoningEffort,
       isWorking,
       pts: rec.summary.pts,
       loadingFull: Boolean(rec._loadingFullHistory),
       isFull: Boolean(rec._fullHistoryFeed),
       feed: activeFeed,
+      pendingIds: (rec._pendingMessages || []).map((p) => p.id),
       artifacts: activeArtifacts,
       lastLine: rec.summary.lastLine,
     });
@@ -1759,6 +1852,7 @@
         sessionId: rec.id,
         summary: rec.summary,
         isWorking,
+        pendingMessages: rec._pendingMessages || [],
         fullFeedOverride: rec._fullHistoryFeed || null,
         artifactsOverride: activeArtifacts,
         loadingFullHistory: Boolean(rec._loadingFullHistory),
@@ -2413,7 +2507,7 @@
 
     const brandHolder = document.createElement('span');
     brandHolder.className = 'pane-brand-holder';
-    const bPill = buildCliBrandPill(rec);
+    const bPill = buildCliBrandPill(rec, { interactive: true });
     if (bPill) brandHolder.appendChild(bPill);
     const ctxPill = buildCliContextPill(rec);
     if (ctxPill) brandHolder.appendChild(ctxPill);
@@ -2651,7 +2745,7 @@
     const brandHolder = pane.querySelector('.pane-brand-holder');
     if (brandHolder) {
       brandHolder.innerHTML = '';
-      const bPill = buildCliBrandPill(rec);
+      const bPill = buildCliBrandPill(rec, { interactive: true });
       if (bPill) brandHolder.appendChild(bPill);
       const ctxPill = buildCliContextPill(rec);
       if (ctxPill) brandHolder.appendChild(ctxPill);

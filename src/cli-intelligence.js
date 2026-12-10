@@ -6,6 +6,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { fileURLToPath } = require('url');
+const {
+  parseModelMetadata,
+  formatShortModelLabel,
+  readAgyDefaultModelSetting,
+  getOptimisticSessionModel,
+} = require('./model-catalog');
 
 const parsedFileCache = new Map(); // cacheKey -> { sig, parsed }
 const codexMetaCache = new Map(); // filePath -> { cwd, sessionId }
@@ -1109,32 +1115,6 @@ function isSafeSessionId(id) {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{4,128}$/.test(id);
 }
 
-function formatShortModelLabel(rawModel) {
-  if (!rawModel) return '';
-  const m = String(rawModel).toLowerCase();
-  if (m.includes('ultra')) return 'Ultra';
-  if (m.includes('pro')) return 'Pro';
-  if (m.includes('flash')) return 'Flash';
-  if (m.includes('orchestrator')) return 'Orch';
-  if (m.includes('opus')) return 'Opus';
-  if (m.includes('sonnet')) return 'Sonnet';
-  if (m.includes('haiku')) return 'Haiku';
-  if (m.includes('gpt-5') || m.includes('codex')) return 'Codex';
-  if (m.includes('gpt-4')) return 'GPT-4';
-  if (m.includes('o3')) return 'o3';
-  if (m.includes('o4')) return 'o4';
-  const tokens = String(rawModel)
-    .replace(/[()[\]]/g, ' ')
-    .trim()
-    .split(/[\s/]+/)
-    .filter(Boolean);
-  if (tokens.length >= 2 && /^(gemini|claude|gpt)/i.test(tokens[0])) {
-    const candidate = tokens.find((t, idx) => idx > 0 && !/^\d+(\.\d+)?$/.test(t));
-    if (candidate) return candidate.slice(0, 10);
-  }
-  return (tokens[0] || '').slice(0, 10);
-}
-
 function readAgyTelemetrySession(convId) {
   if (!isSafeSessionId(convId)) return null;
   try {
@@ -1695,12 +1675,23 @@ function analyzeAntigravitySession(pid, opts = {}) {
     opts.convIdOverride ||
     findAgyConversationId(pid, { argsList: opts.argsList || null, cwd: opts.cwd || '' });
   const resumeCommand = buildAgyResumeCommand(pid, convId);
+  const defaultSettingModel = readAgyDefaultModelSetting(opts.homeDir || os.homedir());
   if (!convId) {
+    const optNoConv = getOptimisticSessionModel([pid ? `pid:${pid}` : '']);
+    const metaNoConv = parseModelMetadata(
+      (optNoConv && optNoConv.displayName) || defaultSettingModel,
+      (optNoConv && optNoConv.effort) || ''
+    );
     return {
       cliBrand: 'antigravity',
       cliLabel: 'Antigravity',
       cliShort: 'AGY',
       sessionId: '',
+      modelId: metaNoConv.modelId,
+      modelFamily: metaNoConv.familyId,
+      modelName: metaNoConv.displayName,
+      modelShort: metaNoConv.shortLabel,
+      reasoningEffort: metaNoConv.effort,
       phase: 'idle_start',
       reason: 'AGY: Ready',
       stepCursor: 0,
@@ -1717,8 +1708,22 @@ function analyzeAntigravitySession(pid, opts = {}) {
 
   const parsed = parseAntigravityConversation(convId, opts);
   const liveSl = readAgyTelemetrySession(convId);
+  const slUpdatedAtMs = (liveSl && Number(liveSl.updatedAtMs)) || 0;
+  const optModel = getOptimisticSessionModel(
+    [convId, pid ? `pid:${pid}` : ''],
+    slUpdatedAtMs
+  );
   const slModel = liveSl && liveSl.model && (liveSl.model.display_name || liveSl.model.id);
-  const effectiveModel = slModel || parsed.modelName;
+  const slEffort = (liveSl && liveSl.model && liveSl.model.effort) || '';
+  const rawEffectiveModel =
+    (optModel && (optModel.displayName || optModel.modelId)) ||
+    slModel ||
+    parsed.modelName ||
+    defaultSettingModel;
+  const rawEffectiveEffort =
+    (optModel && optModel.effort) ||
+    (rawEffectiveModel === slModel ? slEffort : '');
+  const modelMeta = parseModelMetadata(rawEffectiveModel, rawEffectiveEffort);
   const contextWindowSize =
     (liveSl && liveSl.contextWindow && Number(liveSl.contextWindow.context_window_size)) ||
     1048576;
@@ -1756,8 +1761,11 @@ function analyzeAntigravitySession(pid, opts = {}) {
     ...parsed,
     phase: effectivePhase,
     reason: effectiveReason,
-    modelName: effectiveModel,
-    modelShort: formatShortModelLabel(effectiveModel),
+    modelId: modelMeta.modelId,
+    modelFamily: modelMeta.familyId,
+    modelName: modelMeta.displayName || rawEffectiveModel,
+    modelShort: modelMeta.shortLabel || formatShortModelLabel(rawEffectiveModel),
+    reasoningEffort: modelMeta.effort,
     cycleMode: (liveSl && liveSl.cycleMode) || '',
     contextPct,
     resumeCommand,
@@ -2258,14 +2266,25 @@ function analyzeClaudeSession(pid, cwd, activeChildCount = 0, opts = {}) {
     }
   }
 
+  const claudeOpt = getOptimisticSessionModel(
+    [baseParsed.sessionId, pid ? `pid:${pid}` : ''],
+    baseParsed.mtimeMs || 0
+  );
+  const rawClaudeModel =
+    (claudeOpt && (claudeOpt.displayName || claudeOpt.modelId)) || baseParsed.modelName || '';
+  const claudeMeta = parseModelMetadata(rawClaudeModel, (claudeOpt && claudeOpt.effort) || '');
+
   return {
     cliBrand: 'claude',
     cliLabel: 'Claude Code',
     cliShort: 'CLAUDE',
     sessionId: baseParsed.sessionId,
     sessionTitle: baseParsed.sessionTitle,
-    modelName: baseParsed.modelName || '',
-    modelShort: baseParsed.modelShort || '',
+    modelId: claudeMeta.modelId,
+    modelFamily: claudeMeta.familyId,
+    modelName: claudeMeta.displayName || rawClaudeModel,
+    modelShort: claudeMeta.shortLabel || baseParsed.modelShort || '',
+    reasoningEffort: claudeMeta.effort,
     contextTokens: baseParsed.contextTokens || 0,
     contextPct: baseParsed.contextPct,
     phase,
@@ -2785,13 +2804,23 @@ function analyzeCodexSession(pid, cwd, activeChildCount = 0, opts = {}) {
     }
   }
 
+  const codexOpt = getOptimisticSessionModel(
+    [baseParsed.sessionId, pid ? `pid:${pid}` : ''],
+    baseParsed.mtimeMs || 0
+  );
+  const rawCodexModel = (codexOpt && (codexOpt.displayName || codexOpt.modelId)) || '';
+  const codexMeta = parseModelMetadata(rawCodexModel, (codexOpt && codexOpt.effort) || '');
+
   return {
     cliBrand: 'codex',
     cliLabel: 'Codex',
     cliShort: 'CODEX',
     sessionId: baseParsed.sessionId,
-    modelName: '',
-    modelShort: '',
+    modelId: codexMeta.modelId,
+    modelFamily: codexMeta.familyId,
+    modelName: codexMeta.displayName || rawCodexModel,
+    modelShort: codexMeta.shortLabel || '',
+    reasoningEffort: codexMeta.effort,
     contextTokens: baseParsed.latestState.contextTokens || 0,
     contextPct:
       typeof baseParsed.latestState.contextPct === 'number'

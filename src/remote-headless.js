@@ -573,14 +573,21 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
       if (key && !SAFE_X11_KEYS.has(key)) return false;
       acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
       const trimmed = String(text || '').trim();
+      const isSlashCmd =
+        /^\/[a-zA-Z0-9_-]+(?:\s|$)/.test(trimmed) &&
+        !/^\/(?:home|usr|etc|tmp|var|opt|mnt|proc|dev|srv|root|lib|bin|sbin|Users|Applications|System|Volumes|private)\//.test(
+          trimmed
+        );
       const isAntigravity =
         rec.summary.cliBrand === 'antigravity' || rec.summary.fgCommand === 'agy';
       const resolvedSubmitKey =
         submitKey === 'Return' || submitKey === 'alt+m'
           ? submitKey
-          : isAntigravity && trimmed && !/^[yn]$/i.test(trimmed)
-            ? 'alt+m'
-            : 'Return';
+          : isSlashCmd
+            ? 'Return'
+            : isAntigravity && trimmed && !/^[yn]$/i.test(trimmed)
+              ? 'alt+m'
+              : 'Return';
       const safeImagePaths = Array.isArray(imagePaths)
         ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
         : [];

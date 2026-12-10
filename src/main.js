@@ -56,6 +56,12 @@ const {
   ScrollbackBuffer,
   DEFAULT_REMOTE_PORT,
 } = require('./tailscale-remote');
+const {
+  listCliModels,
+  warmAgyModelCatalog,
+  resolveModelSwitchCommand,
+  setOptimisticSessionModel,
+} = require('./model-catalog');
 
 app.setName('CLImates');
 
@@ -187,6 +193,7 @@ let stopDesktopSettingsWatch = null;
 let remoteServer = null;
 let remoteTermSeq = 1;
 let isQuitting = false;
+let executeSessionModelSwitch = null;
 
 function cleanupSmokeTemp() {
   if (smokeTempRoot) {
@@ -1328,11 +1335,26 @@ function startX11Bridge() {
   }
 }
 
+function isCliSlashCommandText(trimmed) {
+  if (!trimmed || !trimmed.startsWith('/')) return false;
+  if (
+    /^\/(?:home|usr|etc|tmp|var|opt|mnt|proc|dev|srv|root|lib|bin|sbin|Users|Applications|System|Volumes|private)\//.test(
+      trimmed
+    )
+  ) {
+    return false;
+  }
+  return /^\/[a-zA-Z0-9_-]+(?:\s|$)/.test(trimmed);
+}
+
 function resolveDefaultSubmitKey(summary, text, explicitSubmitKey = '') {
   if (explicitSubmitKey === 'Return' || explicitSubmitKey === 'alt+m') {
     return explicitSubmitKey;
   }
   const trimmed = String(text || '').trim();
+  if (isCliSlashCommandText(trimmed)) {
+    return 'Return';
+  }
   const isAntigravity =
     summary && (summary.cliBrand === 'antigravity' || summary.fgCommand === 'agy');
   if (isAntigravity && trimmed && !/^[yn]$/i.test(trimmed)) {
@@ -1968,6 +1990,155 @@ function registerIpcHandlers() {
     return resolved;
   };
 
+  const detectSessionCliBrand = (summary) => {
+    const s = summary || {};
+    const brand = String(s.cliBrand || '').toLowerCase();
+    const cmd = String(s.fgCommand || '').toLowerCase();
+    if (brand === 'antigravity' || cmd === 'agy' || cmd.startsWith('agy ')) return 'antigravity';
+    if (brand === 'claude' || cmd === 'claude' || cmd.startsWith('claude ')) return 'claude';
+    if (brand === 'codex' || cmd === 'codex' || cmd.startsWith('codex ')) return 'codex';
+    return '';
+  };
+
+  executeSessionModelSwitch = async (id, { modelId = '', effort = '' } = {}) => {
+    const nat = terminals.get(id);
+    const ext = externalTerminals.get(id);
+    const summary = nat && nat.tracker ? nat.tracker.getSummary() : ext ? ext.summary : null;
+    if (!summary) return { ok: false, status: 404, error: 'Session not found' };
+
+    const cliBrand = detectSessionCliBrand(summary) || 'antigravity';
+    const catalog = await listCliModels(cliBrand);
+    const resolved = resolveModelSwitchCommand({
+      cliBrand,
+      modelId,
+      effort,
+      currentModel: summary.modelName || summary.modelId || '',
+      catalogModels: catalog.models || [],
+    });
+    if (!resolved.ok) {
+      return { ok: false, status: 400, error: resolved.error };
+    }
+
+    const optKeys = [
+      id,
+      summary.sessionId || '',
+      summary.cliPid ? `pid:${summary.cliPid}` : '',
+    ].filter(Boolean);
+    setOptimisticSessionModel(optKeys, resolved.targetMeta);
+
+    const applyOptimisticFields = (targetObj) => {
+      if (!targetObj || !resolved.targetMeta) return;
+      targetObj.modelId = resolved.targetMeta.modelId || targetObj.modelId || '';
+      targetObj.modelFamily = resolved.targetMeta.familyId || targetObj.modelFamily || '';
+      targetObj.modelName =
+        resolved.targetMeta.displayName || resolved.targetMeta.modelId || targetObj.modelName || '';
+      targetObj.modelShort = resolved.targetMeta.shortLabel || targetObj.modelShort || '';
+      targetObj.reasoningEffort = resolved.targetMeta.effort || '';
+    };
+
+    const isBusy = Boolean(
+      summary.isMidTurn ||
+        summary.status === 'running' ||
+        summary.phase === 'thinking' ||
+        summary.phase === 'tool_running'
+    );
+    const leadKeys =
+      cliBrand === 'antigravity' && !isBusy ? ['Escape', 'ctrl+u'] : ['ctrl+u'];
+
+    if (ext && ext.summary) {
+      applyOptimisticFields(ext.summary);
+      sendToRenderer('external:sync', { changed: [ext.summary], removedIds: [] });
+      if (remoteServer && remoteServer.running) {
+        remoteServer.broadcastExternalSync({
+          changed: [enrichExternalForRemote(ext.summary)],
+          removedIds: [],
+        });
+      }
+
+      const climatesFocused =
+        mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
+      const returnXid = climatesFocused ? getWindowXid() || 0 : 0;
+      const keepTop = Boolean(climatesFocused && workspaceConfig.windowMode === 'window');
+
+      const deliverExtCmd = (cmdStr, keysBefore) => {
+        if (process.platform !== 'linux') {
+          sendPlatformExternalInput(
+            ext.summary,
+            {
+              text: cmdStr,
+              submit: true,
+              submitKey: 'Return',
+              leadKeys: keysBefore,
+            },
+            { returnHwnd: returnXid, keepReturnOnTop: keepTop }
+          );
+        } else {
+          sendX11BridgeMessage({
+            type: 'submit_text',
+            targetXid: ext.summary.xid,
+            returnXid,
+            text: cmdStr,
+            leadKeys: keysBefore,
+            submit: true,
+            submitKey: 'Return',
+            keepReturnOnTop: keepTop,
+          });
+        }
+      };
+
+      deliverExtCmd(resolved.command, leadKeys);
+      if (resolved.extraCommand) {
+        setTimeout(() => deliverExtCmd(resolved.extraCommand, ['ctrl+u']), 480);
+      }
+      setTimeout(() => syncExternalTerminalsOnce(), 520);
+      setTimeout(() => syncExternalTerminalsOnce(), 1150);
+    } else if (nat && ptyWorker) {
+      if (nat.tracker && nat.tracker.cliInfo) {
+        applyOptimisticFields(nat.tracker.cliInfo);
+      }
+      emitStatusIfChanged(nat, true);
+
+      const writePtyCmd = (cmdStr, sendEscFirst) => {
+        let delay = 0;
+        if (sendEscFirst) {
+          ptyWorker.send({ type: 'write', id, data: '\x1b' });
+          delay += 75;
+        }
+        setTimeout(() => {
+          ptyWorker.send({
+            type: 'write',
+            id,
+            data: `\x15\x1b[200~${cmdStr}\x1b[201~`,
+          });
+        }, delay);
+        setTimeout(() => {
+          ptyWorker.send({ type: 'write', id, data: '\r' });
+        }, delay + 140);
+      };
+
+      writePtyCmd(resolved.command, cliBrand === 'antigravity' && !isBusy);
+      if (resolved.extraCommand) {
+        setTimeout(() => writePtyCmd(resolved.extraCommand, false), 520);
+      }
+    }
+
+    return {
+      ok: true,
+      id,
+      cliBrand,
+      command: resolved.command,
+      model: resolved.targetMeta,
+    };
+  };
+
+  handleTrusted('models:list', async (_event, { cliBrand = 'antigravity', forceRefresh = false } = {}) => {
+    return listCliModels(cliBrand, { forceRefresh: Boolean(forceRefresh) });
+  });
+
+  handleTrusted('session:set-model', async (_event, { id, modelId = '', effort = '' } = {}) => {
+    return executeSessionModelSwitch(id, { modelId, effort });
+  });
+
   handleTrusted('dialog:pick-files', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return [];
     const res = await dialog.showOpenDialog(mainWindow, {
@@ -2453,6 +2624,10 @@ function ensureRemoteServer() {
         syncExternalTerminalsOnce();
       }
     },
+    setSessionModel: (id, payload) =>
+      typeof executeSessionModelSwitch === 'function'
+        ? executeSessionModelSwitch(id, payload)
+        : { ok: false, error: 'Not ready' },
   });
 
   remoteServer.onStateChange((snap) => {
@@ -2807,6 +2982,9 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
   startProcPolling();
   startExternalPolling();
   startQuotaPolling();
+  if (!IS_SMOKE_TEST) {
+    warmAgyModelCatalog();
+  }
   if (!IS_SMOKE_TEST && workspaceConfig.remoteEnabled) {
     setRemoteServerEnabled(true, workspaceConfig.remotePort).catch(() => {});
   }

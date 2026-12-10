@@ -875,10 +875,18 @@
 
     if (s.cliShort) {
       dom.sessionBrandBadge.classList.remove('hidden');
+      const canPickModel = Boolean(
+        s.cliBrand === 'antigravity' || s.cliBrand === 'claude' || s.cliBrand === 'codex'
+      );
+      dom.sessionBrandBadge.classList.toggle('is-clickable', canPickModel);
+      dom.sessionBrandBadge.title = canPickModel
+        ? `${s.cliLabel || s.cliShort}${s.modelName ? ' · ' + s.modelName : ''} — Tap to switch model or effort`
+        : s.modelName || s.cliLabel || s.cliShort;
       const ctxPart = typeof s.contextPct === 'number' ? ` · ${s.contextPct}%` : '';
       dom.sessionBrandBadge.textContent = `${s.cliShort}${s.modelShort ? ' ' + s.modelShort : ''}${ctxPart}`;
     } else {
       dom.sessionBrandBadge.classList.add('hidden');
+      dom.sessionBrandBadge.classList.remove('is-clickable');
     }
 
     const cmdPart = !s.isAtShellPrompt && s.fgCommand ? `${s.fgCommand} · ` : '';
@@ -1022,15 +1030,31 @@
         (s.status === 'running' && s.category !== 'server')
     );
 
+    if (
+      Array.isArray(rec.pendingMessages) &&
+      rec.pendingMessages.length > 0 &&
+      window.ClimatesRichTranscript &&
+      typeof window.ClimatesRichTranscript.reconcilePendingMessages === 'function'
+    ) {
+      window.ClimatesRichTranscript.reconcilePendingMessages(
+        rec.pendingMessages,
+        feedItems,
+        s
+      );
+    }
+
     const sig = JSON.stringify({
       id: rec.id,
       status: s.status,
       reason: s.statusReason,
+      model: s.modelName,
+      effort: s.reasoningEffort,
       isWorking,
       lastLine: s.lastLine,
       loadingFull: Boolean(rec.loadingFullHistory),
       isFull: Boolean(rec.fullHistoryFeed),
       feed: feedItems,
+      pendingIds: (rec.pendingMessages || []).map((p) => p.id),
       artifacts,
       tailLen: plainTail.length,
       tailEnd: plainTail.slice(-200),
@@ -1050,6 +1074,7 @@
         sessionId: rec.id,
         summary: s,
         isWorking,
+        pendingMessages: rec.pendingMessages || [],
         fullFeedOverride: rec.fullHistoryFeed || null,
         artifactsOverride: artifacts,
         loadingFullHistory: rec.loadingFullHistory,
@@ -1732,6 +1757,19 @@
       if (state.selectedId) acknowledgeSession(state.selectedId);
     });
 
+    if (dom.sessionBrandBadge) {
+      dom.sessionBrandBadge.addEventListener('click', () => {
+        if (!state.selectedId || !state.studioCtrl) return;
+        const rec = state.sessions.get(state.selectedId);
+        if (!rec || !rec.summary || !rec.summary.cliBrand) return;
+        if (getEffectiveViewMode(rec) !== 'feed') {
+          state.viewModeBySession.set(state.selectedId, 'feed');
+          renderSelectedSession();
+        }
+        state.studioCtrl.openModelPicker();
+      });
+    }
+
     dom.tabViewFeed.addEventListener('click', () => {
       if (!state.selectedId) return;
       state.viewModeBySession.set(state.selectedId, 'feed');
@@ -1888,6 +1926,34 @@
                 ? { ...(rec.summary || {}), isExternal: Boolean(rec.isExternal) }
                 : null;
             },
+            getQuota: () => state.quota,
+            onListModels: (cliBrand, { forceRefresh = false } = {}) =>
+              apiFetch(
+                `/api/v1/models?brand=${encodeURIComponent(cliBrand)}${
+                  forceRefresh ? '&refresh=1' : ''
+                }`
+              ),
+            onSelectModel: async ({ modelId = '', effort = '' } = {}) => {
+              if (!state.selectedId) return { ok: false, error: 'No session selected' };
+              const res = await apiFetch(
+                `/api/v1/sessions/${encodeURIComponent(state.selectedId)}/model`,
+                {
+                  method: 'POST',
+                  body: { modelId, effort },
+                }
+              );
+              const rec = state.sessions.get(state.selectedId);
+              if (res && res.ok && res.model && rec && rec.summary) {
+                rec.summary.modelId = res.model.modelId || rec.summary.modelId || '';
+                rec.summary.modelFamily = res.model.familyId || rec.summary.modelFamily || '';
+                rec.summary.modelName = res.model.displayName || rec.summary.modelName || '';
+                rec.summary.modelShort = res.model.shortLabel || rec.summary.modelShort || '';
+                rec.summary.reasoningEffort = res.model.effort || '';
+                renderRoster();
+                renderSelectedSession();
+              }
+              return res;
+            },
             preferNativeImagePaste: (summary) =>
               Boolean(summary && summary.isExternal && summary.xid > 0 && !summary.platformApp),
             onAutoResize: autoSizeFeedComposer,
@@ -1937,6 +2003,14 @@
       const payload = state.studioCtrl
         ? state.studioCtrl.consumeSubmissionPayload(rawText)
         : { text: rawText, imagePaths: [], hadAttachments: false, forceReturnKey: false };
+      if (payload && payload.intercepted) {
+        dom.feedComposerInput.value = '';
+        dom.feedComposerInput.style.height = 'auto';
+        composerHist.index = -1;
+        composerHist.draft = '';
+        composerHist.list = [];
+        return;
+      }
       const text = payload.text;
       const imagePaths = Array.isArray(payload.imagePaths) ? payload.imagePaths : [];
       composerHist.index = -1;
@@ -1993,19 +2067,51 @@
           return;
         }
       }
+      let pendingEntry = null;
+      if (
+        window.ClimatesRichTranscript &&
+        typeof window.ClimatesRichTranscript.createPendingSendEntry === 'function'
+      ) {
+        const curFeed = rec.fullHistoryFeed || (rec.summary && rec.summary.feed) || [];
+        pendingEntry = window.ClimatesRichTranscript.createPendingSendEntry({
+          text,
+          rawUserText: payload.rawUserText || rawText,
+          attachments: payload.stagedAttachments || [],
+          feedItems: curFeed,
+          summary: rec.summary,
+        });
+        if (pendingEntry) {
+          if (!Array.isArray(rec.pendingMessages)) rec.pendingMessages = [];
+          rec.pendingMessages.push(pendingEntry);
+        }
+      }
+
       rec.optimisticWorkingUntil = Date.now() + 5500;
       rec.optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+      dom.feedScroll.dataset.sig = '';
       renderFeedContent(rec);
       if (window.ClimatesRichTranscript) {
         window.ClimatesRichTranscript.scrollToBottom(dom.feedScroll);
       }
       const submitKey = payload.forceReturnKey ? 'Return' : explicitSubmitKey;
-      await sendInputToSession(rec, {
-        text,
-        imagePaths,
-        submit: true,
-        submitKey,
-      });
+      try {
+        await sendInputToSession(rec, {
+          text,
+          imagePaths,
+          submit: true,
+          submitKey,
+        });
+      } finally {
+        if (pendingEntry) {
+          pendingEntry.transportDoneAt = Date.now();
+          if (!rec.summary || !rec.summary.cliBrand) {
+            setTimeout(() => {
+              dom.feedScroll.dataset.sig = '';
+              renderFeedContent(rec);
+            }, 950);
+          }
+        }
+      }
     };
 
     dom.feedComposerForm.addEventListener('submit', async (e) => {

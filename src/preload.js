@@ -54,7 +54,11 @@ contextBridge.exposeInMainWorld('climates', {
   copyText: (text) => ipcRenderer.send('clipboard:write', String(text || '')),
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),
 
-  // Allowlisted Session Studio, Artifact, Image Asset, & Attachment Handlers
+  // Allowlisted Session Studio, Artifact, Image Asset,Attachment, & Model Selection Handlers
+  listCliModels: (cliBrand, opts) =>
+    ipcRenderer.invoke('models:list', { cliBrand, ...(opts || {}) }),
+  setSessionModel: (id, payload) =>
+    ipcRenderer.invoke('session:set-model', { id, ...(payload || {}) }),
   stageSessionAttachment: (id, payload) =>
     ipcRenderer.invoke('session:stage-attachment', { id, ...payload }),
   readSessionTranscript: (id) => ipcRenderer.invoke('session:read-transcript', { id }),

@@ -271,8 +271,14 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     }
   }
 
+  let extPollQueued = false;
+  let sessionsFsWatcher = null;
+  let sessionsWatchDebounce = null;
+  let shuttingDown = false;
+
   async function syncExternalOnce({ silentInitial = false } = {}) {
     if (extPollInFlight) {
+      extPollQueued = true;
       return Array.from(externalTerminals.values()).map((e) => enrichExternalSummary(e.summary));
     }
     extPollInFlight = true;
@@ -336,6 +342,12 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
       return list.map(enrichExternalSummary);
     } finally {
       extPollInFlight = false;
+      if (extPollQueued && !shuttingDown) {
+        extPollQueued = false;
+        setImmediate(() => {
+          syncExternalOnce({ silentInitial: false });
+        });
+      }
     }
   }
 
@@ -696,7 +708,7 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     createNativeTerminal({ cwd: os.homedir() });
   }
 
-  procPollTimer = setInterval(() => {
+  const pollNativeOnce = () => {
     if (terminals.size === 0) return;
     const hasRemoteClients = remoteServer.wsClients.size > 0;
     const changed = [];
@@ -742,11 +754,30 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     if (changed.length > 0) {
       remoteServer.broadcastStatusBatch(changed);
     }
-  }, 650);
+  };
 
-  extPollTimer = setInterval(() => {
-    syncExternalOnce({ silentInitial: false });
-  }, 1500);
+  procPollTimer = setInterval(pollNativeOnce, 650);
+
+  const hasActiveHeadlessExtWork = () => {
+    for (const rec of externalTerminals.values()) {
+      const s = rec && rec.summary;
+      if (s && (s.isMidTurn || (s.status === 'running' && s.category !== 'server'))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const scheduleHeadlessExtPoll = () => {
+    if (shuttingDown) return;
+    const delayMs = hasActiveHeadlessExtWork() ? 700 : 1400;
+    extPollTimer = setTimeout(async () => {
+      if (shuttingDown) return;
+      await syncExternalOnce({ silentInitial: false });
+      scheduleHeadlessExtPoll();
+    }, delayMs);
+  };
+  scheduleHeadlessExtPoll();
 
   quotaPollTimer = setInterval(() => {
     syncQuotaOnce({ forceEmit: false });
@@ -782,10 +813,18 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
   }
 
   try {
-    const { telemetryDir } = getQuotaPaths();
+    const { telemetryDir, sessionsDir } = getQuotaPaths();
     fs.mkdirSync(telemetryDir, { recursive: true });
+    fs.mkdirSync(sessionsDir, { recursive: true });
     quotaFsWatcher = fs.watch(telemetryDir, () => {
       syncQuotaOnce({ forceEmit: false });
+    });
+    sessionsFsWatcher = fs.watch(sessionsDir, () => {
+      if (sessionsWatchDebounce) clearTimeout(sessionsWatchDebounce);
+      sessionsWatchDebounce = setTimeout(() => {
+        syncExternalOnce({ silentInitial: false });
+        pollNativeOnce();
+      }, 75);
     });
   } catch {
     // ignore
@@ -834,17 +873,24 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
     console.log('  Press Ctrl+C to stop.\n');
   }
 
-  let shuttingDown = false;
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
     if (procPollTimer) clearInterval(procPollTimer);
-    if (extPollTimer) clearInterval(extPollTimer);
+    if (extPollTimer) clearTimeout(extPollTimer);
     if (quotaPollTimer) clearInterval(quotaPollTimer);
     if (quotaHourlyTimer) clearInterval(quotaHourlyTimer);
+    if (sessionsWatchDebounce) clearTimeout(sessionsWatchDebounce);
     if (quotaFsWatcher) {
       try {
         quotaFsWatcher.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (sessionsFsWatcher) {
+      try {
+        sessionsFsWatcher.close();
       } catch {
         // ignore
       }

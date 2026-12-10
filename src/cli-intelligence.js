@@ -1734,21 +1734,91 @@ function analyzeAntigravitySession(pid, opts = {}) {
         ? Math.min(100, Math.round((parsed.contextTokens / contextWindowSize) * 1000) / 10)
         : parsed.contextPct;
 
+  const nowMs = Date.now();
   const activeTaskCount = (liveSl && Number(liveSl.taskCount)) || 0;
+  const subagentRunningCount = (liveSl && Number(liveSl.subagentRunningCount)) || 0;
+  const activeChildCount = Number(opts.activeChildCount) || 0;
+  const slState = String((liveSl && liveSl.agentState) || '').toLowerCase();
+  const toolConfirmPending = Boolean(liveSl && liveSl.toolConfirmationPending);
+
   let effectivePhase = parsed.phase;
   let effectiveReason = parsed.reason;
+
   if (
     liveSl &&
-    liveSl.agentState === 'working' &&
-    (Number(liveSl.updatedAtMs) || 0) >= (parsed.mtimeMs || 0) - 2000 &&
+    (toolConfirmPending || slState === 'reviewing') &&
+    slUpdatedAtMs >= (parsed.mtimeMs || 0) - 1000
+  ) {
+    effectivePhase = 'approval';
+    effectiveReason =
+      slState === 'reviewing' ? 'AGY: Review waiting' : 'AGY: Confirmation waiting';
+  } else if (
+    liveSl &&
+    slState === 'error' &&
+    slUpdatedAtMs >= (parsed.mtimeMs || 0) - 1000
+  ) {
+    effectivePhase = 'error';
+    effectiveReason = 'AGY: Error';
+  } else if (
+    liveSl &&
+    slState === 'idle' &&
+    slUpdatedAtMs >= (parsed.mtimeMs || 0) - 400
+  ) {
+    // Authoritative idle from statusLine clears stale transcript-inferred thinking/tool_running
+    // (e.g. after /compact CHECKPOINT, Esc/Ctrl+C turn cancel, or completed step without text).
+    if (effectivePhase === 'thinking' || effectivePhase === 'tool_running') {
+      if (
+        parsed.lastTurnInitiator === 'system' ||
+        (parsed.turnScheduledTask && activeTaskCount > 0)
+      ) {
+        effectivePhase = 'scheduled';
+        effectiveReason =
+          activeTaskCount > 0
+            ? `AGY: Scheduled (${activeTaskCount} active)`
+            : 'AGY: Scheduled standby';
+      } else if (parsed.stepCursor > 0) {
+        effectivePhase = 'turn_done';
+        effectiveReason = 'AGY: Waiting for prompt';
+      } else {
+        effectivePhase = 'idle_start';
+        effectiveReason = 'AGY: Ready';
+      }
+    }
+  } else if (
+    liveSl &&
+    (slState === 'working' || slState === 'tool_use') &&
+    slUpdatedAtMs >= (parsed.mtimeMs || 0) &&
+    nowMs - Math.max(slUpdatedAtMs, parsed.mtimeMs || 0) < 180000 &&
     effectivePhase !== 'question' &&
     effectivePhase !== 'approval' &&
     effectivePhase !== 'tool_running'
   ) {
-    effectivePhase = 'thinking';
-    effectiveReason =
-      parsed.lastTurnInitiator === 'system' ? 'AGY: Scheduled run...' : 'AGY: Thinking...';
-  } else if (
+    if (slState === 'tool_use') {
+      effectivePhase = 'tool_running';
+      effectiveReason = 'AGY: Running tool...';
+    } else {
+      effectivePhase = 'thinking';
+      effectiveReason =
+        parsed.lastTurnInitiator === 'system' ? 'AGY: Scheduled run...' : 'AGY: Thinking...';
+    }
+  }
+
+  // Staleness safeguard: never stay stuck in thinking/tool_running when quiet with zero child/subagent work
+  if (
+    (effectivePhase === 'thinking' || effectivePhase === 'tool_running') &&
+    activeChildCount === 0 &&
+    subagentRunningCount === 0 &&
+    activeTaskCount === 0
+  ) {
+    const latestActivityMs = Math.max(slUpdatedAtMs, parsed.mtimeMs || 0);
+    const staleLimitMs = liveSl ? 180000 : 90000;
+    if (latestActivityMs > 0 && nowMs - latestActivityMs > staleLimitMs) {
+      effectivePhase = parsed.stepCursor > 0 ? 'turn_done' : 'idle_start';
+      effectiveReason = parsed.stepCursor > 0 ? 'AGY: Waiting for prompt' : 'AGY: Ready';
+    }
+  }
+
+  if (
     (effectivePhase === 'turn_done' || effectivePhase === 'scheduled') &&
     (parsed.lastTurnInitiator === 'system' || (parsed.turnScheduledTask && activeTaskCount > 0))
   ) {
@@ -3251,6 +3321,7 @@ function inspectMainCliForShell(shellPid, { cwd = '', procs = null, childrenMap 
     const info = analyzeAntigravitySession(matchedPid, {
       cwd: cliCwd,
       argsList: matchedNode ? matchedNode.argsList : null,
+      activeChildCount,
     });
     return info ? { ...info, cliPid: matchedPid, cwd: cliCwd || info.cwd || '' } : null;
   }

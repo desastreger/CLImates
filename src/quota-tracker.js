@@ -148,6 +148,11 @@ process.stdin.on('end', () => {
         exceeds200kTokens: Boolean(data.exceeds_200k_tokens),
         agentState: data.agent_state || '',
         cycleMode: data.cycle_mode || '',
+        toolConfirmationPending: Boolean(data.tool_confirmation_pending),
+        pendingInputCount: Number(data.pending_input_count) || 0,
+        subagentRunningCount: Array.isArray(data.subagents)
+          ? data.subagents.filter((s) => s && s.status === 'running').length
+          : 0,
         cost: data.cost || null,
         taskCount: Number(data.task_count) || 0,
       });

@@ -181,11 +181,14 @@ let suppressBlurUntil = 0;
 let procPollTimer = null;
 let extPollTimer = null;
 let extPollInFlight = false;
+let extPollQueued = false;
 let quotaPollTimer = null;
 let quotaHourlyTimer = null;
 let quotaAlertCheckTimer = null;
 let quotaFsWatcher = null;
 let quotaWatchDebounce = null;
+let sessionsFsWatcher = null;
+let sessionsWatchDebounce = null;
 let latestQuotaSnapshot = null;
 let lastQuotaSig = '';
 let currentThemeState = null;
@@ -936,7 +939,10 @@ function emitStatusIfChanged(entry, force = false) {
 // ================= EXTERNAL OS TERMINAL POLLING =================
 
 async function syncExternalTerminalsOnce({ silentInitialNotify = false } = {}) {
-  if (extPollInFlight) return Array.from(externalTerminals.values()).map((e) => e.summary);
+  if (extPollInFlight) {
+    extPollQueued = true;
+    return Array.from(externalTerminals.values()).map((e) => e.summary);
+  }
   extPollInFlight = true;
   try {
     const excludePids = [process.pid, ptyWorker ? ptyWorker.pid : 0].filter(Boolean);
@@ -1006,14 +1012,38 @@ async function syncExternalTerminalsOnce({ silentInitialNotify = false } = {}) {
     return list;
   } finally {
     extPollInFlight = false;
+    if (extPollQueued && !isQuitting) {
+      extPollQueued = false;
+      setImmediate(() => {
+        syncExternalTerminalsOnce({ silentInitialNotify: false });
+      });
+    }
   }
 }
 
+function hasActiveExternalWork() {
+  for (const rec of externalTerminals.values()) {
+    const s = rec && rec.summary;
+    if (s && (s.isMidTurn || (s.status === 'running' && s.category !== 'server'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function startExternalPolling() {
-  if (extPollTimer) clearInterval(extPollTimer);
-  extPollTimer = setInterval(() => {
-    syncExternalTerminalsOnce({ silentInitialNotify: false });
-  }, 1400);
+  if (extPollTimer) {
+    clearTimeout(extPollTimer);
+    extPollTimer = null;
+  }
+  const tick = async () => {
+    if (isQuitting) return;
+    await syncExternalTerminalsOnce({ silentInitialNotify: false });
+    if (isQuitting) return;
+    const delayMs = hasActiveExternalWork() ? 700 : 1400;
+    extPollTimer = setTimeout(tick, delayMs);
+  };
+  extPollTimer = setTimeout(tick, 700);
 }
 
 // ================= PLAN QUOTA & TOKEN ALLOWANCE POLLING =================
@@ -1122,14 +1152,23 @@ function startQuotaPolling() {
   }, 4500);
 
   try {
-    const { telemetryDir } = getQuotaPaths();
+    const { telemetryDir, sessionsDir } = getQuotaPaths();
     fs.mkdirSync(telemetryDir, { recursive: true });
+    fs.mkdirSync(sessionsDir, { recursive: true });
     if (quotaFsWatcher) quotaFsWatcher.close();
     quotaFsWatcher = fs.watch(telemetryDir, () => {
       if (quotaWatchDebounce) clearTimeout(quotaWatchDebounce);
       quotaWatchDebounce = setTimeout(() => {
         syncQuotaAllowance({ forceEmit: false });
       }, 220);
+    });
+    if (sessionsFsWatcher) sessionsFsWatcher.close();
+    sessionsFsWatcher = fs.watch(sessionsDir, () => {
+      if (sessionsWatchDebounce) clearTimeout(sessionsWatchDebounce);
+      sessionsWatchDebounce = setTimeout(() => {
+        syncExternalTerminalsOnce({ silentInitialNotify: false });
+        pollNativeProcessesOnce();
+      }, 75);
     });
   } catch {
     // Fallback to interval polling if fs.watch unavailable
@@ -1272,50 +1311,52 @@ function startPtyWorker() {
   });
 }
 
+function pollNativeProcessesOnce() {
+  if (terminals.size === 0) return;
+  const winFocused = mainWindow && !mainWindow.isDestroyed() ? mainWindow.isFocused() : false;
+  const changed = [];
+
+  for (const entry of terminals.values()) {
+    const isFocused = focusedTerminalId === entry.id && workspaceConfig.windowMode !== 'rail';
+    if (entry.pid) {
+      const snap = inspectTerminalProcess(entry.pid);
+      if (snap) {
+        entry.tracker.updateProcSnapshot(snap, { isFocused, windowFocused: winFocused });
+      }
+      const cliInfo =
+        snap && !snap.isAtShellPrompt
+          ? inspectMainCliForShell(entry.pid, { cwd: snap.cwd })
+          : null;
+      entry.tracker.updateCliIntelligence(cliInfo, { isFocused, windowFocused: winFocused });
+    } else {
+      entry.tracker.evaluate({ isFocused, windowFocused: winFocused });
+    }
+
+    const summary = entry.tracker.getSummary();
+    maybeNotifyDesktop(entry, summary);
+    const serialized = JSON.stringify(summary);
+    if (serialized !== entry.lastJson) {
+      entry.lastJson = serialized;
+      changed.push(summary);
+    }
+  }
+
+  if (changed.length > 0) {
+    sendToRenderer('terminals:status-batch', changed);
+    if (remoteServer && remoteServer.running) {
+      const remoteBatch = changed
+        .map((s) => terminals.get(s.id))
+        .filter(Boolean)
+        .map(serializeNativeEntryForRemote);
+      remoteServer.broadcastStatusBatch(remoteBatch);
+    }
+    updateWindowTitle();
+  }
+}
+
 function startProcPolling() {
   if (procPollTimer) clearInterval(procPollTimer);
-  procPollTimer = setInterval(() => {
-    if (terminals.size === 0) return;
-    const winFocused = mainWindow && !mainWindow.isDestroyed() ? mainWindow.isFocused() : false;
-    const changed = [];
-
-    for (const entry of terminals.values()) {
-      const isFocused = focusedTerminalId === entry.id && workspaceConfig.windowMode !== 'rail';
-      if (entry.pid) {
-        const snap = inspectTerminalProcess(entry.pid);
-        if (snap) {
-          entry.tracker.updateProcSnapshot(snap, { isFocused, windowFocused: winFocused });
-        }
-        const cliInfo =
-          snap && !snap.isAtShellPrompt
-            ? inspectMainCliForShell(entry.pid, { cwd: snap.cwd })
-            : null;
-        entry.tracker.updateCliIntelligence(cliInfo, { isFocused, windowFocused: winFocused });
-      } else {
-        entry.tracker.evaluate({ isFocused, windowFocused: winFocused });
-      }
-
-      const summary = entry.tracker.getSummary();
-      maybeNotifyDesktop(entry, summary);
-      const serialized = JSON.stringify(summary);
-      if (serialized !== entry.lastJson) {
-        entry.lastJson = serialized;
-        changed.push(summary);
-      }
-    }
-
-    if (changed.length > 0) {
-      sendToRenderer('terminals:status-batch', changed);
-      if (remoteServer && remoteServer.running) {
-        const remoteBatch = changed
-          .map((s) => terminals.get(s.id))
-          .filter(Boolean)
-          .map(serializeNativeEntryForRemote);
-        remoteServer.broadcastStatusBatch(remoteBatch);
-      }
-      updateWindowTitle();
-    }
-  }, 650);
+  procPollTimer = setInterval(pollNativeProcessesOnce, 650);
 }
 
 function startX11Bridge() {
@@ -3018,13 +3059,21 @@ app.on('before-quit', () => {
   clearX11StrutSync();
   globalShortcut.unregisterAll();
   if (procPollTimer) clearInterval(procPollTimer);
-  if (extPollTimer) clearInterval(extPollTimer);
+  if (extPollTimer) clearTimeout(extPollTimer);
   if (quotaPollTimer) clearInterval(quotaPollTimer);
   if (quotaHourlyTimer) clearInterval(quotaHourlyTimer);
   if (quotaAlertCheckTimer) clearInterval(quotaAlertCheckTimer);
+  if (sessionsWatchDebounce) clearTimeout(sessionsWatchDebounce);
   if (quotaFsWatcher) {
     try {
       quotaFsWatcher.close();
+    } catch {
+      // ignore
+    }
+  }
+  if (sessionsFsWatcher) {
+    try {
+      sessionsFsWatcher.close();
     } catch {
       // ignore
     }

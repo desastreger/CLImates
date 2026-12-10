@@ -997,6 +997,42 @@
     }
   }
 
+  function clearRemoteOptimisticWorking(rec) {
+    if (!rec) return;
+    if (rec.optimisticWorkingTimer) {
+      clearTimeout(rec.optimisticWorkingTimer);
+      rec.optimisticWorkingTimer = null;
+    }
+    rec.optimisticWorkingUntil = 0;
+  }
+
+  function armRemoteOptimisticWorking(rec, durationMs = 4200) {
+    if (!rec) return;
+    clearRemoteOptimisticWorking(rec);
+    rec.optimisticWorkingUntil = Date.now() + durationMs;
+    rec.optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+    rec.optimisticWorkingTimer = setTimeout(() => {
+      rec.optimisticWorkingTimer = null;
+      if (rec.optimisticWorkingUntil && Date.now() >= rec.optimisticWorkingUntil) {
+        rec.optimisticWorkingUntil = 0;
+        if (state.selectedId === rec.id && dom.feedScroll) {
+          dom.feedScroll.dataset.sig = '';
+          renderFeedContent(rec);
+        }
+      }
+    }, durationMs + 50);
+  }
+
+  function shouldArmRemoteWorking(txt) {
+    if (
+      window.ClimatesRichTranscript &&
+      typeof window.ClimatesRichTranscript.shouldTriggerOptimisticWorking === 'function'
+    ) {
+      return window.ClimatesRichTranscript.shouldTriggerOptimisticWorking(txt);
+    }
+    return Boolean(String(txt || '').trim());
+  }
+
   function renderFeedContent(rec, { preserveTopAnchor = false } = {}) {
     const s = rec.summary || {};
     const feedItems = Array.isArray(rec.fullHistoryFeed)
@@ -1015,20 +1051,24 @@
     if (
       rec.optimisticWorkingUntil &&
       (s.isMidTurn ||
-        ((s.stepCursor || 0) > (rec.optimisticBaseStep || 0) &&
-          !s.isMidTurn &&
-          s.status !== 'running'))
+        s.status === 'needs_action' ||
+        s.status === 'error' ||
+        (s.stepCursor || 0) > (rec.optimisticBaseStep || 0))
     ) {
-      rec.optimisticWorkingUntil = 0;
+      clearRemoteOptimisticWorking(rec);
     }
     const isOptimisticWorking = Boolean(
       rec.optimisticWorkingUntil && Date.now() < rec.optimisticWorkingUntil
     );
-    const isWorking = Boolean(
-      isOptimisticWorking ||
-        s.isMidTurn ||
-        (s.status === 'running' && s.category !== 'server')
-    );
+    const isWorking =
+      window.ClimatesRichTranscript &&
+      typeof window.ClimatesRichTranscript.computeIsSessionWorking === 'function'
+        ? window.ClimatesRichTranscript.computeIsSessionWorking(s, isOptimisticWorking)
+        : Boolean(
+            isOptimisticWorking ||
+              s.isMidTurn ||
+              (!s.cliBrand && s.status === 'running' && s.category !== 'server')
+          );
 
     if (
       Array.isArray(rec.pendingMessages) &&
@@ -1095,8 +1135,8 @@
             !(meta && meta.isIntermediateQuestion) &&
             Boolean(submit || (meta && meta.triggersTurnResume));
           if (shouldShowWorking) {
-            rec.optimisticWorkingUntil = Date.now() + 5500;
-            rec.optimisticBaseStep = (s && s.stepCursor) || 0;
+            armRemoteOptimisticWorking(rec);
+            dom.feedScroll.dataset.sig = '';
             renderFeedContent(rec);
           }
           if (meta && meta.rawKey) {
@@ -1230,6 +1270,16 @@
           ? agyDefaultKey
           : 'Return';
     const safeRepeat = Math.max(1, Math.min(12, Number(repeatCount) || 1));
+    if (key === 'Escape' || key === 'ctrl+c') {
+      clearRemoteOptimisticWorking(rec);
+      if (key === 'ctrl+c' && Array.isArray(rec.pendingMessages)) {
+        rec.pendingMessages.length = 0;
+      }
+      if (state.selectedId === rec.id && dom.feedScroll) {
+        dom.feedScroll.dataset.sig = '';
+        renderFeedContent(rec);
+      }
+    }
 
     if (!rec.isExternal) {
       const writePtyChunk = async (chunk) => {
@@ -1980,8 +2030,10 @@
                 return;
               }
               if (autoSubmit && text) {
-                rec.optimisticWorkingUntil = Date.now() + 5500;
-                rec.optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+                if (shouldArmRemoteWorking(text)) {
+                  armRemoteOptimisticWorking(rec);
+                }
+                dom.feedScroll.dataset.sig = '';
                 renderFeedContent(rec);
                 if (window.ClimatesRichTranscript) {
                   window.ClimatesRichTranscript.scrollToBottom(dom.feedScroll);
@@ -2042,8 +2094,9 @@
         );
         if (intercept && intercept.handled) {
           if (intercept.triggersTurnResume && !intercept.isIntermediateQuestion) {
-            rec.optimisticWorkingUntil = Date.now() + 5500;
-            rec.optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+            armRemoteOptimisticWorking(rec);
+          } else if (intercept.rawKey === 'Escape') {
+            clearRemoteOptimisticWorking(rec);
           }
           dom.feedScroll.dataset.sig = '';
           renderFeedContent(rec);
@@ -2086,8 +2139,9 @@
         }
       }
 
-      rec.optimisticWorkingUntil = Date.now() + 5500;
-      rec.optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+      if (payload.hadAttachments || imagePaths.length > 0 || shouldArmRemoteWorking(text)) {
+        armRemoteOptimisticWorking(rec);
+      }
       dom.feedScroll.dataset.sig = '';
       renderFeedContent(rec);
       if (window.ClimatesRichTranscript) {

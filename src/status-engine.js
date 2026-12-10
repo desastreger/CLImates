@@ -569,6 +569,14 @@ class TerminalStatusTracker {
 
   getSummary() {
     const ci = !this.proc.isAtShellPrompt ? this.cliInfo : null;
+    const cliPhase = ci ? ci.phase || '' : '';
+    const isMidTurn = ci
+      ? cliPhase === 'thinking' || cliPhase === 'tool_running'
+      : Boolean(
+          !this.proc.isAtShellPrompt &&
+            this.status === 'running' &&
+            this.effectiveCategory !== 'server'
+        );
     return {
       id: this.id,
       cwd: this.cwd,
@@ -582,6 +590,8 @@ class TerminalStatusTracker {
       cliBrand: ci ? ci.cliBrand : '',
       cliShort: ci ? ci.cliShort : '',
       cliLabel: ci ? ci.cliLabel : '',
+      cliPhase,
+      isMidTurn,
       sessionId: ci ? ci.sessionId : '',
       modelId: ci ? ci.modelId || '' : '',
       modelFamily: ci ? ci.modelFamily || '' : '',

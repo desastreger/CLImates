@@ -13,6 +13,7 @@ const { inspectTerminalProcess, inspectProcessFromGraph } = require('../src/proc
 const { pollExternalTerminals } = require('../src/external-ingestor');
 const { computeAdaptiveTileBoxes } = require('../src/platform');
 const {
+  analyzeAntigravitySession,
   analyzeClaudeSession,
   analyzeCodexSession,
   parseAntigravityConversation,
@@ -2167,6 +2168,196 @@ async function testAntigravityModelSelectionAndPendingSend() {
   console.log('   ✓ Antigravity Model & Effort Selection, Pending Sending…, & Compact Thinking passed');
 }
 
+async function testRealtimeWorkingAndUnstuckStateMachine() {
+  console.log('2j. Testing real-time Thinking/Working unsticking, statusLine idle/confirm, & PTY mid-turn state...');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-unstuck-test-'));
+  const prevCfg = process.env.CLIMATES_CONFIG_DIR;
+  process.env.CLIMATES_CONFIG_DIR = path.join(tmpRoot, 'climates-cfg');
+
+  try {
+    const convId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const logsDir = path.join(
+      tmpRoot,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      convId,
+      '.system_generated',
+      'logs'
+    );
+    const sessionsDir = path.join(process.env.CLIMATES_CONFIG_DIR, 'telemetry', 'sessions');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.mkdirSync(sessionsDir, { recursive: true });
+
+    const transcriptFile = path.join(logsDir, 'transcript.jsonl');
+    const slFile = path.join(sessionsDir, `${convId}.json`);
+
+    // Case 1: User ran `/compact` or cancelled turn (`CHECKPOINT` / `USER_INPUT` is last step),
+    // and statusLine reports `agentState: "idle"` -> must NOT stay stuck in `thinking`!
+    fs.writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'Hello' }),
+        JSON.stringify({ step_index: 2, type: 'CHECKPOINT', content: 'Compacted summary' }),
+      ].join('\n') + '\n'
+    );
+    const tStat1 = fs.statSync(transcriptFile);
+    fs.writeFileSync(
+      slFile,
+      JSON.stringify({
+        updatedAtMs: Math.round(tStat1.mtimeMs) + 50,
+        conversationId: convId,
+        agentState: 'idle',
+        model: { id: 'Gemini 4 Neon (High)', display_name: 'Gemini 4 Neon (High)', effort: 'high' },
+      })
+    );
+
+    const afterCompact = analyzeAntigravitySession(0, {
+      convIdOverride: convId,
+      homeDir: tmpRoot,
+      useCache: false,
+    });
+    assert.strictEqual(
+      afterCompact.phase,
+      'turn_done',
+      `Expected idle statusLine to clear CHECKPOINT thinking, got ${afterCompact.phase}`
+    );
+
+    // Case 2: Final PLANNER_RESPONSE (`turn_done`) landed 150ms AFTER the last `working` statusLine tick ->
+    // must remain `turn_done` and NEVER be overridden backwards to `thinking`!
+    fs.writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'Hello' }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          content: 'All done!',
+          tool_calls: [],
+        }),
+      ].join('\n') + '\n'
+    );
+    const tStat2 = fs.statSync(transcriptFile);
+    fs.writeFileSync(
+      slFile,
+      JSON.stringify({
+        updatedAtMs: Math.round(tStat2.mtimeMs) - 150,
+        conversationId: convId,
+        agentState: 'working',
+      })
+    );
+
+    const newerTurnDone = analyzeAntigravitySession(0, {
+      convIdOverride: convId,
+      homeDir: tmpRoot,
+      useCache: false,
+    });
+    assert.strictEqual(
+      newerTurnDone.phase,
+      'turn_done',
+      `Newer completed PLANNER_RESPONSE must not be overridden by older working tick, got ${newerTurnDone.phase}`
+    );
+
+    // Case 3: Tool confirmation dialog open (`toolConfirmationPending: true`) -> must be `approval`, not `tool_running`!
+    fs.writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'Run deploy' }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          content: '',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: 'deploy.sh' } }],
+        }),
+      ].join('\n') + '\n'
+    );
+    const tStat3 = fs.statSync(transcriptFile);
+    fs.writeFileSync(
+      slFile,
+      JSON.stringify({
+        updatedAtMs: Math.round(tStat3.mtimeMs) + 60,
+        conversationId: convId,
+        agentState: 'working',
+        toolConfirmationPending: true,
+      })
+    );
+
+    const awaitingConfirm = analyzeAntigravitySession(0, {
+      convIdOverride: convId,
+      homeDir: tmpRoot,
+      useCache: false,
+    });
+    assert.strictEqual(awaitingConfirm.phase, 'approval');
+
+    // Case 4: Native PTY running an idle AI CLI (`status: "running"`, `cliBrand: "antigravity"`, `phase: "turn_done"`)
+    // must expose `isMidTurn: false` and `computeIsSessionWorking` must return `false`!
+    const tracker = new TerminalStatusTracker('t-agy-idle', { cwd: tmpRoot });
+    tracker.updateProcSnapshot(
+      {
+        fgCommand: 'agy',
+        fgComm: 'agy',
+        isAtShellPrompt: false,
+        category: 'ai',
+      },
+      { isFocused: true, windowFocused: true }
+    );
+    tracker.updateCliIntelligence(
+      {
+        cliBrand: 'antigravity',
+        cliShort: 'AGY',
+        cliLabel: 'Antigravity',
+        phase: 'turn_done',
+        reason: 'AGY: Waiting for prompt',
+        stepCursor: 20,
+      },
+      { isFocused: true, windowFocused: true }
+    );
+    const idlePtySummary = tracker.getSummary();
+    assert.strictEqual(idlePtySummary.status, 'running');
+    assert.strictEqual(idlePtySummary.isMidTurn, false);
+    assert.strictEqual(
+      RichTranscript.computeIsSessionWorking(idlePtySummary, false),
+      false,
+      'Idle AI CLI in native PTY must not render as Working'
+    );
+
+    tracker.updateCliIntelligence(
+      {
+        cliBrand: 'antigravity',
+        cliShort: 'AGY',
+        cliLabel: 'Antigravity',
+        phase: 'tool_running',
+        reason: 'AGY: run_command',
+        stepCursor: 30,
+      },
+      { isFocused: true, windowFocused: true }
+    );
+    const busyPtySummary = tracker.getSummary();
+    assert.strictEqual(busyPtySummary.isMidTurn, true);
+    assert.strictEqual(RichTranscript.computeIsSessionWorking(busyPtySummary, false), true);
+
+    // Case 5: Utility slash commands do not arm optimistic working
+    assert.strictEqual(RichTranscript.shouldTriggerOptimisticWorking('/usage'), false);
+    assert.strictEqual(RichTranscript.shouldTriggerOptimisticWorking('/model gemini-4-neon-high'), false);
+    assert.strictEqual(RichTranscript.shouldTriggerOptimisticWorking('/effort xhigh'), false);
+    assert.strictEqual(
+      RichTranscript.shouldTriggerOptimisticWorking('/model gemini-4-neon-high Audit auth flow'),
+      true
+    );
+    assert.strictEqual(RichTranscript.shouldTriggerOptimisticWorking('Fix this bug'), true);
+  } finally {
+    if (prevCfg === undefined) {
+      delete process.env.CLIMATES_CONFIG_DIR;
+    } else {
+      process.env.CLIMATES_CONFIG_DIR = prevCfg;
+    }
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  console.log('   ✓ Real-time Thinking/Working unsticking, statusLine idle/confirm, & PTY mid-turn state passed');
+}
+
 async function testElectronSmoke() {
   console.log('3. Testing full Electron desktop app boot & DOM rendering...');
   const electronBin = path.join(__dirname, '..', 'node_modules', '.bin', 'electron');
@@ -2194,6 +2385,7 @@ async function testElectronSmoke() {
     await testStudioCommandsAttachmentsAndCrossPlatform();
     await testSettingsAndAccessibilitySuite();
     await testAntigravityModelSelectionAndPendingSend();
+    await testRealtimeWorkingAndUnstuckStateMachine();
     await testElectronSmoke();
     console.log('\nALL VERIFICATION CHECKS PASSED!');
     process.exit(0);

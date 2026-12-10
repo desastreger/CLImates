@@ -2588,14 +2588,43 @@
     );
 
     const reason = String((summary && summary.statusReason) || '');
-    const isThinking = !reason || /thinking|working/i.test(reason);
+    const cliPhase = String((summary && summary.cliPhase) || '');
+    const isToolWork =
+      cliPhase === 'tool_running' ||
+      (Boolean(reason) && !/thinking|reasoning/i.test(reason) && !/^idle$/i.test(reason));
 
     const label = document.createElement('span');
     label.className = 'rt-working-label';
-    label.textContent = isThinking ? 'Thinking' : 'Working';
+    label.textContent = isToolWork ? 'Working' : 'Thinking';
 
     row.append(dots, label);
     return row;
+  }
+
+  function computeIsSessionWorking(summary, isOptimisticWorking = false) {
+    if (isOptimisticWorking) return true;
+    const s = summary || {};
+    if (s.cliBrand) {
+      return Boolean(
+        s.isMidTurn || s.cliPhase === 'thinking' || s.cliPhase === 'tool_running'
+      );
+    }
+    return Boolean(s.isMidTurn || (s.status === 'running' && s.category !== 'server'));
+  }
+
+  function shouldTriggerOptimisticWorking(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return false;
+    if (
+      /^\/(usage|cost|help|clear|new|status|doctor|memory|diff|approval|init|model|effort)(?:\s|$)/i.test(
+        trimmed
+      )
+    ) {
+      // Allow one-shot `/model <slug> <prompt>` (3+ tokens) to trigger optimistic working
+      if (/^\/model\s+\S+\s+\S+/i.test(trimmed)) return true;
+      return false;
+    }
+    return true;
   }
 
   function normalizePendingPromptText(raw) {
@@ -2894,11 +2923,7 @@
       containerEl.appendChild(histBtn);
     }
 
-    const isWorking = Boolean(
-      opts.isWorking ||
-        summary.isMidTurn ||
-        (summary.status === 'running' && summary.category !== 'server')
-    );
+    const isWorking = computeIsSessionWorking(summary, Boolean(opts.isWorking));
 
     const activePending = Array.isArray(opts.pendingMessages)
       ? reconcilePendingMessages(opts.pendingMessages, feedItems, summary)
@@ -2961,6 +2986,8 @@
     tokenizeInline,
     renderMarkdownInto,
     renderSessionTranscript,
+    computeIsSessionWorking,
+    shouldTriggerOptimisticWorking,
     createPendingSendEntry,
     reconcilePendingMessages,
     resolvePendingQuestionComposerIntercept,

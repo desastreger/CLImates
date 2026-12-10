@@ -7,7 +7,7 @@ const path = require('path');
 const { buildCrossPlatformCliEnv } = require('./quota-tracker');
 
 const MODEL_CACHE_TTL_MS = 15 * 60 * 1000;
-const OPTIMISTIC_MODEL_TTL_MS = 18 * 1000;
+const SESSION_MODEL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const SAFE_MODEL_SLUG_RE = /^[A-Za-z0-9._:/-]{1,120}$/;
 const SAFE_EFFORT_LEVELS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -543,15 +543,42 @@ function getCatalogCachePath(homeDir = os.homedir()) {
   return path.join(baseDir, 'telemetry', 'antigravity-models.json');
 }
 
-function readAgyDefaultModelSetting(homeDir = os.homedir()) {
+function readAgyDefaultModelSettingInfo(homeDir = os.homedir()) {
   try {
     const settingsPath = path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
-    if (!fs.existsSync(settingsPath)) return '';
+    if (!fs.existsSync(settingsPath)) return { model: '', mtimeMs: 0 };
+    const st = fs.statSync(settingsPath);
     const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    return typeof parsed.model === 'string' ? parsed.model.trim() : '';
+    return {
+      model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
+      mtimeMs: st ? st.mtimeMs : 0,
+    };
   } catch {
-    return '';
+    return { model: '', mtimeMs: 0 };
   }
+}
+
+function readAgyDefaultModelSetting(homeDir = os.homedir()) {
+  return readAgyDefaultModelSettingInfo(homeDir).model;
+}
+
+function extractCliArgsModelAndEffort(argsList) {
+  const args = Array.isArray(argsList) ? argsList : [];
+  let model = '';
+  let effort = '';
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i] || '');
+    if (a === '--model' && args[i + 1] && !String(args[i + 1]).startsWith('-')) {
+      model = String(args[++i]).trim();
+    } else if (a.startsWith('--model=')) {
+      model = a.slice(8).trim();
+    } else if (a === '--effort' && args[i + 1] && !String(args[i + 1]).startsWith('-')) {
+      effort = normalizeEffortToken(args[++i]);
+    } else if (a.startsWith('--effort=')) {
+      effort = normalizeEffortToken(a.slice(9));
+    }
+  }
+  return { model, effort };
 }
 
 function resolveAgyExecutable(homeDir = os.homedir()) {
@@ -909,8 +936,56 @@ function resolveModelSwitchCommand({
   return { ok: false, error: 'Specify a model or reasoning effort level' };
 }
 
-function setOptimisticSessionModel(keys, targetMeta) {
+let sessionModelsDiskLoaded = false;
+
+function getSessionModelsStorePath() {
+  const baseDir =
+    process.env.CLIMATES_CONFIG_DIR || path.join(os.homedir(), '.config', 'climates');
+  return path.join(baseDir, 'telemetry', 'session-models.json');
+}
+
+function ensureSessionModelsLoaded() {
+  if (sessionModelsDiskLoaded) return;
+  sessionModelsDiskLoaded = true;
+  try {
+    const p = getSessionModelsStorePath();
+    if (!fs.existsSync(p)) return;
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const now = Date.now();
+    if (raw && typeof raw === 'object') {
+      for (const [k, v] of Object.entries(raw)) {
+        if (v && typeof v === 'object' && now - (Number(v.updatedAtMs) || 0) < SESSION_MODEL_MAX_AGE_MS) {
+          optimisticModelByKey.set(k, v);
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function persistSessionModelsToDisk() {
+  try {
+    const p = getSessionModelsStorePath();
+    fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
+    const obj = {};
+    const now = Date.now();
+    for (const [k, v] of optimisticModelByKey.entries()) {
+      if (v && now - (Number(v.updatedAtMs) || 0) < SESSION_MODEL_MAX_AGE_MS) {
+        obj[k] = v;
+      }
+    }
+    const tmp = `${p}.tmp.${process.pid}.${now}`;
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, p);
+  } catch {
+    // ignore
+  }
+}
+
+function setOptimisticSessionModel(keys, targetMeta, explicitUpdatedAtMs = 0) {
   if (!targetMeta || (!targetMeta.displayName && !targetMeta.modelId)) return;
+  ensureSessionModelsLoaded();
   const keyList = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
   const record = {
     modelId: targetMeta.modelId || '',
@@ -919,31 +994,54 @@ function setOptimisticSessionModel(keys, targetMeta) {
     shortLabel:
       targetMeta.shortLabel ||
       formatShortModelLabel(targetMeta.displayName || targetMeta.modelId, targetMeta.effort),
-    updatedAtMs: Date.now(),
+    updatedAtMs: Number(explicitUpdatedAtMs) || Date.now(),
   };
+  let changed = false;
   for (const k of keyList) {
-    optimisticModelByKey.set(String(k), record);
+    const prev = optimisticModelByKey.get(String(k));
+    if (
+      !prev ||
+      prev.modelId !== record.modelId ||
+      prev.displayName !== record.displayName ||
+      prev.effort !== record.effort ||
+      record.updatedAtMs > prev.updatedAtMs
+    ) {
+      optimisticModelByKey.set(String(k), record);
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistSessionModelsToDisk();
   }
 }
 
 function getOptimisticSessionModel(keys, telemetryUpdatedAtMs = 0) {
+  ensureSessionModelsLoaded();
   const now = Date.now();
   const keyList = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
+  let mutated = false;
+  let match = null;
   for (const k of keyList) {
     const rec = optimisticModelByKey.get(String(k));
     if (!rec) continue;
-    if (now - rec.updatedAtMs > OPTIMISTIC_MODEL_TTL_MS) {
+    if (now - (Number(rec.updatedAtMs) || 0) > SESSION_MODEL_MAX_AGE_MS) {
       optimisticModelByKey.delete(String(k));
+      mutated = true;
       continue;
     }
-    // Once live statusLine telemetry updates AFTER our switch (+150ms grace), hand off to real telemetry
-    if (telemetryUpdatedAtMs && telemetryUpdatedAtMs > rec.updatedAtMs + 150) {
+    // Antigravity only invokes `statusLine` on turn activity (not while idle after `/model`),
+    // so keep the session override until live telemetry updates AFTER the switch (+450ms).
+    if (telemetryUpdatedAtMs && telemetryUpdatedAtMs > (Number(rec.updatedAtMs) || 0) + 450) {
       optimisticModelByKey.delete(String(k));
+      mutated = true;
       continue;
     }
-    return rec;
+    if (!match) match = rec;
   }
-  return null;
+  if (mutated) {
+    persistSessionModelsToDisk();
+  }
+  return match;
 }
 
 module.exports = {
@@ -958,6 +1056,8 @@ module.exports = {
   parseAgyModelsOutput,
   groupModelsIntoFamilies,
   readAgyDefaultModelSetting,
+  readAgyDefaultModelSettingInfo,
+  extractCliArgsModelAndEffort,
   listCliModels,
   warmAgyModelCatalog,
   resolveModelSwitchCommand,

@@ -189,6 +189,8 @@ let quotaFsWatcher = null;
 let quotaWatchDebounce = null;
 let sessionsFsWatcher = null;
 let sessionsWatchDebounce = null;
+let agySettingsFsWatcher = null;
+let agySettingsWatchDebounce = null;
 let latestQuotaSnapshot = null;
 let lastQuotaSig = '';
 let currentThemeState = null;
@@ -1152,7 +1154,7 @@ function startQuotaPolling() {
   }, 4500);
 
   try {
-    const { telemetryDir, sessionsDir } = getQuotaPaths();
+    const { telemetryDir, sessionsDir, agySettingsFile } = getQuotaPaths();
     fs.mkdirSync(telemetryDir, { recursive: true });
     fs.mkdirSync(sessionsDir, { recursive: true });
     if (quotaFsWatcher) quotaFsWatcher.close();
@@ -1170,6 +1172,18 @@ function startQuotaPolling() {
         pollNativeProcessesOnce();
       }, 75);
     });
+    const agyDir = path.dirname(agySettingsFile);
+    if (fs.existsSync(agyDir)) {
+      if (agySettingsFsWatcher) agySettingsFsWatcher.close();
+      agySettingsFsWatcher = fs.watch(agyDir, (_ev, fname) => {
+        if (fname && String(fname) !== 'settings.json') return;
+        if (agySettingsWatchDebounce) clearTimeout(agySettingsWatchDebounce);
+        agySettingsWatchDebounce = setTimeout(() => {
+          syncExternalTerminalsOnce({ silentInitialNotify: false });
+          pollNativeProcessesOnce();
+        }, 90);
+      });
+    }
   } catch {
     // Fallback to interval polling if fs.watch unavailable
   }
@@ -1795,10 +1809,30 @@ function registerIpcHandlers() {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
     if (parsed.username || parsed.password) return false;
 
+    if (parsed.hostname === '0.0.0.0') {
+      parsed.hostname = '127.0.0.1';
+    }
+
+    const hn = parsed.hostname.toLowerCase();
+    const ipv4Match = hn.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    let isPrivateIpv4 = false;
+    if (ipv4Match) {
+      const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+      isPrivateIpv4 =
+        a === 127 ||
+        a === 10 ||
+        (a === 192 && b === 168) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 100 && b >= 64 && b <= 127);
+    }
+
     const isLocalDev =
-      parsed.hostname === 'localhost' ||
-      parsed.hostname === '127.0.0.1' ||
-      parsed.hostname === '[::1]';
+      isPrivateIpv4 ||
+      hn === 'localhost' ||
+      hn === '[::1]' ||
+      hn.endsWith('.localhost') ||
+      hn.endsWith('.local') ||
+      hn.endsWith('.ts.net');
 
     if (!isLocalDev && mainWindow && !mainWindow.isDestroyed()) {
       const { response } = await dialog.showMessageBox(mainWindow, {
@@ -3064,6 +3098,7 @@ app.on('before-quit', () => {
   if (quotaHourlyTimer) clearInterval(quotaHourlyTimer);
   if (quotaAlertCheckTimer) clearInterval(quotaAlertCheckTimer);
   if (sessionsWatchDebounce) clearTimeout(sessionsWatchDebounce);
+  if (agySettingsWatchDebounce) clearTimeout(agySettingsWatchDebounce);
   if (quotaFsWatcher) {
     try {
       quotaFsWatcher.close();
@@ -3074,6 +3109,13 @@ app.on('before-quit', () => {
   if (sessionsFsWatcher) {
     try {
       sessionsFsWatcher.close();
+    } catch {
+      // ignore
+    }
+  }
+  if (agySettingsFsWatcher) {
+    try {
+      agySettingsFsWatcher.close();
     } catch {
       // ignore
     }

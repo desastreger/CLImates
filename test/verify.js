@@ -2358,6 +2358,141 @@ async function testRealtimeWorkingAndUnstuckStateMachine() {
   console.log('   ✓ Real-time Thinking/Working unsticking, statusLine idle/confirm, & PTY mid-turn state passed');
 }
 
+async function testParkedSendingClearModelSyncAndIpAutolinks() {
+  console.log('2k. Testing parked Sending… auto-clear, persistent idle model sync, & clickable IP/localhost links...');
+
+  // 1. Parked / idle session must clear pending "Sending…" promptly once transportDoneAt elapsed
+  const parkedSummary = {
+    cliBrand: 'antigravity',
+    isMidTurn: false,
+    cliPhase: 'turn_done',
+    status: 'idle',
+    pendingInputCount: 0,
+    feedTotalCount: 1,
+  };
+  const existingFeed = [{ kind: 'user', label: 'You', text: 'Earlier message' }];
+  const stuckCandidate = RichTranscript.createPendingSendEntry({
+    text: 'We need clickable IP links',
+    rawUserText: 'We need clickable IP links',
+    feedItems: existingFeed,
+    summary: parkedSummary,
+  });
+  stuckCandidate.transportDoneAt = Date.now() - 3200;
+  const parkedPending = [stuckCandidate];
+  RichTranscript.reconcilePendingMessages(parkedPending, existingFeed, parkedSummary);
+  assert.strictEqual(
+    parkedPending.length,
+    0,
+    'Parked/idle session must clear pending Sending… once transportDoneAt + 3s elapsed without turn start'
+  );
+
+  // 2. Idle model override must NOT revert after 18s (since agy does not invoke statusLine on idle /model),
+  // AND manual `/model` updates in `settings.json` on an active terminal must update `analyzeAntigravitySession`!
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-modelsync-test-'));
+  const prevCfg = process.env.CLIMATES_CONFIG_DIR;
+  process.env.CLIMATES_CONFIG_DIR = path.join(tmpRoot, 'climates-cfg');
+  try {
+    const thirtySecAgo = Date.now() - 30000;
+    ModelCatalog.setOptimisticSessionModel(
+      ['conv-idle-persist'],
+      ModelCatalog.parseModelMetadata('Gemini 4 Neon (XHigh)', 'xhigh'),
+      thirtySecAgo
+    );
+    const stillActive = ModelCatalog.getOptimisticSessionModel(
+      ['conv-idle-persist'],
+      thirtySecAgo - 50000
+    );
+    assert(stillActive && stillActive.shortLabel === 'Neon · XHigh', 'Idle model switch must not revert after 18s');
+
+    const handedOff = ModelCatalog.getOptimisticSessionModel(
+      ['conv-idle-persist'],
+      thirtySecAgo + 1000
+    );
+    assert.strictEqual(handedOff, null, 'Model override must hand off once newer statusLine telemetry arrives');
+
+    // Manual `/model` inside OS terminal updates `~/.gemini/antigravity-cli/settings.json` while statusLine is older
+    const convId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    const agyDir = path.join(tmpRoot, '.gemini', 'antigravity-cli');
+    const logsDir = path.join(agyDir, 'brain', convId, '.system_generated', 'logs');
+    const sessionsDir = path.join(process.env.CLIMATES_CONFIG_DIR, 'telemetry', 'sessions');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.mkdirSync(sessionsDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(logsDir, 'transcript.jsonl'),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-carbon-high', content: 'Hi' }) + '\n'
+    );
+    const oldSlTime = Date.now() - 120000;
+    fs.writeFileSync(
+      path.join(sessionsDir, `${convId}.json`),
+      JSON.stringify({
+        updatedAtMs: oldSlTime,
+        conversationId: convId,
+        agentState: 'idle',
+        model: { id: 'Gemini 4 Carbon (High)', display_name: 'Gemini 4 Carbon (High)', effort: 'high' },
+      })
+    );
+    const settingsFile = path.join(agyDir, 'settings.json');
+    fs.writeFileSync(settingsFile, JSON.stringify({ model: 'Claude Opus 5.5 (High)' }));
+    const settingsMtime = fs.statSync(settingsFile).mtimeMs;
+
+    const syncedInfo = analyzeAntigravitySession(0, {
+      convIdOverride: convId,
+      homeDir: tmpRoot,
+      ptsMtimeMs: settingsMtime,
+      isOsWindowFocused: true,
+      useCache: false,
+    });
+    assert.strictEqual(syncedInfo.modelShort, 'Opus 5.5 · High');
+  } finally {
+    if (prevCfg === undefined) {
+      delete process.env.CLIMATES_CONFIG_DIR;
+    } else {
+      process.env.CLIMATES_CONFIG_DIR = prevCfg;
+    }
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // 3. Clickable bare IPv4, `localhost:port`, `0.0.0.0:port`, `.ts.net`, inline backticks, & negative checks
+  assert.strictEqual(
+    RichTranscript.parseNavigableAddress('100.64.65.42:7780'),
+    'http://100.64.65.42:7780'
+  );
+  assert.strictEqual(
+    RichTranscript.parseNavigableAddress('192.168.1.50'),
+    'http://192.168.1.50'
+  );
+  assert.strictEqual(
+    RichTranscript.parseNavigableAddress('0.0.0.0:5173'),
+    'http://127.0.0.1:5173'
+  );
+  assert.strictEqual(
+    RichTranscript.parseNavigableAddress('localhost:3000/dashboard', { remoteHost: '100.64.65.42' }),
+    'http://100.64.65.42:3000/dashboard'
+  );
+  assert.strictEqual(
+    RichTranscript.parseNavigableAddress('nachoserver.tail1234.ts.net:7780'),
+    'http://nachoserver.tail1234.ts.net:7780'
+  );
+  assert.strictEqual(
+    RichTranscript.parseNavigableAddress('app.js:123'),
+    '',
+    'Source file:line references must not be treated as URLs'
+  );
+  assert.strictEqual(RichTranscript.parseNavigableAddress('999.0.0.1:8080'), '');
+  assert.strictEqual(RichTranscript.parseNavigableAddress('javascript:alert(1)'), '');
+
+  const inlineToks = RichTranscript.tokenizeInline(
+    'Server listening at 100.64.65.42:7780 and localhost:3000/api (see app.js:42).'
+  );
+  const autoLinks = inlineToks.filter((t) => t.type === 'autolink');
+  assert.strictEqual(autoLinks.length, 2, `Expected 2 autolinks, got ${JSON.stringify(autoLinks)}`);
+  assert.strictEqual(autoLinks[0].href, '100.64.65.42:7780');
+  assert.strictEqual(autoLinks[1].href, 'localhost:3000/api');
+
+  console.log('   ✓ Parked Sending… auto-clear, persistent idle model sync, & clickable IP/localhost links passed');
+}
+
 async function testElectronSmoke() {
   console.log('3. Testing full Electron desktop app boot & DOM rendering...');
   const electronBin = path.join(__dirname, '..', 'node_modules', '.bin', 'electron');
@@ -2386,6 +2521,7 @@ async function testElectronSmoke() {
     await testSettingsAndAccessibilitySuite();
     await testAntigravityModelSelectionAndPendingSend();
     await testRealtimeWorkingAndUnstuckStateMachine();
+    await testParkedSendingClearModelSyncAndIpAutolinks();
     await testElectronSmoke();
     console.log('\nALL VERIFICATION CHECKS PASSED!');
     process.exit(0);

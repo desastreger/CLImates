@@ -2881,3 +2881,21 @@ html[data-reduced-motion="true"] .rt-sending-dot {
     transform: scale(1.15);
   }
 }
+
+/* Clickable URL / IP / localhost Inline Code & Code-Fence Links */
+.rt-code-link {
+  text-decoration: none;
+}
+
+.rt-code-link .rt-inline-code {
+  color: var(--rt-accent, var(--accent));
+  border-color: var(--rt-accent, var(--border-strong));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.rt-code-link:hover .rt-inline-code,
+.rt-fence-link:hover {
+  filter: brightness(1.15);
+}

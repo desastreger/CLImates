@@ -1395,6 +1395,37 @@
           (rec.summary.cliBrand === 'antigravity' || rec.summary.fgCommand === 'agy')
       );
 
+    const ensureRecPendingReconcileTimer = () => {
+      if (rec._pendingReconcileTimer) return;
+      rec._pendingReconcileTimer = setInterval(() => {
+        if (!Array.isArray(rec._pendingMessages) || rec._pendingMessages.length === 0) {
+          clearInterval(rec._pendingReconcileTimer);
+          rec._pendingReconcileTimer = null;
+          return;
+        }
+        const beforeLen = rec._pendingMessages.length;
+        const curFeed = rec._fullHistoryFeed || (rec.summary && rec.summary.feed) || [];
+        if (
+          window.ClimatesRichTranscript &&
+          typeof window.ClimatesRichTranscript.reconcilePendingMessages === 'function'
+        ) {
+          window.ClimatesRichTranscript.reconcilePendingMessages(
+            rec._pendingMessages,
+            curFeed,
+            rec.summary
+          );
+        }
+        if (rec._pendingMessages.length !== beforeLen) {
+          rec._lastFeedSig = '';
+          updateExternalHostContent(rec);
+        }
+        if (rec._pendingMessages.length === 0 && rec._pendingReconcileTimer) {
+          clearInterval(rec._pendingReconcileTimer);
+          rec._pendingReconcileTimer = null;
+        }
+      }, 900);
+    };
+
     const clearRecOptimisticWorking = () => {
       if (rec._optimisticWorkingTimer) {
         clearTimeout(rec._optimisticWorkingTimer);
@@ -1609,6 +1640,7 @@
           if (pendingEntry) {
             if (!Array.isArray(rec._pendingMessages)) rec._pendingMessages = [];
             rec._pendingMessages.push(pendingEntry);
+            ensureRecPendingReconcileTimer();
           }
         }
 
@@ -1630,12 +1662,14 @@
         ).finally(() => {
           if (pendingEntry) {
             pendingEntry.transportDoneAt = Date.now();
-            if (!rec.summary || !rec.summary.cliBrand) {
-              setTimeout(() => {
-                rec._lastFeedSig = '';
-                updateExternalHostContent(rec);
-              }, 950);
-            }
+            ensureRecPendingReconcileTimer();
+            setTimeout(() => {
+              if (!Array.isArray(rec._pendingMessages) || rec._pendingMessages.length === 0) {
+                return;
+              }
+              rec._lastFeedSig = '';
+              updateExternalHostContent(rec);
+            }, 950);
           }
         });
       }
@@ -2487,6 +2521,10 @@
 
       const bodyEl = paneEl.querySelector('.pane-body');
       bodyEl.appendChild(rec.hostEl);
+
+      if (rec._studioCtrl && typeof rec._studioCtrl.syncSessionButtons === 'function') {
+        rec._studioCtrl.syncSessionButtons();
+      }
 
       if (rec.isExternal && rec.extViewMode === 'feed' && window.ClimatesRichTranscript) {
         const feedScroll = rec.hostEl.querySelector('.ext-feed-scroll');
@@ -4603,6 +4641,31 @@
     syncWindowModeUi();
     renderGridStructure();
     scheduleSidebarRender();
+
+    // Active background poll to ensure every session's current model, effort, mode, & status
+    // button stays accurately synchronized even when idle or switched directly in the terminal.
+    if (!cfg.isSmokeTest) {
+      let modelSyncInFlight = false;
+      setInterval(async () => {
+        if (modelSyncInFlight || document.hidden) return;
+        modelSyncInFlight = true;
+        try {
+          const list = await window.climates.scanExternalTerminals();
+          if (Array.isArray(list) && list.length > 0) {
+            upsertExternalTerminals(list, []);
+          }
+          for (const rec of state.terminals.values()) {
+            if (rec._studioCtrl && typeof rec._studioCtrl.syncSessionButtons === 'function') {
+              rec._studioCtrl.syncSessionButtons();
+            }
+          }
+        } catch {
+          // ignore transient IPC error
+        } finally {
+          modelSyncInFlight = false;
+        }
+      }, 2500);
+    }
   }
 
   boot();

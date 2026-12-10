@@ -599,6 +599,7 @@ class TerminalStatusTracker {
       modelShort: ci ? ci.modelShort || '' : '',
       reasoningEffort: ci ? ci.reasoningEffort || '' : '',
       cycleMode: ci ? ci.cycleMode || '' : '',
+      pendingInputCount: ci ? Number(ci.pendingInputCount) || 0 : 0,
       contextTokens: ci ? ci.contextTokens || 0 : 0,
       contextPct: ci && typeof ci.contextPct === 'number' ? ci.contextPct : null,
       sessionTitle: ci ? ci.sessionTitle || '' : '',

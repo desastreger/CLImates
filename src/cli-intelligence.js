@@ -9,7 +9,9 @@ const { fileURLToPath } = require('url');
 const {
   parseModelMetadata,
   formatShortModelLabel,
-  readAgyDefaultModelSetting,
+  readAgyDefaultModelSettingInfo,
+  extractCliArgsModelAndEffort,
+  setOptimisticSessionModel,
   getOptimisticSessionModel,
 } = require('./model-catalog');
 
@@ -1671,16 +1673,25 @@ function parseAntigravityConversation(
 }
 
 function analyzeAntigravitySession(pid, opts = {}) {
+  const effectiveArgs =
+    Array.isArray(opts.argsList) && opts.argsList.length > 0
+      ? opts.argsList
+      : pid
+        ? readCmdlineArgs(pid)
+        : [];
   const convId =
     opts.convIdOverride ||
-    findAgyConversationId(pid, { argsList: opts.argsList || null, cwd: opts.cwd || '' });
+    findAgyConversationId(pid, { argsList: effectiveArgs, cwd: opts.cwd || '' });
   const resumeCommand = buildAgyResumeCommand(pid, convId);
-  const defaultSettingModel = readAgyDefaultModelSetting(opts.homeDir || os.homedir());
+  const settingsInfo = readAgyDefaultModelSettingInfo(opts.homeDir || os.homedir());
+  const defaultSettingModel = settingsInfo.model;
+  const cliFlagOverride = extractCliArgsModelAndEffort(effectiveArgs);
+
   if (!convId) {
     const optNoConv = getOptimisticSessionModel([pid ? `pid:${pid}` : '']);
     const metaNoConv = parseModelMetadata(
-      (optNoConv && optNoConv.displayName) || defaultSettingModel,
-      (optNoConv && optNoConv.effort) || ''
+      (optNoConv && optNoConv.displayName) || cliFlagOverride.model || defaultSettingModel,
+      (optNoConv && optNoConv.effort) || cliFlagOverride.effort || ''
     );
     return {
       cliBrand: 'antigravity',
@@ -1692,6 +1703,7 @@ function analyzeAntigravitySession(pid, opts = {}) {
       modelName: metaNoConv.displayName,
       modelShort: metaNoConv.shortLabel,
       reasoningEffort: metaNoConv.effort,
+      pendingInputCount: 0,
       phase: 'idle_start',
       reason: 'AGY: Ready',
       stepCursor: 0,
@@ -1709,20 +1721,33 @@ function analyzeAntigravitySession(pid, opts = {}) {
   const parsed = parseAntigravityConversation(convId, opts);
   const liveSl = readAgyTelemetrySession(convId);
   const slUpdatedAtMs = (liveSl && Number(liveSl.updatedAtMs)) || 0;
-  const optModel = getOptimisticSessionModel(
-    [convId, pid ? `pid:${pid}` : ''],
-    slUpdatedAtMs
-  );
+  const sessionKeys = [convId, pid ? `pid:${pid}` : ''].filter(Boolean);
+
+  // If the user switched `/model` or `/effort` directly inside this OS terminal window while idle,
+  // `agy` updates `settings.json` immediately without invoking `statusLine` until the next turn.
+  // Attribute the fresh `settings.json` model to this session when its PTY/window was just active!
+  if (
+    defaultSettingModel &&
+    settingsInfo.mtimeMs > slUpdatedAtMs + 250 &&
+    ((opts.ptsMtimeMs && Math.abs(opts.ptsMtimeMs - settingsInfo.mtimeMs) < 12000) ||
+      (opts.isOsWindowFocused && Date.now() - settingsInfo.mtimeMs < 15000))
+  ) {
+    const inferredMeta = parseModelMetadata(defaultSettingModel);
+    setOptimisticSessionModel(sessionKeys, inferredMeta, Math.round(settingsInfo.mtimeMs));
+  }
+
+  const optModel = getOptimisticSessionModel(sessionKeys, slUpdatedAtMs);
   const slModel = liveSl && liveSl.model && (liveSl.model.display_name || liveSl.model.id);
   const slEffort = (liveSl && liveSl.model && liveSl.model.effort) || '';
   const rawEffectiveModel =
     (optModel && (optModel.displayName || optModel.modelId)) ||
     slModel ||
     parsed.modelName ||
+    cliFlagOverride.model ||
     defaultSettingModel;
   const rawEffectiveEffort =
     (optModel && optModel.effort) ||
-    (rawEffectiveModel === slModel ? slEffort : '');
+    (rawEffectiveModel === slModel ? slEffort : cliFlagOverride.effort || '');
   const modelMeta = parseModelMetadata(rawEffectiveModel, rawEffectiveEffort);
   const contextWindowSize =
     (liveSl && liveSl.contextWindow && Number(liveSl.contextWindow.context_window_size)) ||
@@ -1837,6 +1862,7 @@ function analyzeAntigravitySession(pid, opts = {}) {
     modelShort: modelMeta.shortLabel || formatShortModelLabel(rawEffectiveModel),
     reasoningEffort: modelMeta.effort,
     cycleMode: (liveSl && liveSl.cycleMode) || '',
+    pendingInputCount: (liveSl && Number(liveSl.pendingInputCount)) || 0,
     contextPct,
     resumeCommand,
   };
@@ -3246,7 +3272,10 @@ function resolveAuthorizedSessionFile(summary, rawRequestedPath) {
 // UNIFIED ENTRYPOINT FOR ANY TERMINAL TREE
 // ============================================================================
 
-function inspectMainCliForShell(shellPid, { cwd = '', procs = null, childrenMap = null } = {}) {
+function inspectMainCliForShell(
+  shellPid,
+  { cwd = '', procs = null, childrenMap = null, ptsMtimeMs = 0, isOsWindowFocused = false } = {}
+) {
   if (!shellPid) return null;
   if (process.platform !== 'linux' && (!procs || !childrenMap)) return null;
 
@@ -3322,6 +3351,8 @@ function inspectMainCliForShell(shellPid, { cwd = '', procs = null, childrenMap 
       cwd: cliCwd,
       argsList: matchedNode ? matchedNode.argsList : null,
       activeChildCount,
+      ptsMtimeMs,
+      isOsWindowFocused,
     });
     return info ? { ...info, cliPid: matchedPid, cwd: cliCwd || info.cwd || '' } : null;
   }

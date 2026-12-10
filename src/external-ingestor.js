@@ -497,6 +497,7 @@ function buildExternalTerminalRecord({
     modelShort: cliInfo ? cliInfo.modelShort || '' : '',
     reasoningEffort: cliInfo ? cliInfo.reasoningEffort || '' : '',
     cycleMode: cliInfo ? cliInfo.cycleMode || '' : '',
+    pendingInputCount: cliInfo ? Number(cliInfo.pendingInputCount) || 0 : 0,
     contextTokens: cliInfo ? cliInfo.contextTokens || 0 : 0,
     contextPct: cliInfo && typeof cliInfo.contextPct === 'number' ? cliInfo.contextPct : null,
     sessionTitle: cliInfo ? cliInfo.sessionTitle || '' : '',
@@ -631,11 +632,17 @@ async function pollExternalTerminals({ excludePids = [], focusedExtId = null } =
       // ignore
     }
 
+    const isOsWindowFocused = xid > 0 && xid === activeXid;
+    const isClimatesViewing = Boolean(focusedExtId && focusedExtId === extId);
+    const isActivelyViewed = isOsWindowFocused || isClimatesViewing;
+
     // Unified Intelligence for Antigravity, Codex, and Claude Code!
     const cliInfo = inspectMainCliForShell(shellProc.pid, {
       cwd: snap.cwd,
       procs,
       childrenMap,
+      ptsMtimeMs,
+      isOsWindowFocused,
     });
 
     const descendants = collectDescendants(shellProc.pid, childrenMap);
@@ -653,10 +660,6 @@ async function pollExternalTerminals({ excludePids = [], focusedExtId = null } =
         bgTasks.push(dp.comm);
       }
     }
-
-    const isOsWindowFocused = xid > 0 && xid === activeXid;
-    const isClimatesViewing = Boolean(focusedExtId && focusedExtId === extId);
-    const isActivelyViewed = isOsWindowFocused || isClimatesViewing;
     let status = 'idle';
     let statusReason = 'Idle';
     let needsAttention = false;
@@ -783,6 +786,7 @@ async function pollExternalTerminals({ excludePids = [], focusedExtId = null } =
       modelShort: cliInfo ? cliInfo.modelShort || '' : '',
       reasoningEffort: cliInfo ? cliInfo.reasoningEffort || '' : '',
       cycleMode: cliInfo ? cliInfo.cycleMode || '' : '',
+      pendingInputCount: cliInfo ? Number(cliInfo.pendingInputCount) || 0 : 0,
       contextTokens: cliInfo ? cliInfo.contextTokens || 0 : 0,
       contextPct: cliInfo && typeof cliInfo.contextPct === 'number' ? cliInfo.contextPct : null,
       sessionTitle: cliInfo ? cliInfo.sessionTitle || '' : '',

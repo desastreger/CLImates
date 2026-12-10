@@ -325,6 +325,9 @@ class X11LiveBridge:
                         pasted = False
                         if _write_x11_clipboard(txt.encode('utf-8')):
                             time.sleep(0.03)
+                            if self.get_current_focus() != target:
+                                self.focus_window(target)
+                                time.sleep(0.025)
                             paste_key = _detect_paste_shortcut(target)
                             subprocess.run(
                                 ['xdotool', 'key', '--clearmodifiers', paste_key],
@@ -335,6 +338,9 @@ class X11LiveBridge:
                             # Wait for terminal to finish X11 clipboard fetch & close bracketed paste (\x1b[201~)
                             time.sleep(0.18 if do_submit else 0.09)
                         else:
+                            if self.get_current_focus() != target:
+                                self.focus_window(target)
+                                time.sleep(0.025)
                             subprocess.run(
                                 ['xdotool', 'type', '--clearmodifiers', '--delay', '12', '--', txt],
                                 stdout=subprocess.DEVNULL,
@@ -343,6 +349,11 @@ class X11LiveBridge:
                             time.sleep(0.14 if do_submit else 0.03)
 
                         if do_submit:
+                            # Re-verify target focus before sending submit_key so dockAlwaysOnTop /
+                            # mouse movement during the 180ms paste window never steals Alt+M / Return.
+                            if self.get_current_focus() != target:
+                                self.focus_window(target)
+                                time.sleep(0.025)
                             subprocess.run(
                                 ['xdotool', 'key', '--clearmodifiers', submit_key],
                                 stdout=subprocess.DEVNULL,

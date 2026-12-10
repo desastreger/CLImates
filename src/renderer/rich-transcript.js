@@ -120,11 +120,232 @@
     return idx >= 0 ? clean.slice(idx + 1) : clean;
   }
 
+  const SOURCE_FILE_EXT_SET = new Set([
+    'js',
+    'jsx',
+    'ts',
+    'tsx',
+    'mjs',
+    'cjs',
+    'py',
+    'rb',
+    'go',
+    'rs',
+    'java',
+    'kt',
+    'c',
+    'cc',
+    'cpp',
+    'h',
+    'hpp',
+    'cs',
+    'php',
+    'swift',
+    'scala',
+    'sh',
+    'bash',
+    'zsh',
+    'json',
+    'jsonl',
+    'yaml',
+    'yml',
+    'toml',
+    'md',
+    'markdown',
+    'txt',
+    'css',
+    'scss',
+    'less',
+    'html',
+    'vue',
+    'svelte',
+    'sql',
+    'xml',
+    'proto',
+    'lock',
+    'log',
+    'ini',
+    'cfg',
+    'conf',
+    'png',
+    'jpg',
+    'jpeg',
+    'gif',
+    'webp',
+    'svg',
+    'pdf',
+  ]);
+
+  const NAVIGABLE_TLD_SET = new Set([
+    'local',
+    'lan',
+    'home',
+    'internal',
+    'localhost',
+    'test',
+    'dev',
+    'app',
+    'com',
+    'org',
+    'net',
+    'io',
+    'ai',
+    'co',
+    'gg',
+    'cloud',
+    'edu',
+    'gov',
+    'me',
+    'sh',
+    'uk',
+    'de',
+    'fr',
+    'es',
+    'ar',
+  ]);
+
+  function isValidIpv4Host(host, hasPort = false) {
+    const m = String(host || '').match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!m) return false;
+    const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+    if (octets.some((n) => n < 0 || n > 255)) return false;
+    // Bare `0.0.0.0` without `:port` or `255.255.255.*` subnet masks are not navigable hosts
+    if (!hasPort && octets[0] === 0 && octets[1] === 0 && octets[2] === 0 && octets[3] === 0) {
+      return false;
+    }
+    if (octets[0] === 255 && octets[1] === 255 && octets[2] === 255) {
+      return false;
+    }
+    return true;
+  }
+
+  function rewriteLoopbackForRemoteIfNeeded(urlStr, remoteHost = '') {
+    try {
+      const u = new URL(urlStr);
+      const cleanRemote = String(remoteHost || '')
+        .trim()
+        .replace(/^\[|\]$/g, '');
+      const isRemoteNonLoopback =
+        Boolean(cleanRemote) &&
+        cleanRemote !== 'localhost' &&
+        cleanRemote !== '127.0.0.1' &&
+        cleanRemote !== '::1' &&
+        cleanRemote !== '0.0.0.0';
+
+      if (u.hostname === '0.0.0.0') {
+        u.hostname = isRemoteNonLoopback ? cleanRemote : '127.0.0.1';
+        return u.href.replace(/\/$/, urlStr.endsWith('/') ? '/' : '');
+      }
+      if (
+        isRemoteNonLoopback &&
+        (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]')
+      ) {
+        u.hostname = cleanRemote;
+        return u.href.replace(/\/$/, urlStr.endsWith('/') ? '/' : '');
+      }
+      return urlStr;
+    } catch {
+      return urlStr;
+    }
+  }
+
+  /**
+   * Recognizes explicit `http(s)://` URLs, `mailto:`, bare IPv4 addresses (`100.64.65.42:7780`,
+   * `192.168.1.50`, `127.0.0.1:3000`, `0.0.0.0:5173`), `localhost:<port>`, `[::1]:<port>`,
+   * Tailscale MagicDNS (`*.ts.net`), mDNS (`*.local`), `www.*`, and `<domain>:<port>` while
+   * rejecting dangerous schemes (`javascript:`) and source-file line numbers (`app.js:123`).
+   */
+  function parseNavigableAddress(rawHref, opts = {}) {
+    if (!rawHref || typeof rawHref !== 'string') return '';
+    const trimmed = rawHref.trim();
+    if (!trimmed || /[\s<>"]/.test(trimmed)) return '';
+    if (/^(?:javascript:|vbscript:|data:|blob:|file:|conversation:|sidecar:)/i.test(trimmed)) {
+      return '';
+    }
+    if (/^mailto:[^\s<>"]+$/i.test(trimmed)) {
+      return trimmed;
+    }
+    const remoteHost = (opts && opts.remoteHost) || '';
+    if (/^https?:\/\/[^\s<>"]+$/i.test(trimmed)) {
+      return rewriteLoopbackForRemoteIfNeeded(trimmed, remoteHost);
+    }
+
+    // Reject relative/absolute filesystem paths (`./foo`, `/home/...`, `~/...`)
+    if (trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../') || trimmed.startsWith('~/')) {
+      return '';
+    }
+
+    // Split `<host>[:<port>][/<path>?<query>#<hash>]`
+    const addrMatch = trimmed.match(
+      /^(\[::1\]|localhost|(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)(?::(\d{1,5}))?(\/[^\s<>"]*)?$/i
+    );
+    if (!addrMatch) return '';
+
+    const host = addrMatch[1];
+    const hostLower = host.toLowerCase();
+    const portStr = addrMatch[2] || '';
+    const pathTail = addrMatch[3] || '';
+    const portNum = portStr ? Number(portStr) : 0;
+    if (portStr && (portNum < 1 || portNum > 65535)) return '';
+
+    const scheme = portNum === 443 || portNum === 8443 ? 'https' : 'http';
+
+    // 1. `localhost:<port>` or `localhost/...` or `[::1]:<port>`
+    if (hostLower === 'localhost' || hostLower === '[::1]') {
+      if (!portStr && !pathTail) return '';
+      const rawUrl = `${scheme}://${host}${portStr ? ':' + portStr : ''}${pathTail}`;
+      return rewriteLoopbackForRemoteIfNeeded(rawUrl, remoteHost);
+    }
+
+    // 2. Bare IPv4 (`100.64.65.42:7780`, `192.168.1.50`, `127.0.0.1:3000`, `0.0.0.0:5173`, `10.0.0.5/admin`)
+    if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostLower)) {
+      if (!isValidIpv4Host(hostLower, Boolean(portStr))) return '';
+      const rawUrl = `${scheme}://${hostLower}${portStr ? ':' + portStr : ''}${pathTail}`;
+      return rewriteLoopbackForRemoteIfNeeded(rawUrl, remoteHost);
+    }
+
+    // 3. Dotted hostname (`nachoserver.tail1234.ts.net:7780`, `box.local`, `www.example.com`, `api.dev:8080`)
+    const parts = hostLower.split('.');
+    const tld = parts[parts.length - 1];
+
+    // Guard against `<filename>.<ext>:<line>` like `app.js:120` or `cli-intelligence.js:45`
+    if (SOURCE_FILE_EXT_SET.has(tld) && !(tld === 'sh' && (pathTail || parts.length >= 3))) {
+      return '';
+    }
+
+    const isTailscaleOrMdns =
+      hostLower.endsWith('.ts.net') ||
+      hostLower.endsWith('.local') ||
+      hostLower.endsWith('.localhost') ||
+      hostLower.endsWith('.lan') ||
+      hostLower.endsWith('.internal');
+    const isWww = hostLower.startsWith('www.') && parts.length >= 3;
+
+    if (isTailscaleOrMdns) {
+      return `${scheme}://${host}${portStr ? ':' + portStr : ''}${pathTail}`;
+    }
+    if (isWww) {
+      const wwwScheme = portStr ? scheme : 'https';
+      return `${wwwScheme}://${host}${portStr ? ':' + portStr : ''}${pathTail}`;
+    }
+    if (portStr && NAVIGABLE_TLD_SET.has(tld)) {
+      return `${scheme}://${host}:${portStr}${pathTail}`;
+    }
+    if (pathTail && NAVIGABLE_TLD_SET.has(tld)) {
+      return `https://${host}${pathTail}`;
+    }
+
+    return '';
+  }
+
   function resolveLocalPath(rawHref, baseDir) {
     if (!rawHref || typeof rawHref !== 'string') return null;
     const trimmed = rawHref.trim();
     if (!trimmed) return null;
     if (/^(?:https?:|mailto:|javascript:|vbscript:|data:|blob:|conversation:|sidecar:)/i.test(trimmed)) {
+      return null;
+    }
+    if (!trimmed.startsWith('file://') && parseNavigableAddress(trimmed)) {
       return null;
     }
 
@@ -171,13 +392,8 @@
     };
   }
 
-  function sanitizeExternalUrl(rawHref) {
-    if (!rawHref || typeof rawHref !== 'string') return '';
-    const trimmed = rawHref.trim();
-    if (/^https?:\/\/[^\s<>"]+$/i.test(trimmed) || /^mailto:[^\s<>"]+$/i.test(trimmed)) {
-      return trimmed;
-    }
-    return '';
+  function sanitizeExternalUrl(rawHref, opts = {}) {
+    return parseNavigableAddress(rawHref, opts);
   }
 
   // ==========================================================================
@@ -495,9 +711,9 @@
     const tokens = [];
     let pos = 0;
 
-    // Combined scanner for code spans, images, links, bold/italic, strikethrough, and bare URLs
+    // Combined scanner for code spans, images, links, bold/italic, strikethrough, URLs, IPs, and localhost/host:port
     const masterRe =
-      /(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\*\*\*([^\n*]+?)\*\*\*|\*\*([^\n*]+?)\*\*|~~([^\n~]+?)~~|\*([^\s*](?:[^\n*]*?[^\s*])?)\*|(?<![A-Za-z0-9])_([^\s_](?:[^\n_]*?[^\s_])?)_(?![A-Za-z0-9])|(https?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)}\]])/g;
+      /(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\*\*\*([^\n*]+?)\*\*\*|\*\*([^\n*]+?)\*\*|~~([^\n~]+?)~~|\*([^\s*](?:[^\n*]*?[^\s*])?)\*|(?<![A-Za-z0-9])_([^\s_](?:[^\n_]*?[^\s_])?)_(?![A-Za-z0-9])|(https?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)}\]])|(?<![A-Za-z0-9._/@-])((?:\[::1\]|localhost)(?::\d{1,5})(?:\/[^\s<>"'`]*[^\s<>"'`.,;:!?)}\]])?|(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?:\/[^\s<>"'`]*[^\s<>"'`.,;:!?)}\]])?|(?:www\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.(?:ts\.net|local|localhost|lan|internal)|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:\d{2,5})(?:\/[^\s<>"'`]*[^\s<>"'`.,;:!?)}\]])?)(?![A-Za-z0-9._-])/gi;
 
     let match;
     while ((match = masterRe.exec(text)) !== null) {
@@ -530,7 +746,14 @@
       } else if (match[11] !== undefined) {
         tokens.push({ type: 'italic', children: tokenizeInline(match[11], depth + 1) });
       } else if (match[12] !== undefined) {
-        tokens.push({ type: 'autolink', href: match[12] });
+        tokens.push({ type: 'autolink', href: match[12], display: match[12] });
+      } else if (match[13] !== undefined) {
+        const candidate = match[13];
+        if (parseNavigableAddress(candidate)) {
+          tokens.push({ type: 'autolink', href: candidate, display: candidate });
+        } else {
+          tokens.push({ type: 'text', value: candidate });
+        }
       }
 
       pos = masterRe.lastIndex;
@@ -893,6 +1116,27 @@
           break;
 
         case 'code': {
+          const codeNavHref = parseNavigableAddress(String(tok.code || '').trim(), ctx);
+          if (codeNavHref) {
+            const a = document.createElement('a');
+            a.className = 'rt-link rt-code-link';
+            a.href = codeNavHref;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.title = `Open ${codeNavHref}`;
+            const c = document.createElement('code');
+            c.className = 'rt-inline-code';
+            c.textContent = tok.code;
+            a.appendChild(c);
+            if (ctx && typeof ctx.onOpenExternalUrl === 'function') {
+              a.addEventListener('click', (e) => {
+                e.preventDefault();
+                ctx.onOpenExternalUrl(codeNavHref);
+              });
+            }
+            parent.appendChild(a);
+            break;
+          }
           const c = document.createElement('code');
           c.className = 'rt-inline-code';
           c.textContent = tok.code;
@@ -936,9 +1180,9 @@
         }
 
         case 'autolink': {
-          const safeHref = sanitizeExternalUrl(tok.href);
+          const safeHref = sanitizeExternalUrl(tok.href, ctx);
           if (!safeHref) {
-            appendTextWithBreaks(parent, tok.href);
+            appendTextWithBreaks(parent, tok.display || tok.href);
             break;
           }
           const a = document.createElement('a');
@@ -946,7 +1190,8 @@
           a.href = safeHref;
           a.target = '_blank';
           a.rel = 'noopener noreferrer';
-          a.textContent = safeHref;
+          a.title = `Open ${safeHref}`;
+          a.textContent = tok.display || safeHref;
           if (ctx && typeof ctx.onOpenExternalUrl === 'function') {
             a.addEventListener('click', (e) => {
               e.preventDefault();
@@ -1004,7 +1249,7 @@
             break;
           }
 
-          const safeExt = sanitizeExternalUrl(tok.href);
+          const safeExt = sanitizeExternalUrl(tok.href, ctx);
           if (safeExt) {
             const a = document.createElement('a');
             a.className = 'rt-link';
@@ -1077,7 +1322,43 @@
       pre.appendChild(codeEl);
     } else {
       const codeEl = document.createElement('code');
-      codeEl.textContent = block.code;
+      const rawCode = String(block.code || '');
+      if (!isMermaid) {
+        const fenceUrlRe =
+          /(https?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)}\]])|(?<![A-Za-z0-9._/@-])((?:\[::1\]|localhost):\d{1,5}(?:\/[^\s<>"'`]*[^\s<>"'`.,;:!?)}\]])?|(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})(?:\/[^\s<>"'`]*[^\s<>"'`.,;:!?)}\]])?)(?![A-Za-z0-9._-])/gi;
+        let lastIdx = 0;
+        let m;
+        while ((m = fenceUrlRe.exec(rawCode)) !== null) {
+          const hit = m[0];
+          const navHref = parseNavigableAddress(hit, ctx);
+          if (!navHref) continue;
+          if (m.index > lastIdx) {
+            codeEl.appendChild(document.createTextNode(rawCode.slice(lastIdx, m.index)));
+          }
+          const a = document.createElement('a');
+          a.className = 'rt-link rt-fence-link';
+          a.href = navHref;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.title = `Open ${navHref}`;
+          a.textContent = hit;
+          if (ctx && typeof ctx.onOpenExternalUrl === 'function') {
+            a.addEventListener('click', (e) => {
+              e.preventDefault();
+              ctx.onOpenExternalUrl(navHref);
+            });
+          }
+          codeEl.appendChild(a);
+          lastIdx = fenceUrlRe.lastIndex;
+        }
+        if (lastIdx === 0) {
+          codeEl.textContent = rawCode;
+        } else if (lastIdx < rawCode.length) {
+          codeEl.appendChild(document.createTextNode(rawCode.slice(lastIdx)));
+        }
+      } else {
+        codeEl.textContent = rawCode;
+      }
       pre.appendChild(codeEl);
     }
 
@@ -2690,12 +2971,33 @@
       if (item && item.kind === 'user') userItems.push(item);
     }
     const curFeedTotal = Number(s.feedTotalCount) || list.length;
-    const maxTtlMs = s.isMidTurn ? 180000 : 45000;
+    const sessionWorking = computeIsSessionWorking(s, false);
+    const queuedInCli = Number(s.pendingInputCount) || 0;
+    const maxTtlMs = sessionWorking ? 180000 : 8000;
     const consumedRealIndices = new Set();
 
     const kept = [];
     for (const entry of pendingList) {
       if (!entry || now - (entry.createdAt || 0) > maxTtlMs) {
+        continue;
+      }
+      // If transport delivery already finished and the session is clearly idle/parked
+      // (not working and zero queued prompts in CLI), never keep a stuck "Sending…" bubble!
+      if (
+        entry.transportDoneAt &&
+        !sessionWorking &&
+        queuedInCli === 0 &&
+        now - entry.transportDoneAt >= 3000
+      ) {
+        continue;
+      }
+      if (
+        entry.transportDoneAt &&
+        s.cliBrand === 'antigravity' &&
+        queuedInCli === 0 &&
+        (Number(s.stepCursor) || 0) > (Number(entry.baseStepCursor) || 0) &&
+        now - entry.transportDoneAt >= 2500
+      ) {
         continue;
       }
       // Plain non-AI shells don't emit structured user cards in transcript JSONL
@@ -2883,6 +3185,7 @@
       sessionId: opts.sessionId || summary.id || '',
       summary,
       baseDir: summary.cwd || '',
+      remoteHost: opts.remoteHost || '',
       authorizedPathSet,
       loadAssetUrl: opts.loadAssetUrl,
       readArtifact: opts.readArtifact,
@@ -2984,6 +3287,7 @@
   return {
     parseMarkdownBlocks,
     tokenizeInline,
+    parseNavigableAddress,
     renderMarkdownInto,
     renderSessionTranscript,
     computeIsSessionWorking,

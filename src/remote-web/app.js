@@ -522,7 +522,13 @@
       fullHistoryFeed: keepFull ? prev.fullHistoryFeed : null,
       fullHistoryArtifacts: keepFull ? prev.fullHistoryArtifacts : null,
       fullHistoryStepCursor: keepFull ? prev.fullHistoryStepCursor : 0,
-      loadingFullHistory: false,
+      loadingFullHistory: prev ? Boolean(prev.loadingFullHistory) : false,
+      pendingMessages: prev && Array.isArray(prev.pendingMessages) ? prev.pendingMessages : [],
+      localSentPrompts: prev && Array.isArray(prev.localSentPrompts) ? prev.localSentPrompts : [],
+      optimisticWorkingUntil: prev ? prev.optimisticWorkingUntil || 0 : 0,
+      optimisticBaseStep: prev ? prev.optimisticBaseStep || 0 : 0,
+      optimisticWorkingTimer: prev ? prev.optimisticWorkingTimer || null : null,
+      pendingReconcileTimer: prev ? prev.pendingReconcileTimer || null : null,
       scrollbackText: prev ? prev.scrollbackText : '',
       scrollbackLoaded: prev ? prev.scrollbackLoaded : false,
     });
@@ -545,7 +551,13 @@
       fullHistoryFeed: keepFull ? prev.fullHistoryFeed : null,
       fullHistoryArtifacts: keepFull ? prev.fullHistoryArtifacts : null,
       fullHistoryStepCursor: keepFull ? prev.fullHistoryStepCursor : 0,
-      loadingFullHistory: false,
+      loadingFullHistory: prev ? Boolean(prev.loadingFullHistory) : false,
+      pendingMessages: prev && Array.isArray(prev.pendingMessages) ? prev.pendingMessages : [],
+      localSentPrompts: prev && Array.isArray(prev.localSentPrompts) ? prev.localSentPrompts : [],
+      optimisticWorkingUntil: prev ? prev.optimisticWorkingUntil || 0 : 0,
+      optimisticBaseStep: prev ? prev.optimisticBaseStep || 0 : 0,
+      optimisticWorkingTimer: prev ? prev.optimisticWorkingTimer || null : null,
+      pendingReconcileTimer: prev ? prev.pendingReconcileTimer || null : null,
       lastFrameUrl: prev ? prev.lastFrameUrl || '' : '',
       scrollbackText: '',
       scrollbackLoaded: true,
@@ -997,6 +1009,41 @@
     }
   }
 
+  function ensureRemotePendingReconcileTimer(rec) {
+    if (!rec || rec.pendingReconcileTimer) return;
+    rec.pendingReconcileTimer = setInterval(() => {
+      const latest = state.sessions.get(rec.id) || rec;
+      if (!Array.isArray(latest.pendingMessages) || latest.pendingMessages.length === 0) {
+        clearInterval(rec.pendingReconcileTimer);
+        rec.pendingReconcileTimer = null;
+        latest.pendingReconcileTimer = null;
+        return;
+      }
+      const beforeLen = latest.pendingMessages.length;
+      const curFeed =
+        latest.fullHistoryFeed || (latest.summary && latest.summary.feed) || [];
+      if (
+        window.ClimatesRichTranscript &&
+        typeof window.ClimatesRichTranscript.reconcilePendingMessages === 'function'
+      ) {
+        window.ClimatesRichTranscript.reconcilePendingMessages(
+          latest.pendingMessages,
+          curFeed,
+          latest.summary
+        );
+      }
+      if (latest.pendingMessages.length !== beforeLen && state.selectedId === latest.id && dom.feedScroll) {
+        dom.feedScroll.dataset.sig = '';
+        renderFeedContent(latest);
+      }
+      if (latest.pendingMessages.length === 0) {
+        clearInterval(rec.pendingReconcileTimer);
+        rec.pendingReconcileTimer = null;
+        latest.pendingReconcileTimer = null;
+      }
+    }, 900);
+  }
+
   function clearRemoteOptimisticWorking(rec) {
     if (!rec) return;
     if (rec.optimisticWorkingTimer) {
@@ -1113,6 +1160,7 @@
       window.ClimatesRichTranscript.renderSessionTranscript(dom.feedScroll, {
         sessionId: rec.id,
         summary: s,
+        remoteHost: window.location && window.location.hostname ? window.location.hostname : '',
         isWorking,
         pendingMessages: rec.pendingMessages || [],
         fullFeedOverride: rec.fullHistoryFeed || null,
@@ -1482,9 +1530,18 @@
         state.presets = Array.isArray(msg.presets) ? msg.presets : [];
         state.quota = msg.quota || null;
 
-        state.sessions.clear();
-        for (const t of msg.terminals || []) upsertNativeDescriptor(t);
-        for (const ext of msg.externalTerminals || []) upsertExternalDescriptor(ext);
+        const seenInitIds = new Set();
+        for (const t of msg.terminals || []) {
+          if (t && t.id) seenInitIds.add(t.id);
+          upsertNativeDescriptor(t);
+        }
+        for (const ext of msg.externalTerminals || []) {
+          if (ext && ext.id) seenInitIds.add(ext.id);
+          upsertExternalDescriptor(ext);
+        }
+        for (const oldId of Array.from(state.sessions.keys())) {
+          if (!seenInitIds.has(oldId)) state.sessions.delete(oldId);
+        }
 
         renderPresets();
         renderQuota();
@@ -1694,10 +1751,50 @@
     dom.authTokenInput.focus();
   }
 
+  let remoteStatePollTimer = null;
+  let remoteStatePollInFlight = false;
+
+  async function pollRemoteStateSnapshot() {
+    if (remoteStatePollInFlight || dom.remoteApp.classList.contains('hidden')) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    remoteStatePollInFlight = true;
+    try {
+      const snap = await apiFetch('/api/v1/state');
+      if (!snap || snap.error) return;
+      if (snap.quota) {
+        state.quota = snap.quota;
+        renderQuota();
+      }
+      const seenIds = new Set();
+      for (const t of snap.terminals || []) {
+        if (t && t.id) seenIds.add(t.id);
+        upsertNativeDescriptor(t);
+      }
+      for (const ext of snap.externalTerminals || []) {
+        if (ext && ext.id) seenIds.add(ext.id);
+        upsertExternalDescriptor(ext);
+      }
+      for (const oldId of Array.from(state.sessions.keys())) {
+        if (!seenIds.has(oldId)) state.sessions.delete(oldId);
+      }
+      renderRoster();
+      renderSelectedSession();
+      if (state.studioCtrl && typeof state.studioCtrl.syncSessionButtons === 'function') {
+        state.studioCtrl.syncSessionButtons();
+      }
+    } catch {
+      // ignore transient network error
+    } finally {
+      remoteStatePollInFlight = false;
+    }
+  }
+
   function showWorkspace() {
     dom.authGate.classList.add('hidden');
     dom.remoteApp.classList.remove('hidden');
     connectWebSocket();
+    if (remoteStatePollTimer) clearInterval(remoteStatePollTimer);
+    remoteStatePollTimer = setInterval(pollRemoteStateSnapshot, 3000);
   }
 
   function wireEvents() {
@@ -2136,6 +2233,7 @@
         if (pendingEntry) {
           if (!Array.isArray(rec.pendingMessages)) rec.pendingMessages = [];
           rec.pendingMessages.push(pendingEntry);
+          ensureRemotePendingReconcileTimer(rec);
         }
       }
 
@@ -2158,12 +2256,17 @@
       } finally {
         if (pendingEntry) {
           pendingEntry.transportDoneAt = Date.now();
-          if (!rec.summary || !rec.summary.cliBrand) {
-            setTimeout(() => {
+          ensureRemotePendingReconcileTimer(rec);
+          setTimeout(() => {
+            const latest = state.sessions.get(rec.id) || rec;
+            if (!Array.isArray(latest.pendingMessages) || latest.pendingMessages.length === 0) {
+              return;
+            }
+            if (state.selectedId === latest.id && dom.feedScroll) {
               dom.feedScroll.dataset.sig = '';
-              renderFeedContent(rec);
-            }, 950);
-          }
+              renderFeedContent(latest);
+            }
+          }, 950);
         }
       }
     };
@@ -2356,6 +2459,12 @@
 
     window.addEventListener('resize', () => {
       fitXtermIfNeeded();
+    });
+    window.addEventListener('focus', () => {
+      pollRemoteStateSnapshot();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) pollRemoteStateSnapshot();
     });
   }
 

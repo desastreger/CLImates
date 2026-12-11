@@ -974,10 +974,17 @@
     const isAgy = Boolean(s.cliBrand === 'antigravity' || s.fgCommand === 'agy');
     const useInstantAgy = !state.settings || state.settings.agyEnterBehavior !== 'return';
     if (dom.feedComposerInput) {
-      dom.feedComposerInput.placeholder =
-        isAgy && useInstantAgy
+      const isCompactViewport = typeof window !== 'undefined' && window.innerWidth <= 820;
+      dom.feedComposerInput.placeholder = isCompactViewport
+        ? isAgy && useInstantAgy
+          ? 'Send prompt or /command… (Enter = Alt+M)'
+          : 'Send prompt or /command…'
+        : isAgy && useInstantAgy
           ? 'Send prompt or /command… (Enter = Alt+M · 📎 attach · ↑/↓ history)'
           : 'Send prompt or /command… (Enter sends · 📎 attach · ↑/↓ history)';
+      if (!dom.feedComposerInput.value) {
+        dom.feedComposerInput.style.height = '';
+      }
     }
     const sendBtn =
       dom.feedComposerForm && dom.feedComposerForm.querySelector('.composer-send-btn');
@@ -2188,8 +2195,12 @@
     };
 
     const autoSizeFeedComposer = () => {
+      if (!dom.feedComposerInput.value) {
+        dom.feedComposerInput.style.height = '';
+        return;
+      }
       dom.feedComposerInput.style.height = 'auto';
-      dom.feedComposerInput.style.height = `${Math.min(120, dom.feedComposerInput.scrollHeight)}px`;
+      dom.feedComposerInput.style.height = `${Math.min(136, dom.feedComposerInput.scrollHeight)}px`;
     };
 
     const collectRemotePromptHistory = (rec) => {

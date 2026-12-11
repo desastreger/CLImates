@@ -1454,8 +1454,12 @@
     });
 
     const autoSizeInput = () => {
+      if (!input.value) {
+        input.style.height = '';
+        return;
+      }
       input.style.height = 'auto';
-      input.style.height = `${Math.min(110, input.scrollHeight)}px`;
+      input.style.height = `${Math.min(120, input.scrollHeight)}px`;
     };
 
     const histState = {

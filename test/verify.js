@@ -2668,6 +2668,28 @@ async function testSameFolderSessionsRenameAndSafeMultilinePaste() {
     fs.rmSync(tmpCfg, { recursive: true, force: true });
   }
 
+  // 10. Verify dedicated full-width composer textarea row on Mobile/Remote and Desktop Studio
+  const remoteCss = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'remote-web', 'styles.css'),
+    'utf8'
+  );
+  const desktopCss = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'renderer', 'styles.css'),
+    'utf8'
+  );
+  assert(
+    /\.composer-bar\s+textarea\s*\{[\s\S]*?order:\s*-1;[\s\S]*?flex:\s*1\s+1\s+100%;/m.test(
+      remoteCss
+    ),
+    'Remote/mobile composer textarea must sit on its own full-width row'
+  );
+  assert(
+    /\.ext-send-bar\s+textarea\s*\{[\s\S]*?order:\s*-1;[\s\S]*?flex:\s*1\s+1\s+100%;/m.test(
+      desktopCss
+    ),
+    'Desktop Studio composer textarea must sit on its own full-width row'
+  );
+
   console.log('   ✓ Same-folder multi-session isolation, rename REST sync, & newline-safe paste passed');
 }
 

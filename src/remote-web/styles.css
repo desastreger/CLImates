@@ -1156,18 +1156,23 @@ textarea {
 
 .composer-bar {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 8px;
+  padding: 9px 11px calc(9px + env(safe-area-inset-bottom, 0px));
   background: var(--bg-panel);
   border-top: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .composer-bar textarea {
-  flex: 1;
+  order: -1;
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 100%;
   min-height: 40px;
-  max-height: 120px;
+  max-height: 136px;
+  box-sizing: border-box;
   resize: none;
   padding: 9px 12px;
   background: var(--bg-input);
@@ -1181,9 +1186,25 @@ textarea {
   border-color: var(--accent);
 }
 
+.composer-bar .studio-composer-tools {
+  order: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.composer-bar .studio-composer-tools::-webkit-scrollbar {
+  display: none;
+}
+
 .composer-send-btn {
-  height: 40px;
+  order: 2;
+  margin-left: auto;
+  height: 34px;
+  padding: 0 13px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* ================= VIEW 2: INTERACTIVE XTERM PTY ================= */
@@ -1365,6 +1386,27 @@ textarea {
   }
   #sessionStatusChip {
     max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .quick-actions-bar {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+  .q-chip {
+    padding: 5px 10px;
+    font-size: 0.76rem;
+  }
+  .composer-bar {
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    gap: 6px;
+  }
+  .composer-bar .studio-tool-btn {
+    height: 32px;
+    padding: 0 8px;
+  }
+  .composer-bar .btn-studio-model {
+    max-width: 155px;
     overflow: hidden;
     text-overflow: ellipsis;
   }

@@ -51,6 +51,7 @@ const NON_TERMINAL_PARENTS = new Set([
 
 const x11WinCache = new Map(); // xid -> { wmPid, wmClass, wmName, isTerm, lastTitleCheck }
 const externalState = new Map(); // extId -> { ackedStep, ackedAt }
+const shellXidAffinity = new Map(); // shellPid -> xid (prevents XID swapping when 2+ windows share cwd)
 
 const SAFE_X11_KEYS = new Set([
   'Return',
@@ -80,6 +81,8 @@ const SAFE_X11_KEYS = new Set([
   'ctrl+e',
   'ctrl+a',
   'ctrl+k',
+  'ctrl+v',
+  'ctrl+j',
   'shift+Insert',
   'alt+m',
 ]);
@@ -382,6 +385,9 @@ async function pollNonLinuxExternalTerminals({ excludePids = [], focusedExtId = 
   for (const oldId of Array.from(externalState.keys())) {
     if (!activeExtIds.has(oldId)) externalState.delete(oldId);
   }
+  for (const oldShellPid of Array.from(shellXidAffinity.keys())) {
+    if (!discovered.has(oldShellPid)) shellXidAffinity.delete(oldShellPid);
+  }
   results.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
   return results;
 }
@@ -558,6 +564,7 @@ async function pollExternalTerminals({ excludePids = [], focusedExtId = null } =
   for (const [wmPid, winList] of windowsByPid.entries()) {
     const shells = findInteractiveShellsUnder(wmPid, procs, childrenMap, excludedAll);
     if (shells.length === 1 && winList.length === 1) {
+      shellXidAffinity.set(shells[0].pid, winList[0].xid);
       discovered.set(shells[0].pid, {
         shellProc: shells[0],
         xid: winList[0].xid,
@@ -565,7 +572,25 @@ async function pollExternalTerminals({ excludePids = [], focusedExtId = null } =
       });
     } else if (shells.length > 0) {
       const unusedWins = [...winList];
+      const unmatchedShells = [];
+      // Pass 1: Honor sticky shellPid -> xid affinity so multiple windows in the exact same folder never swap XIDs
       for (const sh of shells) {
+        const stickyXid = shellXidAffinity.get(sh.pid);
+        const stickyIdx =
+          stickyXid != null ? unusedWins.findIndex((w) => w.xid === stickyXid) : -1;
+        if (stickyIdx >= 0) {
+          const win = unusedWins.splice(stickyIdx, 1)[0];
+          discovered.set(sh.pid, {
+            shellProc: sh,
+            xid: win.xid,
+            wmName: win.wmName,
+          });
+        } else {
+          unmatchedShells.push(sh);
+        }
+      }
+      // Pass 2: Match newly created shells to remaining windows by directory title, then record sticky affinity
+      for (const sh of unmatchedShells) {
         let shCwd = '';
         try {
           shCwd = fs.readlinkSync(`/proc/${sh.pid}/cwd`);
@@ -578,6 +603,9 @@ async function pollExternalTerminals({ excludePids = [], focusedExtId = null } =
         );
         if (matchedIdx === -1 && unusedWins.length > 0) matchedIdx = 0;
         const win = matchedIdx >= 0 ? unusedWins.splice(matchedIdx, 1)[0] : winList[0];
+        if (win && win.xid) {
+          shellXidAffinity.set(sh.pid, win.xid);
+        }
         discovered.set(sh.pid, {
           shellProc: sh,
           xid: win ? win.xid : 0,
@@ -824,6 +852,9 @@ async function pollExternalTerminals({ excludePids = [], focusedExtId = null } =
 
   for (const oldId of Array.from(externalState.keys())) {
     if (!activeExtIds.has(oldId)) externalState.delete(oldId);
+  }
+  for (const oldShellPid of Array.from(shellXidAffinity.keys())) {
+    if (!discovered.has(oldShellPid)) shellXidAffinity.delete(oldShellPid);
   }
 
   results.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -1247,6 +1278,34 @@ function spawnDedicatedOsTerminal({ cwd = '', initialCommand = '' } = {}) {
   }
 }
 
+async function closeExternalTerminal(extSummary) {
+  if (!extSummary || typeof extSummary !== 'object') return false;
+  if (extSummary.cliPid) {
+    try {
+      process.kill(extSummary.cliPid, 'SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
+  if (process.platform === 'linux' && isValidXid(extSummary.xid)) {
+    await execFileAsync('xdotool', ['windowclose', String(Number(extSummary.xid))], 1000);
+  }
+  if (extSummary.shellPid) {
+    try {
+      process.kill(extSummary.shellPid, 'SIGHUP');
+    } catch {
+      // ignore
+    }
+  }
+  if (extSummary.id) {
+    externalState.delete(extSummary.id);
+  }
+  if (extSummary.shellPid) {
+    shellXidAffinity.delete(extSummary.shellPid);
+  }
+  return true;
+}
+
 module.exports = {
   pollExternalTerminals,
   acknowledgeExternalTerminal,
@@ -1256,6 +1315,7 @@ module.exports = {
   tileExternalWindowsOnScreen,
   computeAdaptiveTileBoxes,
   releaseExternalForAdoption,
+  closeExternalTerminal,
   spawnDedicatedOsTerminal,
   SAFE_X11_KEYS,
 };

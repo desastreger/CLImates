@@ -143,12 +143,15 @@
 
     btnSessionMenu: document.getElementById('btnSessionMenu'),
     sessionDropdown: document.getElementById('sessionDropdown'),
+    menuNewSameFolder: document.getElementById('menuNewSameFolder'),
+    menuNewShellSameFolder: document.getElementById('menuNewShellSameFolder'),
     menuSettings: document.getElementById('menuSettings'),
     menuFitPty: document.getElementById('menuFitPty'),
     menuRename: document.getElementById('menuRename'),
     menuCtrlC: document.getElementById('menuCtrlC'),
     menuKill: document.getElementById('menuKill'),
     menuLogout: document.getElementById('menuLogout'),
+    remoteContextMenu: document.getElementById('remoteContextMenu'),
 
     feedView: document.getElementById('feedView'),
     feedScroll: document.getElementById('feedScroll'),
@@ -201,9 +204,8 @@
     return ROLE_ICONS[cat] || '🐚';
   }
 
-  function getDisplayTitle(rec) {
-    if (rec.customTitle) return rec.customTitle;
-    const s = rec.summary || {};
+  function getBaseAutoTitle(rec) {
+    const s = (rec && rec.summary) || {};
     if (s.sessionTitle) return s.sessionTitle;
     const dir = folderBaseName(s.cwd);
     if (s.cliShort) return `${s.cliShort} · ${dir}`;
@@ -212,6 +214,26 @@
       return `${cmd} · ${dir}`;
     }
     return dir || 'Terminal';
+  }
+
+  function getDisplayTitle(rec) {
+    if (rec && rec.customTitle && rec.customTitle.trim()) return rec.customTitle.trim();
+    const base = getBaseAutoTitle(rec);
+    if (
+      window.ClimatesSessionMeta &&
+      typeof window.ClimatesSessionMeta.computeAutoTitleOrdinal === 'function'
+    ) {
+      const ordered = Array.from(state.sessions.values());
+      const ordinal = window.ClimatesSessionMeta.computeAutoTitleOrdinal(
+        rec,
+        ordered,
+        getBaseAutoTitle
+      );
+      if (ordinal > 1) {
+        return `${base} #${ordinal}`;
+      }
+    }
+    return base;
   }
 
   function stripAnsiPlain(raw) {
@@ -747,6 +769,12 @@
       selectSession(rec.id, { switchMobileToSession: true });
     });
 
+    card.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openRemoteSessionContextMenu(rec, e.clientX, e.clientY);
+    });
+
     return card;
   }
 
@@ -919,7 +947,20 @@
     dom.btnAckCurrent.classList.toggle('hidden', !s.needsAttention);
 
     dom.menuFitPty.classList.toggle('hidden', rec.isExternal);
-    dom.menuKill.classList.toggle('hidden', rec.isExternal);
+    dom.menuKill.classList.remove('hidden');
+    dom.menuKill.textContent = rec.isExternal ? '✕ Close OS Session' : '✕ Terminate Session';
+    if (dom.menuNewSameFolder) {
+      const cliSpec =
+        window.ClimatesSessionMeta &&
+        typeof window.ClimatesSessionMeta.detectCliSpecForRecord === 'function'
+          ? window.ClimatesSessionMeta.detectCliSpecForRecord(rec)
+          : { label: 'Session', brand: '' };
+      const dir = folderBaseName(s.cwd);
+      dom.menuNewSameFolder.textContent = `＋ New ${cliSpec.label} in ${dir}`;
+      if (dom.menuNewShellSameFolder) {
+        dom.menuNewShellSameFolder.classList.toggle('hidden', !cliSpec.brand);
+      }
+    }
     dom.menuFitPty.textContent = `⇄ Fit PTY to My Screen: ${state.fitPtyToScreen ? 'ON' : 'OFF'}`;
     dom.tabViewTerm.textContent = rec.isExternal ? '📺 Terminal' : '🖥 PTY';
     dom.modCtrlBtn.classList.toggle('hidden', rec.isExternal);
@@ -1439,6 +1480,105 @@
     });
   }
 
+  async function launchSameFolderSession(sourceRec, overrideBrand = '') {
+    const rec =
+      sourceRec || (state.selectedId ? state.sessions.get(state.selectedId) : null);
+    const spec =
+      window.ClimatesSessionMeta &&
+      typeof window.ClimatesSessionMeta.buildSameFolderLaunchSpec === 'function'
+        ? window.ClimatesSessionMeta.buildSameFolderLaunchSpec(rec, overrideBrand)
+        : {
+            cwd: (rec && rec.summary && rec.summary.cwd) || state.homeDir,
+            initialCommand: '',
+            roleOverride: '',
+          };
+    await createRemoteTerminal({
+      title: '',
+      cwd: spec.cwd || state.homeDir,
+      roleOverride: spec.roleOverride || '',
+      initialCommand: spec.initialCommand || '',
+    });
+  }
+
+  async function promptRenameRemoteSession(rec) {
+    if (!rec) return;
+    const next = window.prompt(
+      'Rename session (leave blank to reset to auto):',
+      rec.customTitle || getDisplayTitle(rec)
+    );
+    if (next === null) return;
+    const trimmed = next.trim();
+    rec.customTitle = trimmed;
+    renderRoster();
+    if (state.selectedId === rec.id) renderSelectedSession();
+    await apiFetch(`/api/v1/terminals/${encodeURIComponent(rec.id)}`, {
+      method: 'PATCH',
+      body: { title: trimmed, customTitle: trimmed },
+    });
+  }
+
+  function closeRemoteContextMenu() {
+    if (!dom.remoteContextMenu) return;
+    dom.remoteContextMenu.classList.add('hidden');
+    dom.remoteContextMenu.innerHTML = '';
+  }
+
+  function openRemoteSessionContextMenu(rec, clientX, clientY) {
+    if (!rec || !dom.remoteContextMenu) return;
+    const menu = dom.remoteContextMenu;
+    menu.innerHTML = '';
+
+    const addBtn = (text, cls, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `dropdown-item${cls ? ' ' + cls : ''}`;
+      b.textContent = text;
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeRemoteContextMenu();
+        fn();
+      });
+      menu.appendChild(b);
+    };
+    const addSep = () => {
+      const sep = document.createElement('div');
+      sep.className = 'dropdown-sep';
+      menu.appendChild(sep);
+    };
+
+    const cliSpec =
+      window.ClimatesSessionMeta &&
+      typeof window.ClimatesSessionMeta.detectCliSpecForRecord === 'function'
+        ? window.ClimatesSessionMeta.detectCliSpecForRecord(rec)
+        : { label: 'Session', brand: '' };
+    const dir = folderBaseName(rec.summary && rec.summary.cwd);
+
+    addBtn(`＋ New ${cliSpec.label} in ${dir}`, '', () => launchSameFolderSession(rec));
+    if (cliSpec.brand) {
+      addBtn(`🐚 New Shell in ${dir}`, '', () => launchSameFolderSession(rec, 'shell'));
+    }
+    addSep();
+    addBtn('✎ Rename Session…', '', () => promptRenameRemoteSession(rec));
+    if (rec.summary && rec.summary.needsAttention) {
+      addBtn('⚡ Dismiss Alert', '', () => acknowledgeSession(rec.id));
+    }
+    addBtn('⏹ Send Ctrl+C (SIGINT)', '', async () => {
+      if (rec.isExternal) await sendInputToSession(rec, { key: 'ctrl+c' });
+      else sendWs({ type: 'pty:signal', id: rec.id, signal: 'SIGINT' });
+    });
+    addSep();
+    addBtn(rec.isExternal ? '✕ Close OS Session' : '✕ Terminate Session', 'item-danger', async () => {
+      if (!window.confirm(`Close "${getDisplayTitle(rec)}"?`)) return;
+      await apiFetch(`/api/v1/terminals/${encodeURIComponent(rec.id)}`, { method: 'DELETE' });
+    });
+
+    menu.classList.remove('hidden');
+    const mw = menu.offsetWidth || 240;
+    const mh = menu.offsetHeight || 220;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, clientX))}px`;
+    menu.style.top = `${Math.max(8, Math.min(window.innerHeight - mh - 8, clientY))}px`;
+  }
+
   async function createRemoteTerminal(opts = {}) {
     const cols = state.xterm && state.xterm.cols ? state.xterm.cols : 90;
     const rows = state.xterm && state.xterm.rows ? state.xterm.rows : 28;
@@ -1953,7 +2093,34 @@
       if (!dom.sessionDropdown.contains(e.target) && e.target !== dom.btnSessionMenu) {
         dom.sessionDropdown.classList.add('hidden');
       }
+      if (dom.remoteContextMenu && !dom.remoteContextMenu.contains(e.target)) {
+        closeRemoteContextMenu();
+      }
     });
+
+    if (dom.sessionTitleText) {
+      dom.sessionTitleText.title = 'Double-click to rename session';
+      dom.sessionTitleText.addEventListener('dblclick', () => {
+        const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+        if (rec) promptRenameRemoteSession(rec);
+      });
+    }
+
+    if (dom.menuNewSameFolder) {
+      dom.menuNewSameFolder.addEventListener('click', async () => {
+        dom.sessionDropdown.classList.add('hidden');
+        const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+        if (rec) await launchSameFolderSession(rec);
+      });
+    }
+
+    if (dom.menuNewShellSameFolder) {
+      dom.menuNewShellSameFolder.addEventListener('click', async () => {
+        dom.sessionDropdown.classList.add('hidden');
+        const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+        if (rec) await launchSameFolderSession(rec, 'shell');
+      });
+    }
 
     dom.menuFitPty.addEventListener('click', () => {
       state.fitPtyToScreen = !state.fitPtyToScreen;
@@ -1970,13 +2137,7 @@
     dom.menuRename.addEventListener('click', async () => {
       dom.sessionDropdown.classList.add('hidden');
       const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
-      if (!rec) return;
-      const next = window.prompt('Session name (blank resets to auto):', rec.customTitle || '');
-      if (next === null) return;
-      await apiFetch(`/api/v1/terminals/${encodeURIComponent(rec.id)}`, {
-        method: 'PATCH',
-        body: { title: next.trim() },
-      });
+      await promptRenameRemoteSession(rec);
     });
 
     dom.menuCtrlC.addEventListener('click', async () => {
@@ -1993,8 +2154,8 @@
     dom.menuKill.addEventListener('click', async () => {
       dom.sessionDropdown.classList.add('hidden');
       const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
-      if (!rec || rec.isExternal) return;
-      if (!window.confirm(`Terminate "${getDisplayTitle(rec)}"?`)) return;
+      if (!rec) return;
+      if (!window.confirm(`Close "${getDisplayTitle(rec)}"?`)) return;
       await apiFetch(`/api/v1/terminals/${encodeURIComponent(rec.id)}`, { method: 'DELETE' });
     });
 

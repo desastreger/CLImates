@@ -44,6 +44,7 @@ const STATIC_ASSETS = new Map([
   ['/index.html', { file: path.join(STATIC_WEB_DIR, 'index.html'), type: 'text/html; charset=utf-8' }],
   ['/styles.css', { file: path.join(STATIC_WEB_DIR, 'styles.css'), type: 'text/css; charset=utf-8' }],
   ['/rich-transcript.css', { file: path.join(__dirname, 'renderer', 'rich-transcript.css'), type: 'text/css; charset=utf-8' }],
+  ['/session-meta.js', { file: path.join(__dirname, 'renderer', 'session-meta.js'), type: 'application/javascript; charset=utf-8' }],
   ['/rich-transcript.js', { file: path.join(__dirname, 'renderer', 'rich-transcript.js'), type: 'application/javascript; charset=utf-8' }],
   ['/cli-commands.js', { file: path.join(__dirname, 'renderer', 'cli-commands.js'), type: 'application/javascript; charset=utf-8' }],
   ['/app-settings.js', { file: path.join(__dirname, 'renderer', 'app-settings.js'), type: 'application/javascript; charset=utf-8' }],

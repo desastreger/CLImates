@@ -3054,3 +3054,304 @@ select {
   cursor: pointer;
   padding: 0 2px;
 }
+
+/* ================= DECLUTTERED CHROME & SECONDARY-CLICK CONTEXT MENU ================= */
+
+.topbar-moved-to-ctx {
+  display: none !important;
+}
+
+/* Hide duplicate topbar Quota pill while the left Sidebar Quota HUD card is visible */
+#sidebar:not(.collapsed) ~ #workspaceMain #btnTopQuotaPill {
+  display: none;
+}
+
+/* Only show note pill when an actual note exists; add/edit notes via right-click or ⋯ */
+.pane-note-pill.is-empty {
+  display: none;
+}
+
+.pane-slot-num.is-draggable-slot {
+  cursor: grab;
+  user-select: none;
+}
+
+.pane-slot-num.is-draggable-slot:active {
+  cursor: grabbing;
+}
+
+.pane-more-btn {
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+
+.card-more-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  border-radius: var(--radius-control);
+  font-size: 0.86em;
+  font-weight: 700;
+  line-height: 1;
+  padding: 1px 5px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+  flex-shrink: 0;
+}
+
+.term-card:hover .card-more-btn,
+.term-card.is-focused .card-more-btn,
+.card-more-btn:focus-visible {
+  opacity: 1;
+}
+
+.card-more-btn:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.session-context-menu {
+  position: fixed;
+  z-index: 320;
+  width: min(268px, calc(100vw - 12px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-modal);
+  box-shadow: var(--shadow-elevated);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  user-select: none;
+}
+
+.ctx-menu-header {
+  padding: 4px 8px 5px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ctx-menu-title {
+  font-size: 0.82em;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-menu-cwd {
+  font-family: var(--font-mono);
+  font-size: 0.72em;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-menu-sep {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 3px 4px;
+}
+
+.ctx-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.83em;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctx-menu-item:hover,
+.ctx-menu-item:focus-visible {
+  background: var(--sys-accent-soft, rgba(59, 130, 246, 0.14));
+  border-color: var(--sys-accent-border, rgba(59, 130, 246, 0.32));
+  outline: none;
+}
+
+.ctx-menu-item.is-primary-action {
+  font-weight: 600;
+}
+
+.ctx-menu-item.is-danger {
+  color: var(--status-err);
+}
+
+.ctx-menu-item.is-danger:hover,
+.ctx-menu-item.is-danger:focus-visible {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.ctx-item-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ctx-item-icon {
+  width: 15px;
+  text-align: center;
+  flex-shrink: 0;
+  font-size: 0.96em;
+}
+
+.ctx-item-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-item-kbd {
+  font-family: var(--font-mono);
+  font-size: 0.74em;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.ctx-also-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 8px 4px;
+}
+
+.ctx-also-label {
+  font-size: 0.72em;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.ctx-cli-chip {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 0.74em;
+  padding: 2px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ctx-cli-chip:hover,
+.ctx-cli-chip:focus-visible {
+  background: var(--sys-accent);
+  border-color: var(--sys-accent);
+  color: var(--sys-accent-on);
+  outline: none;
+}
+
+/* Quick Rename / Note Popover */
+.quick-edit-popover {
+  position: fixed;
+  z-index: 330;
+  width: min(290px, calc(100vw - 12px));
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-modal);
+  box-shadow: var(--shadow-elevated);
+  padding: 10px;
+}
+
+.quick-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.quick-edit-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.quick-edit-label {
+  font-size: 0.82em;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.quick-edit-sub {
+  font-family: var(--font-mono);
+  font-size: 0.72em;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 155px;
+}
+
+.quick-edit-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg-input);
+  border: 1px solid var(--sys-accent);
+  border-radius: var(--radius-input);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.88em;
+  padding: 5px 8px;
+  outline: none;
+}
+
+.quick-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.quick-edit-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.btn-primary-xs,
+.btn-secondary-xs {
+  border-radius: var(--radius-control);
+  font-family: var(--font-sans);
+  font-size: 0.78em;
+  font-weight: 600;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+
+.btn-primary-xs {
+  background: var(--sys-accent);
+  border: 1px solid var(--sys-accent);
+  color: var(--sys-accent-on);
+}
+
+.btn-secondary-xs {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.btn-secondary-xs:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}

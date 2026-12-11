@@ -8,10 +8,12 @@ Claude Code, Codex, and shells), and single-key choices via direct key events.
 
 import ctypes
 import json
+import os
 import select
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 SAFE_X11_KEYS = frozenset({
@@ -44,6 +46,7 @@ SAFE_X11_KEYS = frozenset({
     'ctrl+a',
     'ctrl+k',
     'ctrl+v',
+    'ctrl+j',
     'alt+m',
 })
 
@@ -118,30 +121,19 @@ def _write_x11_clipboard(raw_bytes):
     return False
 
 
-def _write_x11_image_clipboard(img_path):
-    if not HAS_XCLIP or not img_path:
-        return False
+def _detect_image_mime(img_path):
+    if not img_path or not os.path.isfile(str(img_path)):
+        return ''
     ext = str(img_path).lower()
-    mime = 'image/png'
+    if ext.endswith('.png'):
+        return 'image/png'
     if ext.endswith('.jpg') or ext.endswith('.jpeg'):
-        mime = 'image/jpeg'
-    elif ext.endswith('.webp'):
-        mime = 'image/webp'
-    elif ext.endswith('.gif'):
-        mime = 'image/gif'
-    elif not ext.endswith('.png'):
-        return False
-    try:
-        proc = subprocess.Popen(
-            ['xclip', '-selection', 'clipboard', '-t', mime, '-i', str(img_path)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        proc.wait(timeout=0.6)
-        return proc.returncode == 0
-    except Exception:
-        return False
+        return 'image/jpeg'
+    if ext.endswith('.webp'):
+        return 'image/webp'
+    if ext.endswith('.gif'):
+        return 'image/gif'
+    return ''
 
 
 def _detect_paste_shortcut(xid):
@@ -216,6 +208,78 @@ class X11LiveBridge:
         self.x11.XSync(self.dpy, 0)
         return True
 
+    def _paste_image_with_handshake(self, target, img_path):
+        """
+        Place an image on the X11 clipboard (unlimited selection reads so clipboard managers,
+        xrdp-chansrv, and multi-pass CLI readers never exhaust the selection) and trigger `ctrl+v`.
+        """
+        if not HAS_XCLIP:
+            return False
+        mime = _detect_image_mime(img_path)
+        if not mime:
+            return False
+        try:
+            proc = subprocess.Popen(
+                ['xclip', '-selection', 'clipboard', '-t', mime, '-i', str(img_path)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            proc.wait(timeout=0.6)
+            if proc.returncode != 0:
+                return False
+            time.sleep(0.035)
+            if self.get_current_focus() != target:
+                self.focus_window(target)
+                time.sleep(0.025)
+            subprocess.run(
+                ['xdotool', 'key', '--clearmodifiers', 'ctrl+v'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            # Allow CLI (e.g. `agy` xclipListTypes + xclipReadType) to complete async image ingestion
+            time.sleep(0.32)
+            return True
+        except Exception:
+            return False
+
+    def _paste_single_line_with_handshake(self, target, line_str, paste_key, settle_sec=0.095):
+        """
+        Paste a single newline-free line (`\\n` and `\\r` stripped).
+        Note: `xfce4-terminal` reads the clipboard TWICE on Ctrl+Shift+V (first to check
+        `strchr(text, '\\n')`/`'\\r'` for unsafe-paste, second inside `vte_terminal_paste_clipboard`),
+        and `xrdp-chansrv`/clipboard managers also sample the selection, so `xclip` must serve
+        unlimited reads (no `-l 1`) while keeping the payload 100% newline-free so the
+        "Warning: Potentially Unsafe Paste" ("Paste?") dialog never triggers!
+        """
+        clean_line = str(line_str or '').replace('\r', '').replace('\n', '')
+        if not clean_line:
+            return True
+
+        if _write_x11_clipboard(clean_line.encode('utf-8')):
+            time.sleep(0.03)
+            if self.get_current_focus() != target:
+                self.focus_window(target)
+                time.sleep(0.025)
+            subprocess.run(
+                ['xdotool', 'key', '--clearmodifiers', paste_key],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(settle_sec)
+            return True
+
+        if self.get_current_focus() != target:
+            self.focus_window(target)
+            time.sleep(0.02)
+        subprocess.run(
+            ['xdotool', 'type', '--clearmodifiers', '--delay', '10', '--', clean_line],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time.sleep(0.04)
+        return False
+
     def process_batch(self, messages):
         if not messages:
             return
@@ -282,20 +346,16 @@ class X11LiveBridge:
                             time.sleep(0.035)
                     time.sleep(0.075)
 
+                prev_clip = (
+                    _read_x11_clipboard() if (img_paths or len(txt) > 1) else None
+                )
+                touched_clipboard = False
+
                 if img_paths and HAS_XCLIP:
-                    prev_before_img = _read_x11_clipboard()
                     for raw_ip in img_paths[:6]:
                         ip = str(raw_ip or '').strip()
-                        if ip and _write_x11_image_clipboard(ip):
-                            time.sleep(0.03)
-                            subprocess.run(
-                                ['xdotool', 'key', '--clearmodifiers', 'ctrl+v'],
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                            )
-                            time.sleep(0.16)
-                    if prev_before_img is not None and not txt:
-                        _write_x11_clipboard(prev_before_img)
+                        if ip and self._paste_image_with_handshake(target, ip):
+                            touched_clipboard = True
 
                 if txt:
                     # Single-char quick menu choices (y, n, 1-9 when using Return) send real keystrokes
@@ -304,6 +364,7 @@ class X11LiveBridge:
                         len(txt) == 1
                         and txt.isalnum()
                         and txt.isascii()
+                        and not img_paths
                         and (txt.lower() in ('y', 'n') or submit_key == 'Return')
                     )
                     if is_single_choice:
@@ -321,36 +382,34 @@ class X11LiveBridge:
                                 stderr=subprocess.DEVNULL,
                             )
                     else:
-                        prev_clip = _read_x11_clipboard()
-                        pasted = False
-                        if _write_x11_clipboard(txt.encode('utf-8')):
-                            time.sleep(0.03)
-                            if self.get_current_focus() != target:
-                                self.focus_window(target)
-                                time.sleep(0.025)
-                            paste_key = _detect_paste_shortcut(target)
-                            subprocess.run(
-                                ['xdotool', 'key', '--clearmodifiers', paste_key],
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                            )
-                            pasted = True
-                            # Wait for terminal to finish X11 clipboard fetch & close bracketed paste (\x1b[201~)
-                            time.sleep(0.18 if do_submit else 0.09)
-                        else:
-                            if self.get_current_focus() != target:
-                                self.focus_window(target)
-                                time.sleep(0.025)
-                            subprocess.run(
-                                ['xdotool', 'type', '--clearmodifiers', '--delay', '12', '--', txt],
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                            )
-                            time.sleep(0.14 if do_submit else 0.03)
+                        paste_key = _detect_paste_shortcut(target)
+                        norm_txt = txt.replace('\r\n', '\n').replace('\r', '\n')
+                        lines = norm_txt.split('\n')
+                        is_ai_cli = bool(msg.get('isAiCli', True)) or submit_key == 'alt+m'
+                        newline_key = 'ctrl+j' if is_ai_cli else 'Return'
+
+                        line_settle = 0.14 if (len(lines) == 1 and do_submit) else 0.085
+                        for idx, line_str in enumerate(lines):
+                            if line_str:
+                                if self._paste_single_line_with_handshake(
+                                    target, line_str, paste_key, settle_sec=line_settle
+                                ):
+                                    touched_clipboard = True
+                            if idx < len(lines) - 1:
+                                if self.get_current_focus() != target:
+                                    self.focus_window(target)
+                                    time.sleep(0.02)
+                                subprocess.run(
+                                    ['xdotool', 'key', '--clearmodifiers', newline_key],
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL,
+                                )
+                                time.sleep(0.03)
 
                         if do_submit:
+                            time.sleep(0.075)
                             # Re-verify target focus before sending submit_key so dockAlwaysOnTop /
-                            # mouse movement during the 180ms paste window never steals Alt+M / Return.
+                            # mouse movement never steals Alt+M / Return.
                             if self.get_current_focus() != target:
                                 self.focus_window(target)
                                 time.sleep(0.025)
@@ -360,16 +419,19 @@ class X11LiveBridge:
                                 stderr=subprocess.DEVNULL,
                             )
 
-                        if pasted and prev_clip is not None:
-                            time.sleep(0.16)
-                            _write_x11_clipboard(prev_clip)
-
                 elif do_submit:
+                    if self.get_current_focus() != target:
+                        self.focus_window(target)
+                        time.sleep(0.025)
                     subprocess.run(
                         ['xdotool', 'key', '--clearmodifiers', submit_key],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
+
+                if touched_clipboard and prev_clip is not None:
+                    time.sleep(0.06)
+                    _write_x11_clipboard(prev_clip)
 
             elif kind == 'key':
                 key_name = str(msg.get('key') or '').strip()

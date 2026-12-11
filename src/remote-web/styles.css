@@ -1438,3 +1438,17 @@ textarea {
   cursor: pointer;
   padding: 0 2px;
 }
+
+.remote-ctx-menu {
+  position: fixed;
+  z-index: 420;
+  min-width: 235px;
+  max-width: calc(100vw - 16px);
+  right: auto;
+  top: 0;
+  left: 0;
+}
+
+.session-title {
+  cursor: pointer;
+}

@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('climates', {
   sendExternalInput: (id, opts) => ipcRenderer.invoke('external:send-input', { id, ...opts }),
   tileExternalWindows: (ids) => ipcRenderer.invoke('external:tile-windows', { ids }),
   adoptExternalTerminal: (id) => ipcRenderer.invoke('external:adopt', { id }),
+  closeExternalTerminal: (id) => ipcRenderer.invoke('external:close', { id }),
 
   // Window & Left-Dock Widget Controls
   setWindowMode: (mode) => ipcRenderer.invoke('window:set-mode', mode),

@@ -168,12 +168,15 @@
               <div class="menu-anchor">
                 <button id="btnSessionMenu" class="icon-btn" type="button" title="Session options">⋯</button>
                 <div id="sessionDropdown" class="dropdown-menu hidden">
+                  <button id="menuNewSameFolder" class="dropdown-item" type="button">＋ New Session in Same Folder</button>
+                  <button id="menuNewShellSameFolder" class="dropdown-item" type="button">🐚 New Shell in Same Folder</button>
+                  <div class="dropdown-sep"></div>
+                  <button id="menuRename" class="dropdown-item" type="button">✎ Rename Session</button>
                   <button id="menuSettings" class="dropdown-item" type="button">⚙ Settings &amp; Accessibility</button>
                   <button id="menuFitPty" class="dropdown-item" type="button">⇄ Fit PTY to My Screen: ON</button>
-                  <button id="menuRename" class="dropdown-item" type="button">✎ Rename Session</button>
                   <button id="menuCtrlC" class="dropdown-item" type="button">⏹ Send Ctrl+C (SIGINT)</button>
                   <div class="dropdown-sep"></div>
-                  <button id="menuKill" class="dropdown-item item-danger" type="button">✕ Terminate Session</button>
+                  <button id="menuKill" class="dropdown-item item-danger" type="button">✕ Close Session</button>
                   <button id="menuLogout" class="dropdown-item" type="button">⎋ Disconnect / Log Out</button>
                 </div>
               </div>
@@ -294,10 +297,13 @@
     </div>
   </div>
 
+  <div id="remoteContextMenu" class="dropdown-menu remote-ctx-menu hidden" role="menu"></div>
+
   <script src="/vendor/xterm/xterm.js"></script>
   <script src="/vendor/xterm/addon-fit.js"></script>
   <script src="/vendor/xterm/addon-search.js"></script>
   <script src="/vendor/xterm/addon-web-links.js"></script>
+  <script src="/session-meta.js"></script>
   <script src="/rich-transcript.js"></script>
   <script src="/cli-commands.js"></script>
   <script src="/app-settings.js"></script>

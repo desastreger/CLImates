@@ -48,9 +48,14 @@ const {
   sendPlatformExternalInput,
   tileExternalWindowsOnScreen,
   releaseExternalForAdoption,
+  closeExternalTerminal,
   spawnDedicatedOsTerminal,
   SAFE_X11_KEYS,
 } = require('./external-ingestor');
+const {
+  lookupExternalSessionMeta,
+  writeExternalSessionMeta,
+} = require('./renderer/session-meta');
 const {
   TailscaleRemoteServer,
   ScrollbackBuffer,
@@ -913,14 +918,30 @@ function serializeNativeEntryForRemote(entry) {
   };
 }
 
+function getAllActiveExternalSummaries(extraSummary = null) {
+  const list = Array.from(externalTerminals.values())
+    .map((e) => e && e.summary)
+    .filter(Boolean);
+  if (extraSummary && extraSummary.id && !list.some((s) => s.id === extraSummary.id)) {
+    list.push(extraSummary);
+  }
+  return list;
+}
+
 function enrichExternalForRemote(summary) {
+  if (!summary) return summary;
   const metaMap = workspaceConfig.externalCustomMeta || {};
-  const meta = (summary && summary.cwd && metaMap[summary.cwd]) || {};
+  const meta = lookupExternalSessionMeta(metaMap, summary, {
+    allSummaries: getAllActiveExternalSummaries(summary),
+    mutate: true,
+  });
   return {
     ...summary,
     customTitle: meta.customTitle || '',
     color: meta.colorPinned ? meta.color || 'system' : 'system',
+    colorPinned: Boolean(meta.colorPinned && meta.color && meta.color !== 'system'),
     note: meta.note || '',
+    roleOverride: meta.roleOverride || '',
   };
 }
 
@@ -1001,10 +1022,11 @@ async function syncExternalTerminalsOnce({ silentInitialNotify = false } = {}) {
     }
 
     if (changed.length > 0 || removedIds.length > 0) {
-      sendToRenderer('external:sync', { changed, removedIds });
+      const enrichedChanged = changed.map(enrichExternalForRemote);
+      sendToRenderer('external:sync', { changed: enrichedChanged, removedIds });
       if (remoteServer && remoteServer.running) {
         remoteServer.broadcastExternalSync({
-          changed: changed.map(enrichExternalForRemote),
+          changed: enrichedChanged,
           removedIds,
         });
       }
@@ -1423,7 +1445,11 @@ function sendX11BridgeMessage(payload) {
     startX11Bridge();
   }
   if (!x11Bridge || !x11Bridge.stdin || x11Bridge.stdin.destroyed) return false;
-  suppressBlurUntil = Date.now() + 750;
+  const imgCount = Array.isArray(payload && payload.imagePaths) ? payload.imagePaths.length : 0;
+  const lineCount =
+    payload && typeof payload.text === 'string' ? payload.text.split('\n').length : 1;
+  const extraMs = Math.min(4000, imgCount * 450 + Math.max(0, lineCount - 1) * 90);
+  suppressBlurUntil = Date.now() + 750 + extraMs;
   try {
     x11Bridge.stdin.write(JSON.stringify(payload) + '\n');
     return true;
@@ -1519,11 +1545,25 @@ function registerIpcHandlers() {
 
   // External OS Terminals IPC
   handleTrusted('external:scan', async () => {
-    return syncExternalTerminalsOnce({ silentInitialNotify: true });
+    const list = await syncExternalTerminalsOnce({ silentInitialNotify: true });
+    return list.map(enrichExternalForRemote);
   });
 
   handleTrusted('external:spawn', async (_event, opts = {}) => {
     return spawnAndDiscoverOsTerminal(opts);
+  });
+
+  handleTrusted('external:close', async (_event, { id } = {}) => {
+    const rec = externalTerminals.get(id);
+    if (!rec || !rec.summary) return false;
+    await closeExternalTerminal(rec.summary);
+    externalTerminals.delete(id);
+    sendToRenderer('external:sync', { changed: [], removedIds: [id] });
+    if (remoteServer && remoteServer.running) {
+      remoteServer.broadcastExternalSync({ changed: [], removedIds: [id] });
+    }
+    updateWindowTitle();
+    return true;
   });
 
   // Plan Quota & Token Allowance IPC
@@ -1641,6 +1681,7 @@ function registerIpcHandlers() {
           imagePaths: safeImagePaths,
           leadChoice: safeLeadChoice,
           leadKeys: safeLeadKeys,
+          isAiCli: Boolean(rec.summary.cliBrand),
           submit: Boolean(submit),
           submitKey: resolvedSubmitKey,
           keepReturnOnTop: keepTop,
@@ -2006,19 +2047,45 @@ function registerIpcHandlers() {
 
   onTrusted('terminals:update-meta', (_event, { id, title, customTitle, color, note, roleOverride } = {}) => {
     const entry = terminals.get(id);
-    if (!entry) return;
-    if (typeof title === 'string') entry.title = title.slice(0, 120);
-    if (typeof customTitle === 'string') entry.customTitle = customTitle.slice(0, 120);
-    if (typeof color === 'string') entry.color = color;
-    if (typeof note === 'string') entry.note = note.slice(0, 200);
-    if (typeof roleOverride === 'string') {
-      entry.tracker.roleOverride = roleOverride;
-      entry.tracker.evaluate({
-        isFocused: focusedTerminalId === id && workspaceConfig.windowMode !== 'rail',
-        windowFocused: mainWindow ? mainWindow.isFocused() : true,
-      });
+    if (entry) {
+      if (typeof title === 'string') entry.title = title.slice(0, 120);
+      if (typeof customTitle === 'string') entry.customTitle = customTitle.slice(0, 120);
+      if (typeof color === 'string') entry.color = color;
+      if (typeof note === 'string') entry.note = note.slice(0, 200);
+      if (typeof roleOverride === 'string') {
+        entry.tracker.roleOverride = roleOverride;
+        entry.tracker.evaluate({
+          isFocused: focusedTerminalId === id && workspaceConfig.windowMode !== 'rail',
+          windowFocused: mainWindow ? mainWindow.isFocused() : true,
+        });
+      }
+      emitStatusIfChanged(entry, true);
+      return;
     }
-    emitStatusIfChanged(entry, true);
+
+    const ext = externalTerminals.get(id);
+    if (ext && ext.summary) {
+      const patch = {};
+      if (typeof customTitle === 'string') patch.customTitle = customTitle;
+      else if (typeof title === 'string') patch.customTitle = title;
+      if (typeof color === 'string') patch.color = color;
+      if (typeof note === 'string') patch.note = note;
+      if (typeof roleOverride === 'string') patch.roleOverride = roleOverride;
+
+      const { metaMap } = writeExternalSessionMeta(
+        workspaceConfig.externalCustomMeta || {},
+        ext.summary,
+        patch,
+        { allSummaries: getAllActiveExternalSummaries(ext.summary) }
+      );
+      workspaceConfig.externalCustomMeta = metaMap;
+      saveWorkspaceConfig(workspaceConfig);
+
+      const enriched = enrichExternalForRemote(ext.summary);
+      if (remoteServer && remoteServer.running) {
+        remoteServer.broadcastExternalSync({ changed: [enriched], removedIds: [] });
+      }
+    }
   });
 
   // Tailscale Remote Server IPC
@@ -2353,30 +2420,46 @@ async function spawnAndDiscoverOsTerminal(opts = {}) {
       ? os.homedir()
       : cwd;
 
-  if (title || note || (color && color !== 'system')) {
-    const metaMap = { ...(workspaceConfig.externalCustomMeta || {}) };
-    const existing = { ...(metaMap[expandedCwd] || {}) };
-    if (title) existing.customTitle = title;
-    if (note) existing.note = note;
-    if (color && color !== 'system') {
-      existing.color = color;
-      existing.colorPinned = true;
-    }
-    metaMap[expandedCwd] = existing;
-    workspaceConfig.externalCustomMeta = metaMap;
-    saveWorkspaceConfig(workspaceConfig);
-  }
-
   const beforeIds = new Set(externalTerminals.keys());
   const ok = spawnDedicatedOsTerminal({ cwd: expandedCwd, initialCommand });
   if (!ok) return null;
 
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 12; i++) {
     await new Promise((r) => setTimeout(r, 150));
     const list = await syncExternalTerminalsOnce({ silentInitialNotify: true });
     const added = list.find((item) => !beforeIds.has(item.id));
     if (added) {
-      return enrichExternalForRemote(added);
+      if (title || note || (color && color !== 'system')) {
+        const { metaMap } = writeExternalSessionMeta(
+          workspaceConfig.externalCustomMeta || {},
+          added,
+          {
+            customTitle: title,
+            color: color && color !== 'system' ? color : 'system',
+            colorPinned: Boolean(color && color !== 'system'),
+            note,
+          },
+          { allSummaries: getAllActiveExternalSummaries(added) }
+        );
+        workspaceConfig.externalCustomMeta = metaMap;
+        saveWorkspaceConfig(workspaceConfig);
+      }
+      const enriched = enrichExternalForRemote(added);
+      if (title || note || (color && color !== 'system')) {
+        sendToRenderer('terminals:remote-meta', {
+          id: added.id,
+          sessionId: added.sessionId || '',
+          cwd: added.cwd,
+          customTitle: enriched.customTitle || '',
+          color: enriched.color || 'system',
+          note: enriched.note || '',
+          roleOverride: enriched.roleOverride || '',
+        });
+        if (remoteServer && remoteServer.running) {
+          remoteServer.broadcastExternalSync({ changed: [enriched], removedIds: [] });
+        }
+      }
+      return enriched;
     }
   }
   return null;
@@ -2478,23 +2561,42 @@ function ensureRemoteServer() {
         ptyWorker.send({ type: 'signal', id, signal });
       }
     },
-    killTerminal: (id) => {
-      if (typeof id !== 'string' || !terminals.has(id)) return;
-      terminals.delete(id);
-      updateWindowTitle();
-      if (ptyWorker) {
-        ptyWorker.send({ type: 'kill', id });
+    killTerminal: async (id) => {
+      if (typeof id !== 'string') return;
+      if (terminals.has(id)) {
+        terminals.delete(id);
+        updateWindowTitle();
+        if (ptyWorker) {
+          ptyWorker.send({ type: 'kill', id });
+        }
+        sendToRenderer('terminals:exit', { id, exitCode: 0, signal: 'SIGTERM', hadEntry: true });
+        if (remoteServer && remoteServer.running) {
+          remoteServer.broadcastPtyExit({ id, exitCode: 0, signal: 'SIGTERM' });
+        }
+        return;
       }
-      sendToRenderer('terminals:exit', { id, exitCode: 0, signal: 'SIGTERM', hadEntry: true });
-      if (remoteServer && remoteServer.running) {
-        remoteServer.broadcastPtyExit({ id, exitCode: 0, signal: 'SIGTERM' });
+      const ext = externalTerminals.get(id);
+      if (ext && ext.summary) {
+        await closeExternalTerminal(ext.summary);
+        externalTerminals.delete(id);
+        updateWindowTitle();
+        sendToRenderer('external:sync', { changed: [], removedIds: [id] });
+        if (remoteServer && remoteServer.running) {
+          remoteServer.broadcastExternalSync({ changed: [], removedIds: [id] });
+        }
       }
     },
     updateTerminalMeta: (id, meta = {}) => {
       const entry = terminals.get(id);
       if (entry) {
-        if (typeof meta.title === 'string') {
-          entry.customTitle = meta.title.trim().slice(0, 120);
+        const nextTitle =
+          typeof meta.customTitle === 'string'
+            ? meta.customTitle
+            : typeof meta.title === 'string'
+              ? meta.title
+              : null;
+        if (nextTitle !== null) {
+          entry.customTitle = nextTitle.trim().slice(0, 120);
           entry.title = entry.customTitle;
         }
         if (typeof meta.color === 'string') entry.color = meta.color;
@@ -2518,24 +2620,30 @@ function ensureRemoteServer() {
       }
 
       const ext = externalTerminals.get(id);
-      if (ext && ext.summary && ext.summary.cwd) {
-        const metaMap = { ...(workspaceConfig.externalCustomMeta || {}) };
-        const cur = { ...(metaMap[ext.summary.cwd] || {}) };
-        if (typeof meta.title === 'string') cur.customTitle = meta.title.trim().slice(0, 120);
-        if (typeof meta.note === 'string') cur.note = meta.note.trim().slice(0, 200);
-        if (typeof meta.color === 'string') {
-          cur.color = meta.color;
-          cur.colorPinned = meta.color !== 'system';
-        }
-        metaMap[ext.summary.cwd] = cur;
+      if (ext && ext.summary) {
+        const patch = {};
+        if (typeof meta.customTitle === 'string') patch.customTitle = meta.customTitle;
+        else if (typeof meta.title === 'string') patch.customTitle = meta.title;
+        if (typeof meta.note === 'string') patch.note = meta.note;
+        if (typeof meta.color === 'string') patch.color = meta.color;
+        if (typeof meta.roleOverride === 'string') patch.roleOverride = meta.roleOverride;
+
+        const { metaMap, entry: savedEntry } = writeExternalSessionMeta(
+          workspaceConfig.externalCustomMeta || {},
+          ext.summary,
+          patch,
+          { allSummaries: getAllActiveExternalSummaries(ext.summary) }
+        );
         workspaceConfig.externalCustomMeta = metaMap;
         saveWorkspaceConfig(workspaceConfig);
         sendToRenderer('terminals:remote-meta', {
           id,
+          sessionId: ext.summary.sessionId || '',
           cwd: ext.summary.cwd,
-          customTitle: cur.customTitle || '',
-          color: cur.color || 'system',
-          note: cur.note || '',
+          customTitle: savedEntry.customTitle || '',
+          color: savedEntry.color || 'system',
+          note: savedEntry.note || '',
+          roleOverride: savedEntry.roleOverride || '',
         });
         const enriched = enrichExternalForRemote(ext.summary);
         if (remoteServer && remoteServer.running) {
@@ -2659,6 +2767,7 @@ function ensureRemoteServer() {
           imagePaths: safeImagePaths,
           leadChoice: safeLeadChoice,
           leadKeys: safeLeadKeys,
+          isAiCli: Boolean(rec.summary.cliBrand),
           submit: Boolean(submit),
           submitKey: resolvedSubmitKey,
           keepReturnOnTop: keepTop,
@@ -2671,7 +2780,9 @@ function ensureRemoteServer() {
       const rec = externalTerminals.get(id);
       if (!rec || !rec.summary) return null;
       const metaMap = workspaceConfig.externalCustomMeta || {};
-      const savedMeta = (rec.summary.cwd && metaMap[rec.summary.cwd]) || {};
+      const savedMeta = lookupExternalSessionMeta(metaMap, rec.summary, {
+        allSummaries: getAllActiveExternalSummaries(rec.summary),
+      });
       const launchParams = await releaseExternalForAdoption(rec.summary);
       externalTerminals.delete(id);
       sendToRenderer('external:sync', { changed: [], removedIds: [id] });
@@ -2683,7 +2794,7 @@ function ensureRemoteServer() {
         color: savedMeta.colorPinned ? savedMeta.color || 'system' : 'system',
         note: savedMeta.note || '',
         cwd: launchParams.cwd,
-        roleOverride: launchParams.roleOverride,
+        roleOverride: savedMeta.roleOverride || launchParams.roleOverride,
         initialCommand: launchParams.initialCommand,
       });
     },

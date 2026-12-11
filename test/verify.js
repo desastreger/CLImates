@@ -2493,6 +2493,184 @@ async function testParkedSendingClearModelSyncAndIpAutolinks() {
   console.log('   ✓ Parked Sending… auto-clear, persistent idle model sync, & clickable IP/localhost links passed');
 }
 
+async function testSameFolderSessionsRenameAndSafeMultilinePaste() {
+  console.log('2j. Testing multi-session same-folder isolation, session rename, & newline-safe paste...');
+  const SessionMeta = require('../src/renderer/session-meta');
+
+  const sharedCwd = '/home/nachoserver/Documents/StafferDesk';
+  const s1 = {
+    id: 'ext-pts-1-101',
+    sessionId: 'sess-alpha-111',
+    cwd: sharedCwd,
+    cliBrand: 'antigravity',
+    fgCommand: 'agy',
+  };
+  const s2PreConv = {
+    id: 'ext-pts-2-202',
+    sessionId: '',
+    cwd: sharedCwd,
+    cliBrand: 'antigravity',
+    fgCommand: 'agy',
+  };
+
+  // 1. Legacy bare-cwd metadata auto-migrates to single unambiguous session and deletes bare-cwd key
+  const legacyMap = {
+    [sharedCwd]: { customTitle: 'Legacy API', color: 'emerald', colorPinned: true, note: 'PR #12' },
+  };
+  const migratedS1 = SessionMeta.lookupExternalSessionMeta(legacyMap, s1, {
+    allSummaries: [s1],
+    mutate: true,
+  });
+  assert.strictEqual(migratedS1.customTitle, 'Legacy API');
+  assert.strictEqual(legacyMap[sharedCwd], undefined, 'Legacy bare-cwd key should be removed');
+  assert(legacyMap['session:sess-alpha-111'], 'Migrated entry must live under session:<id>');
+
+  // 2. Opening a 2nd session in the exact same folder starts completely clean with zero collision
+  const initialS2 = SessionMeta.lookupExternalSessionMeta(legacyMap, s2PreConv, {
+    allSummaries: [s1, s2PreConv],
+    mutate: true,
+  });
+  assert.strictEqual(initialS2.customTitle, '');
+  assert.strictEqual(initialS2.note, '');
+
+  // 3. Renaming Session 2 before it has a sessionId keys by id:<extId> and never overwrites Session 1
+  let nextMap = SessionMeta.writeExternalSessionMeta(
+    legacyMap,
+    s2PreConv,
+    { customTitle: 'StafferDesk · Frontend', note: 'UI polish', color: 'cyan' },
+    { allSummaries: [s1, s2PreConv] }
+  ).metaMap;
+  assert.strictEqual(
+    SessionMeta.lookupExternalSessionMeta(nextMap, s1, { allSummaries: [s1, s2PreConv] }).customTitle,
+    'Legacy API'
+  );
+  assert.strictEqual(
+    SessionMeta.lookupExternalSessionMeta(nextMap, s2PreConv, { allSummaries: [s1, s2PreConv] })
+      .customTitle,
+    'StafferDesk · Frontend'
+  );
+
+  // 4. Once Session 2 acquires a conversation sessionId, its custom title promotes to session:<uuid>
+  const s2WithConv = { ...s2PreConv, sessionId: 'sess-beta-222' };
+  const promotedS2 = SessionMeta.lookupExternalSessionMeta(nextMap, s2WithConv, {
+    allSummaries: [s1, s2WithConv],
+    mutate: true,
+  });
+  assert.strictEqual(promotedS2.customTitle, 'StafferDesk · Frontend');
+  assert.strictEqual(nextMap['id:ext-pts-2-202'], undefined);
+  assert.strictEqual(nextMap['session:sess-beta-222'].customTitle, 'StafferDesk · Frontend');
+
+  // 5. Resetting customTitle & note cleans up empty entries cleanly
+  nextMap = SessionMeta.writeExternalSessionMeta(
+    nextMap,
+    s2WithConv,
+    { customTitle: '', note: '', color: 'system' },
+    { allSummaries: [s1, s2WithConv] }
+  ).metaMap;
+  assert.strictEqual(nextMap['session:sess-beta-222'], undefined);
+
+  // 6. Auto-numbering for un-renamed duplicate-folder sessions
+  const r1 = { id: 'a', customTitle: '', summary: { cwd: sharedCwd, cliBrand: 'antigravity' } };
+  const r2 = { id: 'b', customTitle: '', summary: { cwd: sharedCwd, cliBrand: 'antigravity' } };
+  const r3 = {
+    id: 'c',
+    customTitle: 'Custom Third',
+    summary: { cwd: sharedCwd, cliBrand: 'antigravity' },
+  };
+  const baseFn = () => 'StafferDesk';
+  assert.strictEqual(SessionMeta.computeAutoTitleOrdinal(r1, [r1, r2, r3], baseFn), 1);
+  assert.strictEqual(SessionMeta.computeAutoTitleOrdinal(r2, [r1, r2, r3], baseFn), 2);
+  assert.strictEqual(SessionMeta.computeAutoTitleOrdinal(r3, [r1, r2, r3], baseFn), 1);
+
+  // 7. Same-folder launch spec launches a fresh independent CLI (never --resume)
+  const agySpec = SessionMeta.buildSameFolderLaunchSpec(s1);
+  assert.strictEqual(agySpec.cwd, sharedCwd);
+  assert.strictEqual(agySpec.initialCommand, 'agy');
+  const shellSpec = SessionMeta.buildSameFolderLaunchSpec(s1, 'shell');
+  assert.strictEqual(shellSpec.cwd, sharedCwd);
+  assert.strictEqual(shellSpec.initialCommand, '');
+
+  // 8. Verify x11-input-bridge.py uses newline-free per-line clipboard paste + ctrl+j + xclip -l 1 handshake
+  const bridgePy = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'x11-input-bridge.py'),
+    'utf8'
+  );
+  assert(
+    bridgePy.includes("def _paste_single_line_with_handshake") &&
+      bridgePy.includes("replace('\\r', '').replace('\\n', '')") &&
+      bridgePy.includes("newline_key = 'ctrl+j' if is_ai_cli else 'Return'"),
+    'x11-input-bridge.py must use newline-free per-line paste with ctrl+j for AI CLIs'
+  );
+
+  // 9. Verify TailscaleRemoteServer serves /session-meta.js and renames external sessions independently via PATCH
+  const { TailscaleRemoteServer } = require('../src/tailscale-remote');
+  const tmpCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-samefolder-'));
+  let extMetaStore = {};
+  const extList = [
+    { id: 'ext-pts-1-101', sessionId: 'sess-1', cwd: sharedCwd, cliBrand: 'antigravity' },
+    { id: 'ext-pts-2-202', sessionId: 'sess-2', cwd: sharedCwd, cliBrand: 'antigravity' },
+  ];
+  const enrichExt = (item) => {
+    const m = SessionMeta.lookupExternalSessionMeta(extMetaStore, item, {
+      allSummaries: extList,
+    });
+    return { ...item, customTitle: m.customTitle || '' };
+  };
+  const srv = new TailscaleRemoteServer({
+    configDir: tmpCfg,
+    homeDir: os.homedir(),
+    mode: 'integrated',
+    getNativeTerminals: () => [],
+    getExternalTerminals: () => extList.map(enrichExt),
+    getScrollback: () => '',
+    getPresets: () => [],
+    getQuota: () => null,
+    refreshQuota: async () => null,
+    scanExternal: async () => extList.map(enrichExt),
+    updateTerminalMeta: (id, body) => {
+      const target = extList.find((x) => x.id === id);
+      if (!target) return null;
+      extMetaStore = SessionMeta.writeExternalSessionMeta(
+        extMetaStore,
+        target,
+        { customTitle: body.customTitle ?? body.title ?? '' },
+        { allSummaries: extList }
+      ).metaMap;
+      return enrichExt(target);
+    },
+  });
+  const st = await srv.start({ port: 0, bindLoopbackOnly: true });
+  try {
+    const port = st.port;
+    const tok = st.accessToken;
+    const assetRes = await fetch(`http://127.0.0.1:${port}/session-meta.js`);
+    assert.strictEqual(assetRes.status, 200);
+    const patchRes = await httpJsonRequest({
+      port,
+      method: 'PATCH',
+      reqPath: '/api/v1/terminals/ext-pts-2-202',
+      headers: { Authorization: `Bearer ${tok}` },
+      body: { title: 'Second Staffer Session' },
+    });
+    assert.strictEqual(patchRes.statusCode, 200);
+    assert.strictEqual(patchRes.json.ok, true);
+    assert.strictEqual(patchRes.json.terminal.customTitle, 'Second Staffer Session');
+    const stateRes = await httpJsonRequest({
+      port,
+      reqPath: '/api/v1/state',
+      headers: { Authorization: `Bearer ${tok}` },
+    });
+    const [e1, e2] = stateRes.json.externalTerminals;
+    assert.strictEqual(e1.customTitle, '', 'First session in same folder must keep empty customTitle');
+    assert.strictEqual(e2.customTitle, 'Second Staffer Session');
+  } finally {
+    await srv.stop();
+    fs.rmSync(tmpCfg, { recursive: true, force: true });
+  }
+
+  console.log('   ✓ Same-folder multi-session isolation, rename REST sync, & newline-safe paste passed');
+}
+
 async function testElectronSmoke() {
   console.log('3. Testing full Electron desktop app boot & DOM rendering...');
   const electronBin = path.join(__dirname, '..', 'node_modules', '.bin', 'electron');
@@ -2522,6 +2700,7 @@ async function testElectronSmoke() {
     await testAntigravityModelSelectionAndPendingSend();
     await testRealtimeWorkingAndUnstuckStateMachine();
     await testParkedSendingClearModelSyncAndIpAutolinks();
+    await testSameFolderSessionsRenameAndSafeMultilinePaste();
     await testElectronSmoke();
     console.log('\nALL VERIFICATION CHECKS PASSED!');
     process.exit(0);

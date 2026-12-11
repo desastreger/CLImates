@@ -397,7 +397,7 @@
           </button>
           <button
             id="btnTopTileOs"
-            class="toolbar-btn hidden"
+            class="toolbar-btn topbar-moved-to-ctx hidden"
             title="Tile external OS terminal windows neatly on screen"
           >
             ⊞ Tile OS Windows
@@ -409,14 +409,6 @@
           >
             <span id="topQuotaDot" class="quota-top-dot health-emerald"></span>
             <span id="topQuotaText">✦ --%</span>
-          </button>
-          <button
-            id="btnTopTailscale"
-            class="toolbar-btn toolbar-ts-btn"
-            title="Tailscale Remote Server — Pair phone or remote browser"
-          >
-            <span id="topTailscaleDot" class="ts-live-dot"></span>
-            <span id="topTailscaleLabel">📡 Tailscale</span>
           </button>
           <button
             id="btnNewInFolder"
@@ -433,22 +425,30 @@
             ⌘ Jump
           </button>
           <button
+            id="btnTopTailscale"
+            class="toolbar-btn toolbar-ts-btn"
+            title="Tailscale Remote Server — Pair phone or remote browser"
+          >
+            <span id="topTailscaleDot" class="ts-live-dot"></span>
+            <span id="topTailscaleLabel">📡 Tailscale</span>
+          </button>
+          <button
             id="btnToggleNotif"
-            class="toolbar-btn active"
+            class="toolbar-btn topbar-moved-to-ctx active"
             title="Toggle OS Desktop Notifications when unfocused"
           >
             🔔
           </button>
           <button
             id="btnToggleSound"
-            class="toolbar-btn"
+            class="toolbar-btn topbar-moved-to-ctx"
             title="Toggle subtle alert chime when a background CLI needs action"
           >
             🔈
           </button>
           <button
             id="btnCycleTheme"
-            class="toolbar-btn"
+            class="toolbar-btn topbar-moved-to-ctx"
             title="Appearance: System (follows OS theme)"
           >
             ◐
@@ -518,6 +518,33 @@
     <div id="popoverColors" class="color-swatches"></div>
     <div class="popover-title">Terminal Role (Status Heuristics)</div>
     <div id="popoverRoles" class="role-options"></div>
+  </div>
+
+  <!-- Secondary-Click (Right-Click) Session Context Menu -->
+  <div id="sessionContextMenu" class="session-context-menu hidden" role="menu" aria-label="Session Actions"></div>
+
+  <!-- Quick Rename / Note Popover -->
+  <div id="quickEditPopover" class="quick-edit-popover hidden" role="dialog" aria-modal="false">
+    <form id="quickEditForm" class="quick-edit-form">
+      <div class="quick-edit-top">
+        <span id="quickEditLabel" class="quick-edit-label">Rename Session</span>
+        <span id="quickEditSub" class="quick-edit-sub"></span>
+      </div>
+      <input
+        id="quickEditInput"
+        class="quick-edit-input"
+        type="text"
+        autocomplete="off"
+        maxlength="140"
+      />
+      <div class="quick-edit-actions">
+        <button type="button" id="btnQuickEditReset" class="btn-secondary-xs">↺ Auto</button>
+        <div class="quick-edit-actions-right">
+          <button type="button" id="btnQuickEditCancel" class="btn-secondary-xs">Cancel</button>
+          <button type="submit" id="btnQuickEditSave" class="btn-primary-xs">Save</button>
+        </div>
+      </div>
+    </form>
   </div>
 
   <!-- Quick Switcher / Command Palette Modal -->
@@ -671,12 +698,13 @@
             <li><kbd>Alt + N</kbd> <span>Jump to next <b>Needs Action</b> terminal</span></li>
             <li><kbd>Alt + Shift + A</kbd> <span>Tile all <b>Needs Action</b> terminals</span></li>
             <li><kbd>Ctrl + Shift + P</kbd> <span>Quick Switcher / Search all terminals</span></li>
-            <li><kbd>Ctrl + Shift + T</kbd> <span>New terminal (same working directory)</span></li>
-            <li><kbd>Ctrl + Shift + D</kbd> <span>Duplicate active terminal &amp; directory</span></li>
+            <li><kbd>Right-Click / ⋯</kbd> <span>Session menu: 2nd session here, rename, note, color, OS window</span></li>
+            <li><kbd>Ctrl + Shift + D</kbd> <span>Open <b>2nd session</b> (same CLI &amp; folder)</span></li>
+            <li><kbd>Ctrl + Shift + T</kbd> <span>New shell terminal (same working directory)</span></li>
+            <li><kbd>F2 / Double-Click</kbd> <span>Rename active session</span></li>
             <li><kbd>Ctrl + Shift + Enter</kbd> <span>Zoom / Maximize active pane</span></li>
             <li><kbd>Alt + Shift + ← / →</kbd> <span>Shuffle active pane left / right</span></li>
             <li><kbd>Ctrl + ,</kbd> <span>Open <b>Settings &amp; Accessibility</b></span></li>
-            <li><kbd>F2</kbd> <span>Rename active terminal</span></li>
           </ul>
         </div>
         <div>
@@ -708,6 +736,7 @@
   <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
   <script src="../../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
   <script src="../../node_modules/@xterm/addon-search/lib/addon-search.js"></script>
+  <script src="./session-meta.js"></script>
   <script src="./rich-transcript.js"></script>
   <script src="./cli-commands.js"></script>
   <script src="./app-settings.js"></script>

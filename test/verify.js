@@ -2690,7 +2690,56 @@ async function testSameFolderSessionsRenameAndSafeMultilinePaste() {
     'Desktop Studio composer textarea must sit on its own full-width row'
   );
 
-  console.log('   ✓ Same-folder multi-session isolation, rename REST sync, & newline-safe paste passed');
+  // 11. Verify Artifact Markdown pagination & fence-safety for arrow-key / arrow-icon page flipping
+  const RichTranscript = require('../src/renderer/rich-transcript');
+  assert.strictEqual(typeof RichTranscript.splitMarkdownIntoPages, 'function');
+
+  // Explicit <!-- page --> markers split cleanly while preserving <!-- slide --> inside ````carousel
+  const carouselInsidePage = [
+    '# Page One',
+    '````carousel',
+    'Slide A',
+    '<!-- slide -->',
+    'Slide B',
+    '````',
+    '<!-- page -->',
+    '# Page Two',
+    '```python',
+    '# comment inside code fence must not split',
+    '---',
+    'print("ok")',
+    '```',
+  ].join('\n');
+  const explicitPages = RichTranscript.splitMarkdownIntoPages(carouselInsidePage);
+  assert.strictEqual(explicitPages.length, 2, `Expected 2 explicit pages, got ${explicitPages.length}`);
+  assert(explicitPages[0].includes('````carousel') && explicitPages[0].includes('Slide B'));
+  assert(explicitPages[1].includes('# Page Two') && explicitPages[1].includes('print("ok")'));
+
+  // Multi-section ## headings split into logical pages (merging short # Title intro into Page 1)
+  const longPlanMd = [
+    '# Implementation Plan',
+    'Short summary of the overall plan.',
+    '',
+    '## 1. Architecture & Data Model',
+    'Detailed architecture notes. '.repeat(20),
+    '',
+    '## 2. Frontend & Keyboard Controls',
+    'Detailed UI notes for arrow keys and arrow buttons. '.repeat(20),
+    '',
+    '## 3. Verification & Rollout',
+    'Detailed verification steps and edge cases. '.repeat(20),
+  ].join('\n');
+  const sectionPages = RichTranscript.splitMarkdownIntoPages(longPlanMd);
+  assert.strictEqual(sectionPages.length, 3, `Expected 3 section pages, got ${sectionPages.length}`);
+  assert(
+    sectionPages[0].includes('# Implementation Plan') &&
+      sectionPages[0].includes('## 1. Architecture'),
+    'Short title intro should merge with Section 1 on Page 1'
+  );
+  assert(sectionPages[1].startsWith('## 2. Frontend'));
+  assert(sectionPages[2].startsWith('## 3. Verification'));
+
+  console.log('   ✓ Same-folder multi-session isolation, rename REST sync, & artifact pagination passed');
 }
 
 async function testElectronSmoke() {

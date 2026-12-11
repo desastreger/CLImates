@@ -770,7 +770,250 @@
   // 2. BROWSER OVERLAY MODALS (ARTIFACT VIEWER SHEET & IMAGE LIGHTBOX)
   // ==========================================================================
 
+  function getArtifactPagedPref() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        return localStorage.getItem('climates_artifact_paged_mode') !== 'false';
+      }
+    } catch {
+      // ignore
+    }
+    return true;
+  }
+
+  function setArtifactPagedPref(val) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('climates_artifact_paged_mode', val ? 'true' : 'false');
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function tagFenceAwareLines(lines) {
+    const tagged = [];
+    let inFence = false;
+    let fenceChar = '';
+    let fenceLen = 0;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!inFence) {
+        const openMatch = line.match(/^\s*(`{3,}|~{3,})([^\n`]*)$/);
+        if (openMatch) {
+          inFence = true;
+          fenceChar = openMatch[1][0];
+          fenceLen = openMatch[1].length;
+          tagged.push({ line, insideFence: true });
+          continue;
+        }
+        tagged.push({ line, insideFence: false });
+      } else {
+        tagged.push({ line, insideFence: true });
+        const closeRe = new RegExp(`^\\s*\\${fenceChar}{${fenceLen},}\\s*$`);
+        if (closeRe.test(line)) {
+          inFence = false;
+          fenceChar = '';
+          fenceLen = 0;
+        }
+      }
+    }
+    return tagged;
+  }
+
+  function chunkOversizedMarkdownPages(pages, targetChars = 2300, maxChars = 3200) {
+    const out = [];
+    for (const rawPage of pages) {
+      const trimmed = String(rawPage || '').trim();
+      if (!trimmed) continue;
+      if (trimmed.length <= maxChars) {
+        out.push(trimmed);
+        continue;
+      }
+      const lines = trimmed.split('\n');
+      const tagged = tagFenceAwareLines(lines);
+      let curLines = [];
+      let curLen = 0;
+      for (let i = 0; i < tagged.length; i++) {
+        const { line, insideFence } = tagged[i];
+        const isBlank = !insideFence && line.trim() === '';
+        if (isBlank && curLen >= targetChars && curLines.length > 0) {
+          const chunk = curLines.join('\n').trim();
+          if (chunk) out.push(chunk);
+          curLines = [];
+          curLen = 0;
+          continue;
+        }
+        curLines.push(line);
+        curLen += line.length + 1;
+      }
+      const rem = curLines.join('\n').trim();
+      if (rem) out.push(rem);
+    }
+    return out.length > 0 ? out : [String(pages[0] || '')];
+  }
+
+  /**
+   * Split a Markdown artifact into clean, fence-safe logical pages so users can flip pages
+   * using Left/Right arrow keys or clickable ◀ / ▶ arrow icons.
+   */
+  function splitMarkdownIntoPages(rawMarkdown) {
+    const text = String(rawMarkdown || '').replace(/\r\n/g, '\n');
+    const trimmedAll = text.trim();
+    if (!trimmedAll) return [''];
+
+    // 1. Form-feed explicit breaks (\f)
+    if (trimmedAll.includes('\f')) {
+      const ffPages = trimmedAll
+        .split('\f')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (ffPages.length > 1) return chunkOversizedMarkdownPages(ffPages);
+    }
+
+    const lines = text.split('\n');
+    const tagged = tagFenceAwareLines(lines);
+
+    // 2. Top-level <!-- page --> or <!-- slide --> markers (outside code/carousel fences!)
+    const explicitMarkerRe = /^\s*<!--\s*(?:page|slide)\s*-->\s*$/i;
+    if (tagged.some((t) => !t.insideFence && explicitMarkerRe.test(t.line))) {
+      const chunks = [];
+      let buf = [];
+      for (const t of tagged) {
+        if (!t.insideFence && explicitMarkerRe.test(t.line)) {
+          const c = buf.join('\n').trim();
+          if (c) chunks.push(c);
+          buf = [];
+        } else {
+          buf.push(t.line);
+        }
+      }
+      const tail = buf.join('\n').trim();
+      if (tail) chunks.push(tail);
+      if (chunks.length > 1) return chunkOversizedMarkdownPages(chunks);
+    }
+
+    // Detect optional leading YAML frontmatter (`--- ... ---`) at line 0 so we don't split on it
+    let startIdx = 0;
+    if (lines[0] && lines[0].trim() === '---') {
+      for (let k = 1; k < Math.min(lines.length, 40); k++) {
+        if (lines[k].trim() === '---') {
+          startIdx = k + 1;
+          break;
+        }
+      }
+    }
+
+    // 3. Top-level Horizontal Rule dividers (`---`, `***`, `___`) when document has substantial content
+    const hrRe = /^\s*(?:-\s*-\s*-[- ]*|\*\s*\*\s*\*[* ]*|_\s*_\s*_[_ ]*)\s*$/;
+    if (trimmedAll.length >= 480) {
+      const hrChunks = [];
+      let buf = lines.slice(0, startIdx);
+      let sawHrSplit = false;
+      for (let i = startIdx; i < tagged.length; i++) {
+        const t = tagged[i];
+        const prevLine = i > 0 ? tagged[i - 1].line.trim() : '';
+        const isSetextUnderline =
+          /^\s*-{3,}\s*$/.test(t.line) && prevLine !== '' && !/^[-*_>#`|]/.test(prevLine);
+        if (!t.insideFence && !isSetextUnderline && hrRe.test(t.line)) {
+          sawHrSplit = true;
+          const c = buf.join('\n').trim();
+          if (c) hrChunks.push(c);
+          buf = [];
+        } else {
+          buf.push(t.line);
+        }
+      }
+      const tail = buf.join('\n').trim();
+      if (tail) hrChunks.push(tail);
+      if (sawHrSplit && hrChunks.length > 1) {
+        if (hrChunks[0].length < 220 && hrChunks.length >= 2) {
+          hrChunks[1] = `${hrChunks[0]}\n\n---\n\n${hrChunks[1]}`;
+          hrChunks.shift();
+        }
+        if (hrChunks.length > 1) {
+          return chunkOversizedMarkdownPages(hrChunks);
+        }
+      }
+    }
+
+    // 4. Major `# ` / `## ` section headings for multi-section artifacts (>= 850 chars)
+    if (trimmedAll.length >= 850) {
+      const headingRe = /^\s{0,3}#{1,2}\s+\S/;
+      const secChunks = [];
+      let buf = [];
+      for (let i = 0; i < tagged.length; i++) {
+        const t = tagged[i];
+        if (!t.insideFence && headingRe.test(t.line) && buf.join('\n').trim().length > 0) {
+          secChunks.push(buf.join('\n').trim());
+          buf = [t.line];
+        } else {
+          buf.push(t.line);
+        }
+      }
+      const tail = buf.join('\n').trim();
+      if (tail) secChunks.push(tail);
+      if (secChunks.length > 1) {
+        if (secChunks[0].length < 280 && secChunks.length >= 2) {
+          secChunks[1] = `${secChunks[0]}\n\n${secChunks[1]}`;
+          secChunks.shift();
+        }
+        if (secChunks.length > 1) {
+          return chunkOversizedMarkdownPages(secChunks);
+        }
+      }
+    }
+
+    // 5. Fallback paragraph chunking for long unsectioned prose/documents
+    return chunkOversizedMarkdownPages([trimmedAll]);
+  }
+
   let modalsSingleton = null;
+
+  function isEditableTarget(el) {
+    if (!el || typeof el !== 'object') return false;
+    const tag = String(el.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(el.isContentEditable);
+  }
+
+  function attachHorizontalSwipe(el, onStep) {
+    let startX = 0;
+    let startY = 0;
+    let active = false;
+    el.addEventListener(
+      'touchstart',
+      (e) => {
+        if (!e.touches || e.touches.length !== 1) {
+          active = false;
+          return;
+        }
+        const scrollableCodeOrTable =
+          e.target && e.target.closest && e.target.closest('pre, .rt-table-wrap, code');
+        if (scrollableCodeOrTable && scrollableCodeOrTable.scrollWidth > scrollableCodeOrTable.clientWidth + 8) {
+          active = false;
+          return;
+        }
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        active = true;
+      },
+      { passive: true }
+    );
+    el.addEventListener(
+      'touchend',
+      (e) => {
+        if (!active || !e.changedTouches || e.changedTouches.length !== 1) return;
+        active = false;
+        const dx = e.changedTouches[0].clientX - startX;
+        const dy = e.changedTouches[0].clientY - startY;
+        if (Math.abs(dx) >= 54 && Math.abs(dx) > Math.abs(dy) * 1.55) {
+          onStep(dx < 0 ? 1 : -1);
+        }
+      },
+      { passive: true }
+    );
+  }
 
   function ensureModals() {
     if (typeof document === 'undefined') return null;
@@ -789,6 +1032,22 @@
     const lbActions = document.createElement('div');
     lbActions.className = 'rt-lightbox-actions';
 
+    const lbNavGroup = document.createElement('div');
+    lbNavGroup.className = 'rt-pager-inline hidden';
+    const lbPrevBtn = document.createElement('button');
+    lbPrevBtn.type = 'button';
+    lbPrevBtn.className = 'rt-btn rt-arrow-btn';
+    lbPrevBtn.textContent = '◀';
+    lbPrevBtn.title = 'Previous image (← Arrow)';
+    const lbCountEl = document.createElement('span');
+    lbCountEl.className = 'rt-pager-count';
+    const lbNextBtn = document.createElement('button');
+    lbNextBtn.type = 'button';
+    lbNextBtn.className = 'rt-btn rt-arrow-btn';
+    lbNextBtn.textContent = '▶';
+    lbNextBtn.title = 'Next image (→ Arrow)';
+    lbNavGroup.append(lbPrevBtn, lbCountEl, lbNextBtn);
+
     const lbZoomBtn = document.createElement('button');
     lbZoomBtn.type = 'button';
     lbZoomBtn.className = 'rt-btn';
@@ -799,20 +1058,99 @@
     lbCloseBtn.className = 'rt-btn';
     lbCloseBtn.textContent = '✕ Close';
 
-    lbActions.append(lbZoomBtn, lbCloseBtn);
+    lbActions.append(lbNavGroup, lbZoomBtn, lbCloseBtn);
     lbToolbar.append(lbTitle, lbActions);
 
     const lbStage = document.createElement('div');
     lbStage.className = 'rt-lightbox-stage';
+    const lbSidePrev = document.createElement('button');
+    lbSidePrev.type = 'button';
+    lbSidePrev.className = 'rt-side-flip-btn is-prev is-lightbox hidden';
+    lbSidePrev.textContent = '◀';
+    lbSidePrev.title = 'Previous image (←)';
     const lbImg = document.createElement('img');
     lbImg.className = 'rt-lightbox-img';
-    lbStage.appendChild(lbImg);
+    const lbSideNext = document.createElement('button');
+    lbSideNext.type = 'button';
+    lbSideNext.className = 'rt-side-flip-btn is-next is-lightbox hidden';
+    lbSideNext.textContent = '▶';
+    lbSideNext.title = 'Next image (→)';
+    lbStage.append(lbSidePrev, lbImg, lbSideNext);
     lightbox.append(lbToolbar, lbStage);
+
+    const lbState = {
+      gallery: [],
+      idx: 0,
+      ctx: null,
+      reqToken: 0,
+    };
+
+    const syncLightboxGalleryUi = () => {
+      const total = lbState.gallery.length;
+      const hasMulti = total > 1;
+      lbNavGroup.classList.toggle('hidden', !hasMulti);
+      lbSidePrev.classList.toggle('hidden', !hasMulti);
+      lbSideNext.classList.toggle('hidden', !hasMulti);
+      if (hasMulti) {
+        lbCountEl.textContent = `${lbState.idx + 1} / ${total}`;
+        const atStart = lbState.idx <= 0;
+        const atEnd = lbState.idx >= total - 1;
+        lbPrevBtn.disabled = atStart;
+        lbSidePrev.disabled = atStart;
+        lbNextBtn.disabled = atEnd;
+        lbSideNext.disabled = atEnd;
+      }
+    };
+
+    const stepLightbox = async (delta) => {
+      if (lbState.gallery.length <= 1) return;
+      const nextIdx = lbState.idx + delta;
+      if (nextIdx < 0 || nextIdx >= lbState.gallery.length) return;
+      lbState.idx = nextIdx;
+      const item = lbState.gallery[nextIdx];
+      const tok = ++lbState.reqToken;
+      lbImg.classList.remove('is-zoomed');
+      lbZoomBtn.textContent = '🔍 1:1 Zoom';
+      lbTitle.textContent = item.caption || 'Image Preview';
+      syncLightboxGalleryUi();
+      let src = item.src || '';
+      if (!src && item.path && lbState.ctx) {
+        src = await resolveAssetSrc(lbState.ctx, item.path);
+      }
+      if (tok === lbState.reqToken && src) {
+        item.src = src;
+        lbImg.src = src;
+      }
+    };
+
+    lbPrevBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stepLightbox(-1);
+    });
+    lbNextBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stepLightbox(1);
+    });
+    lbSidePrev.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stepLightbox(-1);
+    });
+    lbSideNext.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stepLightbox(1);
+    });
+    attachHorizontalSwipe(lbStage, (delta) => {
+      if (!lbImg.classList.contains('is-zoomed')) {
+        stepLightbox(delta);
+      }
+    });
 
     const closeLightbox = () => {
       lightbox.classList.add('hidden');
       lbImg.classList.remove('is-zoomed');
       lbImg.removeAttribute('src');
+      lbState.gallery = [];
+      lbState.idx = 0;
     };
 
     lbCloseBtn.addEventListener('click', closeLightbox);
@@ -826,9 +1164,11 @@
       const zoomed = lbImg.classList.toggle('is-zoomed');
       lbZoomBtn.textContent = zoomed ? '🔍 Fit Screen' : '🔍 1:1 Zoom';
     });
-    lbStage.addEventListener('click', closeLightbox);
+    lbStage.addEventListener('click', (e) => {
+      if (e.target === lbStage) closeLightbox();
+    });
 
-    // 2. Full Artifact Viewer Modal
+    // 2. Full Artifact Viewer Modal (with Page Flipping via Arrow Keys & Arrow Icons!)
     const artModal = document.createElement('div');
     artModal.className = 'rt-artifact-modal hidden';
     artModal.setAttribute('role', 'dialog');
@@ -851,6 +1191,44 @@
     const artControls = document.createElement('div');
     artControls.className = 'rt-artifact-controls';
 
+    const artFilePager = document.createElement('div');
+    artFilePager.className = 'rt-pager-inline is-file-switcher hidden';
+    const artFilePrevBtn = document.createElement('button');
+    artFilePrevBtn.type = 'button';
+    artFilePrevBtn.className = 'rt-btn rt-arrow-btn';
+    artFilePrevBtn.textContent = '‹';
+    artFilePrevBtn.title = 'Previous artifact file (Shift+←)';
+    const artFileCountEl = document.createElement('span');
+    artFileCountEl.className = 'rt-pager-count';
+    const artFileNextBtn = document.createElement('button');
+    artFileNextBtn.type = 'button';
+    artFileNextBtn.className = 'rt-btn rt-arrow-btn';
+    artFileNextBtn.textContent = '›';
+    artFileNextBtn.title = 'Next artifact file (Shift+→)';
+    artFilePager.append(artFilePrevBtn, artFileCountEl, artFileNextBtn);
+
+    const artHeaderPager = document.createElement('div');
+    artHeaderPager.className = 'rt-pager-inline hidden';
+    const artHeadPrevBtn = document.createElement('button');
+    artHeadPrevBtn.type = 'button';
+    artHeadPrevBtn.className = 'rt-btn rt-arrow-btn';
+    artHeadPrevBtn.textContent = '◀';
+    artHeadPrevBtn.title = 'Previous page (← Arrow)';
+    const artHeadCountEl = document.createElement('span');
+    artHeadCountEl.className = 'rt-pager-count';
+    const artHeadNextBtn = document.createElement('button');
+    artHeadNextBtn.type = 'button';
+    artHeadNextBtn.className = 'rt-btn rt-arrow-btn';
+    artHeadNextBtn.textContent = '▶';
+    artHeadNextBtn.title = 'Next page (→ Arrow)';
+    artHeaderPager.append(artHeadPrevBtn, artHeadCountEl, artHeadNextBtn);
+
+    const artPageModeBtn = document.createElement('button');
+    artPageModeBtn.type = 'button';
+    artPageModeBtn.className = 'rt-btn hidden';
+    artPageModeBtn.textContent = '📜 Scroll';
+    artPageModeBtn.title = 'Switch between Paged view (← / → flip) and Continuous Scroll';
+
     const artToggleRawBtn = document.createElement('button');
     artToggleRawBtn.type = 'button';
     artToggleRawBtn.className = 'rt-btn';
@@ -866,18 +1244,90 @@
     artCloseBtn.className = 'rt-btn';
     artCloseBtn.textContent = '✕';
 
-    artControls.append(artToggleRawBtn, artCopyBtn, artCloseBtn);
+    artControls.append(
+      artFilePager,
+      artHeaderPager,
+      artPageModeBtn,
+      artToggleRawBtn,
+      artCopyBtn,
+      artCloseBtn
+    );
     artHeader.append(artTitleWrap, artControls);
+
+    const artStageWrap = document.createElement('div');
+    artStageWrap.className = 'rt-artifact-stage-wrap';
+
+    const artSidePrevBtn = document.createElement('button');
+    artSidePrevBtn.type = 'button';
+    artSidePrevBtn.className = 'rt-side-flip-btn is-prev hidden';
+    artSidePrevBtn.textContent = '◀';
+    artSidePrevBtn.title = 'Previous page (← Arrow)';
 
     const artBody = document.createElement('div');
     artBody.className = 'rt-artifact-body';
 
-    artSheet.append(artHeader, artBody);
+    const artSideNextBtn = document.createElement('button');
+    artSideNextBtn.type = 'button';
+    artSideNextBtn.className = 'rt-side-flip-btn is-next hidden';
+    artSideNextBtn.textContent = '▶';
+    artSideNextBtn.title = 'Next page (→ Arrow)';
+
+    artStageWrap.append(artSidePrevBtn, artBody, artSideNextBtn);
+
+    const artFooter = document.createElement('div');
+    artFooter.className = 'rt-artifact-footer hidden';
+    const artFootPrevBtn = document.createElement('button');
+    artFootPrevBtn.type = 'button';
+    artFootPrevBtn.className = 'rt-btn rt-foot-nav-btn';
+    artFootPrevBtn.textContent = '◀ Prev';
+    const artFootLabel = document.createElement('div');
+    artFootLabel.className = 'rt-artifact-foot-label';
+    const artFootNextBtn = document.createElement('button');
+    artFootNextBtn.type = 'button';
+    artFootNextBtn.className = 'rt-btn rt-foot-nav-btn';
+    artFootNextBtn.textContent = 'Next ▶';
+    artFooter.append(artFootPrevBtn, artFootLabel, artFootNextBtn);
+
+    artSheet.append(artHeader, artStageWrap, artFooter);
     artModal.appendChild(artSheet);
+
+    const artNavState = {
+      stepPrimary: null,
+      stepFile: null,
+    };
+
+    const triggerArtPrimaryStep = (delta) => {
+      if (typeof artNavState.stepPrimary === 'function') {
+        artNavState.stepPrimary(delta);
+      }
+    };
+    const triggerArtFileStep = (delta) => {
+      if (typeof artNavState.stepFile === 'function') {
+        artNavState.stepFile(delta);
+      }
+    };
+
+    artHeadPrevBtn.addEventListener('click', () => triggerArtPrimaryStep(-1));
+    artHeadNextBtn.addEventListener('click', () => triggerArtPrimaryStep(1));
+    artSidePrevBtn.addEventListener('click', () => triggerArtPrimaryStep(-1));
+    artSideNextBtn.addEventListener('click', () => triggerArtPrimaryStep(1));
+    artFootPrevBtn.addEventListener('click', () => triggerArtPrimaryStep(-1));
+    artFootNextBtn.addEventListener('click', () => triggerArtPrimaryStep(1));
+    artFilePrevBtn.addEventListener('click', () => triggerArtFileStep(-1));
+    artFileNextBtn.addEventListener('click', () => triggerArtFileStep(1));
+    attachHorizontalSwipe(artBody, (delta) => triggerArtPrimaryStep(delta));
 
     const closeArtModal = () => {
       artModal.classList.add('hidden');
       artBody.innerHTML = '';
+      artHeaderPager.classList.add('hidden');
+      artFilePager.classList.add('hidden');
+      artPageModeBtn.classList.add('hidden');
+      artSidePrevBtn.classList.add('hidden');
+      artSideNextBtn.classList.add('hidden');
+      artFooter.classList.add('hidden');
+      artNavState.stepPrimary = null;
+      artNavState.stepFile = null;
     };
 
     artCloseBtn.addEventListener('click', closeArtModal);
@@ -885,17 +1335,48 @@
       if (e.target === artModal) closeArtModal();
     });
 
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        if (!lightbox.classList.contains('hidden')) {
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        const lbOpen = !lightbox.classList.contains('hidden');
+        const artOpen = !artModal.classList.contains('hidden');
+        if (!lbOpen && !artOpen) return;
+
+        if (e.key === 'Escape') {
+          e.preventDefault();
           e.stopPropagation();
-          closeLightbox();
-        } else if (!artModal.classList.contains('hidden')) {
-          e.stopPropagation();
-          closeArtModal();
+          if (lbOpen) closeLightbox();
+          else closeArtModal();
+          return;
         }
-      }
-    });
+
+        if (isEditableTarget(e.target) || e.ctrlKey || e.altKey || e.metaKey) {
+          return;
+        }
+
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          const delta = e.key === 'ArrowLeft' ? -1 : 1;
+          if (lbOpen) {
+            if (lbState.gallery.length > 1 && !lbImg.classList.contains('is-zoomed')) {
+              e.preventDefault();
+              e.stopPropagation();
+              stepLightbox(delta);
+            }
+            return;
+          }
+          if (artOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.shiftKey && typeof artNavState.stepFile === 'function') {
+              artNavState.stepFile(delta);
+            } else {
+              triggerArtPrimaryStep(delta);
+            }
+          }
+        }
+      },
+      true
+    );
 
     document.body.append(artModal, lightbox);
 
@@ -908,14 +1389,64 @@
       artNameEl,
       artPathEl,
       artBody,
+      artHeaderPager,
+      artHeadPrevBtn,
+      artHeadCountEl,
+      artHeadNextBtn,
+      artFilePager,
+      artFilePrevBtn,
+      artFileCountEl,
+      artFileNextBtn,
+      artPageModeBtn,
+      artSidePrevBtn,
+      artSideNextBtn,
+      artFooter,
+      artFootPrevBtn,
+      artFootLabel,
+      artFootNextBtn,
+      artNavState,
       artToggleRawBtn,
       artCopyBtn,
-      openImage(src, caption) {
+      openImage(src, caption, opts = {}) {
         if (!src) return;
+        const ctx = opts && opts.ctx ? opts.ctx : null;
+        const filePath = (opts && opts.filePath) || '';
+        let gallery = Array.isArray(opts && opts.gallery) ? opts.gallery.slice() : [];
+        if (gallery.length === 0 && ctx && Array.isArray(ctx.artifactsList)) {
+          const pics = categorizeItems(ctx.artifactsList).picture;
+          if (pics.length > 1) {
+            gallery = pics.map((p) => ({
+              path: p.path,
+              src: p.path === filePath ? src : '',
+              caption: p.name || posixBasename(p.path),
+            }));
+          }
+        }
+        let idx = 0;
+        if (gallery.length > 0) {
+          const foundIdx = gallery.findIndex(
+            (g) => (filePath && g.path === filePath) || (src && g.src === src)
+          );
+          if (foundIdx >= 0) {
+            idx = foundIdx;
+            gallery[idx].src = src;
+          } else {
+            gallery.unshift({ src, path: filePath, caption: caption || 'Image Preview' });
+            idx = 0;
+          }
+        } else {
+          gallery = [{ src, path: filePath, caption: caption || 'Image Preview' }];
+        }
+        lbState.gallery = gallery;
+        lbState.idx = idx;
+        lbState.ctx = ctx;
+        lbState.reqToken += 1;
+
         lbImg.classList.remove('is-zoomed');
         lbZoomBtn.textContent = '🔍 1:1 Zoom';
         lbImg.src = src;
-        lbTitle.textContent = caption || 'Image Preview';
+        lbTitle.textContent = gallery[idx].caption || caption || 'Image Preview';
+        syncLightboxGalleryUi();
         lightbox.classList.remove('hidden');
       },
     };
@@ -949,9 +1480,28 @@
     }
   }
 
-  async function openArtifactModal(ctx, filePath, displayName = '') {
+  function resolveSiblingArtifacts(ctx, filePath, explicitSiblings = null) {
+    if (Array.isArray(explicitSiblings) && explicitSiblings.length > 0) {
+      return explicitSiblings;
+    }
+    if (!ctx || !Array.isArray(ctx.artifactsList) || ctx.artifactsList.length === 0) {
+      return [];
+    }
+    const groups = categorizeItems(ctx.artifactsList);
+    if (groups.artifact.some((a) => a.path === filePath)) return groups.artifact;
+    if (groups.document.some((a) => a.path === filePath)) return groups.document;
+    if (groups.picture.some((a) => a.path === filePath)) return groups.picture;
+    const nonPics = [...groups.artifact, ...groups.document];
+    return nonPics.length > 0 ? nonPics : ctx.artifactsList;
+  }
+
+  async function openArtifactModal(ctx, filePath, displayName = '', navOpts = {}) {
     const modals = ensureModals();
     if (!modals || !ctx || typeof ctx.readArtifact !== 'function') return;
+
+    const siblings = resolveSiblingArtifacts(ctx, filePath, navOpts && navOpts.siblings);
+    const siblingIdx = siblings.findIndex((item) => item && item.path === filePath);
+    const hasMultiFiles = siblings.length > 1 && siblingIdx >= 0;
 
     modals.artNameEl.textContent = `📄 ${displayName || posixBasename(filePath) || 'Artifact'}`;
     modals.artPathEl.textContent = filePath;
@@ -960,9 +1510,56 @@
     loading.className = 'rt-loading';
     loading.textContent = 'Loading artifact…';
     modals.artBody.appendChild(loading);
+    modals.artHeaderPager.classList.add('hidden');
+    modals.artFilePager.classList.add('hidden');
+    modals.artPageModeBtn.classList.add('hidden');
+    modals.artSidePrevBtn.classList.add('hidden');
+    modals.artSideNextBtn.classList.add('hidden');
+    modals.artFooter.classList.add('hidden');
     modals.artToggleRawBtn.classList.add('hidden');
     modals.artCopyBtn.classList.add('hidden');
+    modals.artNavState.stepPrimary = null;
+    modals.artNavState.stepFile = null;
     modals.artModal.classList.remove('hidden');
+
+    const stepSiblingFile = (delta) => {
+      if (!hasMultiFiles) return false;
+      const nextFileIdx = siblingIdx + delta;
+      if (nextFileIdx < 0 || nextFileIdx >= siblings.length) return false;
+      const target = siblings[nextFileIdx];
+      if (!target || !target.path) return false;
+      openArtifactModal(ctx, target.path, target.name || posixBasename(target.path), {
+        siblings,
+      });
+      return true;
+    };
+
+    const bindSinglePageFileNavigation = () => {
+      if (!hasMultiFiles) return;
+      const atStart = siblingIdx <= 0;
+      const atEnd = siblingIdx >= siblings.length - 1;
+      const countText = `${siblingIdx + 1} / ${siblings.length}`;
+
+      modals.artHeaderPager.classList.remove('hidden');
+      modals.artHeadCountEl.textContent = countText;
+      modals.artHeadPrevBtn.disabled = atStart;
+      modals.artHeadNextBtn.disabled = atEnd;
+      modals.artHeadPrevBtn.title = 'Previous artifact (← Arrow)';
+      modals.artHeadNextBtn.title = 'Next artifact (→ Arrow)';
+
+      modals.artSidePrevBtn.classList.remove('hidden');
+      modals.artSideNextBtn.classList.remove('hidden');
+      modals.artSidePrevBtn.disabled = atStart;
+      modals.artSideNextBtn.disabled = atEnd;
+
+      modals.artFooter.classList.remove('hidden');
+      modals.artFootPrevBtn.disabled = atStart;
+      modals.artFootNextBtn.disabled = atEnd;
+      modals.artFootLabel.textContent = `Artifact ${siblingIdx + 1} of ${siblings.length}  ·  Use ← / → keys`;
+
+      modals.artNavState.stepPrimary = (delta) => stepSiblingFile(delta);
+      modals.artNavState.stepFile = (delta) => stepSiblingFile(delta);
+    };
 
     try {
       const res = await ctx.readArtifact(ctx.sessionId, filePath);
@@ -973,6 +1570,7 @@
         errEl.className = 'rt-error-box';
         errEl.textContent = (res && res.error) || 'Artifact could not be loaded.';
         modals.artBody.appendChild(errEl);
+        bindSinglePageFileNavigation();
         return;
       }
 
@@ -987,9 +1585,12 @@
         img.className = 'rt-art-full-img';
         img.src = imgUrl;
         img.alt = res.name || '';
-        img.addEventListener('click', () => modals.openImage(imgUrl, res.name));
+        img.addEventListener('click', () =>
+          modals.openImage(imgUrl, res.name, { ctx, filePath: res.path || filePath })
+        );
         imgWrap.appendChild(img);
         modals.artBody.appendChild(imgWrap);
+        bindSinglePageFileNavigation();
         return;
       }
 
@@ -1005,23 +1606,24 @@
         link.textContent = `📑 Open ${res.name} in PDF viewer ↗`;
         note.appendChild(link);
         modals.artBody.appendChild(note);
+        bindSinglePageFileNavigation();
         return;
       }
 
       const rawContent = String(res.content || '');
       const artBaseDir = posixDirname(res.path || filePath);
+      const artCtx = { ...ctx, baseDir: artBaseDir };
       const renderedEl = document.createElement('div');
       renderedEl.className = 'rt-prose rt-artifact-prose';
 
       const isMarkdown =
         res.kind === 'markdown' || /\.(?:md|markdown)$/i.test(res.name || filePath);
-      if (isMarkdown) {
-        renderMarkdownInto(renderedEl, rawContent, { ...ctx, baseDir: artBaseDir });
-      } else {
-        renderedEl.appendChild(
-          buildCodeFenceDom({ lang: (res.name || '').split('.').pop() || 'text', code: rawContent }, ctx)
-        );
-      }
+      const pages = isMarkdown ? splitMarkdownIntoPages(rawContent) : [rawContent];
+      const hasMultiPages = isMarkdown && pages.length > 1;
+
+      let pagedMode = hasMultiPages ? getArtifactPagedPref() : false;
+      let pageIdx = 0;
+      let showingRaw = false;
 
       const rawPre = document.createElement('pre');
       rawPre.className = 'rt-raw-source hidden';
@@ -1029,7 +1631,152 @@
 
       modals.artBody.append(renderedEl, rawPre);
 
-      let showingRaw = false;
+      const renderActiveArtifactView = () => {
+        renderedEl.innerHTML = '';
+        if (isMarkdown) {
+          const mdSlice = pagedMode && hasMultiPages ? pages[pageIdx] || '' : rawContent;
+          renderMarkdownInto(renderedEl, mdSlice, artCtx);
+        } else {
+          renderedEl.appendChild(
+            buildCodeFenceDom(
+              { lang: (res.name || '').split('.').pop() || 'text', code: rawContent },
+              artCtx
+            )
+          );
+        }
+        modals.artBody.scrollTop = 0;
+        syncArtifactNavControls();
+      };
+
+      const syncArtifactNavControls = () => {
+        const activePaged = Boolean(hasMultiPages && pagedMode && !showingRaw);
+
+        modals.artPageModeBtn.classList.toggle('hidden', !hasMultiPages || showingRaw);
+        if (hasMultiPages) {
+          modals.artPageModeBtn.textContent = pagedMode ? '📜 All Pages' : `📖 Paged (${pages.length})`;
+        }
+
+        if (activePaged) {
+          const atFirstPage = pageIdx <= 0;
+          const atLastPage = pageIdx >= pages.length - 1;
+          modals.artHeaderPager.classList.remove('hidden');
+          modals.artHeadCountEl.textContent = `Page ${pageIdx + 1} / ${pages.length}`;
+          modals.artHeadPrevBtn.disabled = atFirstPage;
+          modals.artHeadNextBtn.disabled = atLastPage;
+          modals.artHeadPrevBtn.title = 'Previous page (← Arrow)';
+          modals.artHeadNextBtn.title = 'Next page (→ Arrow)';
+
+          modals.artSidePrevBtn.classList.remove('hidden');
+          modals.artSideNextBtn.classList.remove('hidden');
+          modals.artSidePrevBtn.disabled = atFirstPage;
+          modals.artSideNextBtn.disabled = atLastPage;
+
+          modals.artFooter.classList.remove('hidden');
+          modals.artFootPrevBtn.disabled = atFirstPage;
+          modals.artFootNextBtn.disabled = atLastPage;
+          modals.artFootLabel.textContent = `Page ${pageIdx + 1} of ${pages.length}  ·  Use ← / → arrow keys`;
+
+          if (hasMultiFiles) {
+            modals.artFilePager.classList.remove('hidden');
+            modals.artFileCountEl.textContent = `📄 ${siblingIdx + 1}/${siblings.length}`;
+            modals.artFilePrevBtn.disabled = siblingIdx <= 0;
+            modals.artFileNextBtn.disabled = siblingIdx >= siblings.length - 1;
+          } else {
+            modals.artFilePager.classList.add('hidden');
+          }
+        } else if (hasMultiFiles) {
+          modals.artFilePager.classList.add('hidden');
+          const atStart = siblingIdx <= 0;
+          const atEnd = siblingIdx >= siblings.length - 1;
+          modals.artHeaderPager.classList.remove('hidden');
+          modals.artHeadCountEl.textContent = `${siblingIdx + 1} / ${siblings.length}`;
+          modals.artHeadPrevBtn.disabled = atStart;
+          modals.artHeadNextBtn.disabled = atEnd;
+          modals.artHeadPrevBtn.title = 'Previous artifact (← Arrow)';
+          modals.artHeadNextBtn.title = 'Next artifact (→ Arrow)';
+
+          modals.artSidePrevBtn.classList.remove('hidden');
+          modals.artSideNextBtn.classList.remove('hidden');
+          modals.artSidePrevBtn.disabled = atStart;
+          modals.artSideNextBtn.disabled = atEnd;
+
+          modals.artFooter.classList.remove('hidden');
+          modals.artFootPrevBtn.disabled = atStart;
+          modals.artFootNextBtn.disabled = atEnd;
+          modals.artFootLabel.textContent = `Artifact ${siblingIdx + 1} of ${siblings.length}  ·  Use ← / → arrow keys`;
+        } else {
+          // Single-page or scroll-mode single artifact: check if an inline carousel exists inside renderedEl
+          const innerCarousel = !showingRaw ? renderedEl.querySelector('.rt-carousel') : null;
+          if (innerCarousel && typeof innerCarousel._getSlideInfo === 'function') {
+            const info = innerCarousel._getSlideInfo();
+            modals.artHeaderPager.classList.remove('hidden');
+            modals.artHeadCountEl.textContent = `Slide ${info.index + 1} / ${info.total}`;
+            modals.artHeadPrevBtn.disabled = info.index <= 0;
+            modals.artHeadNextBtn.disabled = info.index >= info.total - 1;
+            modals.artSidePrevBtn.classList.remove('hidden');
+            modals.artSideNextBtn.classList.remove('hidden');
+            modals.artSidePrevBtn.disabled = info.index <= 0;
+            modals.artSideNextBtn.disabled = info.index >= info.total - 1;
+            modals.artFooter.classList.remove('hidden');
+            modals.artFootPrevBtn.disabled = info.index <= 0;
+            modals.artFootNextBtn.disabled = info.index >= info.total - 1;
+            modals.artFootLabel.textContent = `Slide ${info.index + 1} of ${info.total}  ·  Use ← / → arrow keys`;
+          } else {
+            modals.artHeaderPager.classList.add('hidden');
+            modals.artFilePager.classList.add('hidden');
+            modals.artSidePrevBtn.classList.add('hidden');
+            modals.artSideNextBtn.classList.add('hidden');
+            modals.artFooter.classList.add('hidden');
+          }
+        }
+      };
+
+      modals.artNavState.stepFile = (delta) => stepSiblingFile(delta);
+      modals.artNavState.stepPrimary = (delta) => {
+        // 1. If an embedded carousel on the current page can step in `delta` direction, advance its slide first
+        if (!showingRaw) {
+          const innerCarousel = renderedEl.querySelector('.rt-carousel');
+          if (innerCarousel && typeof innerCarousel._stepSlide === 'function') {
+            if (innerCarousel._stepSlide(delta)) {
+              syncArtifactNavControls();
+              return;
+            }
+          }
+        }
+
+        // 2. If in Paged Markdown mode, flip pages cleanly
+        if (hasMultiPages && pagedMode && !showingRaw) {
+          const nextPage = pageIdx + delta;
+          if (nextPage >= 0 && nextPage < pages.length) {
+            pageIdx = nextPage;
+            renderActiveArtifactView();
+          }
+          return;
+        }
+
+        // 3. If multiple sibling artifacts exist, flip to previous/next artifact
+        if (hasMultiFiles) {
+          stepSiblingFile(delta);
+          return;
+        }
+
+        // 4. Fallback for scrollable single-file Continuous / Raw / Data artifacts: viewport page step
+        if (modals.artBody.scrollHeight > modals.artBody.clientHeight + 20) {
+          modals.artBody.scrollBy({
+            top: delta * Math.round(modals.artBody.clientHeight * 0.86),
+            behavior: 'smooth',
+          });
+        }
+      };
+
+      modals.artPageModeBtn.onclick = () => {
+        pagedMode = !pagedMode;
+        setArtifactPagedPref(pagedMode);
+        renderActiveArtifactView();
+      };
+
+      renderActiveArtifactView();
+
       modals.artToggleRawBtn.classList.toggle('hidden', !isMarkdown);
       modals.artToggleRawBtn.textContent = 'Raw Source';
       modals.artToggleRawBtn.onclick = () => {
@@ -1037,6 +1784,7 @@
         renderedEl.classList.toggle('hidden', showingRaw);
         rawPre.classList.toggle('hidden', !showingRaw);
         modals.artToggleRawBtn.textContent = showingRaw ? 'Rendered View' : 'Raw Source';
+        syncArtifactNavControls();
       };
 
       modals.artCopyBtn.classList.remove('hidden');
@@ -1050,6 +1798,7 @@
       errEl.className = 'rt-error-box';
       errEl.textContent = err.message || 'Failed to read artifact.';
       modals.artBody.appendChild(errEl);
+      bindSinglePageFileNavigation();
     }
   }
 
@@ -1084,7 +1833,12 @@
           img.src = resolvedUrl;
           img.addEventListener('click', () => {
             const modals = ensureModals();
-            if (modals) modals.openImage(resolvedUrl, alt || posixBasename(local.filePath));
+            if (modals) {
+              modals.openImage(resolvedUrl, alt || posixBasename(local.filePath), {
+                ctx,
+                filePath: local.filePath,
+              });
+            }
           });
         } else {
           fig.classList.add('is-broken');
@@ -1094,7 +1848,7 @@
       img.src = extUrl;
       img.addEventListener('click', () => {
         const modals = ensureModals();
-        if (modals) modals.openImage(extUrl, alt || extUrl);
+        if (modals) modals.openImage(extUrl, alt || extUrl, { ctx });
       });
     }
 
@@ -1369,6 +2123,7 @@
   function buildCarouselDom(block, ctx) {
     const wrap = document.createElement('div');
     wrap.className = 'rt-carousel';
+    wrap.tabIndex = 0;
 
     let activeIdx = 0;
     const total = block.slides.length;
@@ -1380,6 +2135,7 @@
     prevBtn.type = 'button';
     prevBtn.className = 'rt-btn';
     prevBtn.textContent = '◀ Prev';
+    prevBtn.title = 'Previous slide (← Arrow)';
 
     const counter = document.createElement('span');
     counter.className = 'rt-carousel-count';
@@ -1388,6 +2144,7 @@
     nextBtn.type = 'button';
     nextBtn.className = 'rt-btn';
     nextBtn.textContent = 'Next ▶';
+    nextBtn.title = 'Next slide (→ Arrow)';
 
     nav.append(prevBtn, counter, nextBtn);
 
@@ -1409,18 +2166,34 @@
       slideEls.forEach((el, idx) => el.classList.toggle('hidden', idx !== activeIdx));
     };
 
-    prevBtn.addEventListener('click', () => {
-      if (activeIdx > 0) {
-        activeIdx--;
-        syncSlide();
+    const stepSlide = (delta) => {
+      const next = activeIdx + delta;
+      if (next < 0 || next >= total) return false;
+      activeIdx = next;
+      syncSlide();
+      return true;
+    };
+
+    wrap._stepSlide = stepSlide;
+    wrap._getSlideInfo = () => ({ index: activeIdx, total });
+
+    prevBtn.addEventListener('click', () => stepSlide(-1));
+    nextBtn.addEventListener('click', () => stepSlide(1));
+    wrap.addEventListener('keydown', (e) => {
+      if (isEditableTarget(e.target) || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key === 'ArrowLeft') {
+        if (stepSlide(-1)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      } else if (e.key === 'ArrowRight') {
+        if (stepSlide(1)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
       }
     });
-    nextBtn.addEventListener('click', () => {
-      if (activeIdx < total - 1) {
-        activeIdx++;
-        syncSlide();
-      }
-    });
+    attachHorizontalSwipe(stage, (delta) => stepSlide(delta));
 
     syncSlide();
     wrap.append(nav, stage);
@@ -1730,9 +2503,17 @@
             const url = await resolveAssetSrc(ctx, art.path);
             const modals = ensureModals();
             if (modals && url) {
-              modals.openImage(url, art.name);
+              modals.openImage(url, art.name, {
+                ctx,
+                filePath: art.path,
+                gallery: spec.items.map((p) => ({
+                  path: p.path,
+                  src: p.path === art.path ? url : '',
+                  caption: p.name || posixBasename(p.path),
+                })),
+              });
             } else {
-              openArtifactModal(ctx, art.path, art.name);
+              openArtifactModal(ctx, art.path, art.name, { siblings: spec.items });
             }
           });
           dBody.appendChild(card);
@@ -1768,7 +2549,7 @@
           }
 
           card.addEventListener('click', () => {
-            openArtifactModal(ctx, art.path, art.name);
+            openArtifactModal(ctx, art.path, art.name, { siblings: spec.items });
           });
           dBody.appendChild(card);
         }
@@ -3186,6 +3967,7 @@
       summary,
       baseDir: summary.cwd || '',
       remoteHost: opts.remoteHost || '',
+      artifactsList: artifacts,
       authorizedPathSet,
       loadAssetUrl: opts.loadAssetUrl,
       readArtifact: opts.readArtifact,
@@ -3298,6 +4080,7 @@
     computeWriteInLeadPayload,
     getShowToolsPref,
     setShowToolsPref,
+    splitMarkdownIntoPages,
     openArtifactModal,
     scrollToBottom,
   };

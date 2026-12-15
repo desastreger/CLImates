@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld('climates', {
   // Sandboxed Clipboard Access via Main Process
   copyText: (text) => ipcRenderer.send('clipboard:write', String(text || '')),
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),
+  readClipboardMedia: () => ipcRenderer.invoke('clipboard:read-media'),
 
   // Allowlisted Session Studio, Artifact, Image Asset,Attachment, & Model Selection Handlers
   listCliModels: (cliBrand, opts) =>

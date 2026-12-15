@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { fileURLToPath } = require('url');
+const zlib = require('zlib');
 const {
   parseModelMetadata,
   formatShortModelLabel,
@@ -2970,6 +2971,240 @@ function readFullSessionTranscript(summary) {
   return null;
 }
 
+const VALID_BMP_DIB_SIZES = new Set([12, 40, 52, 56, 108, 124]);
+
+let pngCrcTable = null;
+function computePngCrc32(buf) {
+  if (!pngCrcTable) {
+    pngCrcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) {
+        c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      }
+      pngCrcTable[n] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = pngCrcTable[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(tagAscii, dataBuf) {
+  const tag = Buffer.from(tagAscii, 'ascii');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(dataBuf.length, 0);
+  const crcInput = Buffer.concat([tag, dataBuf]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(computePngCrc32(crcInput), 0);
+  return Buffer.concat([len, crcInput, crc]);
+}
+
+/**
+ * Sniff actual binary magic bytes so pasted/uploaded screenshots (including XRDP `image/bmp`
+ * or extensionless mobile blobs) never get saved with a mismatched file extension.
+ */
+function sniffBufferMediaFormat(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 8) return null;
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { ext: '.png', mimeType: 'image/png', kind: 'image' };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: '.jpg', mimeType: 'image/jpeg', kind: 'image' };
+  }
+  if (
+    buf.length >= 12 &&
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return { ext: '.webp', mimeType: 'image/webp', kind: 'image' };
+  }
+  if (
+    buf[0] === 0x47 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x38 &&
+    (buf[4] === 0x37 || buf[4] === 0x39) &&
+    buf[5] === 0x61
+  ) {
+    return { ext: '.gif', mimeType: 'image/gif', kind: 'image' };
+  }
+  if (buf[0] === 0x42 && buf[1] === 0x4d && buf.length >= 26) {
+    const dibSize = buf.readUInt32LE(14);
+    if (VALID_BMP_DIB_SIZES.has(dibSize)) {
+      return { ext: '.bmp', mimeType: 'image/bmp', kind: 'image' };
+    }
+  }
+  if (
+    buf[0] === 0x25 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x44 &&
+    buf[3] === 0x46 &&
+    buf[4] === 0x2d
+  ) {
+    return { ext: '.pdf', mimeType: 'application/pdf', kind: 'pdf' };
+  }
+  return null;
+}
+
+function extractMaskedChannel(pixelU32, mask) {
+  if (!mask) return 0;
+  let shift = 0;
+  let m = mask >>> 0;
+  while ((m & 1) === 0 && shift < 32) {
+    m >>>= 1;
+    shift += 1;
+  }
+  if (!m) return 0;
+  const val = (pixelU32 >>> shift) & m;
+  return Math.round((val * 255) / m) & 0xff;
+}
+
+/**
+ * Pure-Node converter for 24-bit and 32-bit Windows/XRDP BMP screenshots into valid PNG.
+ * Safely handles Windows GDI / xrdp-chansrv 32-bit XRGB bitmaps where `rgbReserved` is 0x00.
+ */
+function convertBmpBufferToPng(buf) {
+  try {
+    if (!Buffer.isBuffer(buf) || buf.length < 54 || buf[0] !== 0x42 || buf[1] !== 0x4d) {
+      return null;
+    }
+    const pixelOffset = buf.readUInt32LE(10);
+    const dibSize = buf.readUInt32LE(14);
+    if (dibSize < 40) return null;
+    const width = buf.readInt32LE(18);
+    const rawHeight = buf.readInt32LE(22);
+    const planes = buf.readUInt16LE(26);
+    const bpp = buf.readUInt16LE(28);
+    const compression = buf.readUInt32LE(30);
+    const topDown = rawHeight < 0;
+    const height = Math.abs(rawHeight);
+
+    if (
+      planes !== 1 ||
+      width <= 0 ||
+      height <= 0 ||
+      width > 16384 ||
+      height > 16384 ||
+      (bpp !== 24 && bpp !== 32) ||
+      (compression !== 0 && !(compression === 3 && bpp === 32))
+    ) {
+      return null;
+    }
+
+    const rowStride = bpp === 24 ? Math.floor((width * 3 + 3) / 4) * 4 : width * 4;
+    if (pixelOffset + rowStride * height > buf.length) {
+      return null;
+    }
+
+    let rMask = 0x00ff0000;
+    let gMask = 0x0000ff00;
+    let bMask = 0x000000ff;
+    let aMask = 0x00000000;
+    if (compression === 3 && buf.length >= 14 + 52) {
+      rMask = buf.readUInt32LE(54);
+      gMask = buf.readUInt32LE(58);
+      bMask = buf.readUInt32LE(62);
+      if (dibSize >= 56 && buf.length >= 70) {
+        aMask = buf.readUInt32LE(66);
+      }
+    }
+
+    let hasMeaningfulAlpha = false;
+    if (bpp === 32 && (compression === 0 || aMask !== 0)) {
+      let sawNonZero = false;
+      let sawPartial = false;
+      for (let y = 0; y < height && !hasMeaningfulAlpha; y++) {
+        const srcRow = pixelOffset + y * rowStride;
+        for (let x = 0; x < width; x++) {
+          const a =
+            compression === 3
+              ? extractMaskedChannel(buf.readUInt32LE(srcRow + x * 4), aMask)
+              : buf[srcRow + x * 4 + 3];
+          if (a !== 0) sawNonZero = true;
+          if (a !== 0 && a !== 255) sawPartial = true;
+          if (sawNonZero && sawPartial) {
+            hasMeaningfulAlpha = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const bytesPerOutPixel = hasMeaningfulAlpha ? 4 : 3;
+    const rawScanlines = Buffer.alloc((1 + width * bytesPerOutPixel) * height);
+
+    for (let outY = 0; outY < height; outY++) {
+      const srcY = topDown ? outY : height - 1 - outY;
+      const srcRow = pixelOffset + srcY * rowStride;
+      const dstRow = outY * (1 + width * bytesPerOutPixel);
+      rawScanlines[dstRow] = 0; // PNG filter type 0 (None)
+
+      for (let x = 0; x < width; x++) {
+        const dstPx = dstRow + 1 + x * bytesPerOutPixel;
+        if (bpp === 24) {
+          const srcPx = srcRow + x * 3;
+          rawScanlines[dstPx] = buf[srcPx + 2];
+          rawScanlines[dstPx + 1] = buf[srcPx + 1];
+          rawScanlines[dstPx + 2] = buf[srcPx];
+        } else if (compression === 3) {
+          const px = buf.readUInt32LE(srcRow + x * 4);
+          rawScanlines[dstPx] = extractMaskedChannel(px, rMask);
+          rawScanlines[dstPx + 1] = extractMaskedChannel(px, gMask);
+          rawScanlines[dstPx + 2] = extractMaskedChannel(px, bMask);
+          if (hasMeaningfulAlpha) {
+            rawScanlines[dstPx + 3] = extractMaskedChannel(px, aMask);
+          }
+        } else {
+          const srcPx = srcRow + x * 4;
+          rawScanlines[dstPx] = buf[srcPx + 2];
+          rawScanlines[dstPx + 1] = buf[srcPx + 1];
+          rawScanlines[dstPx + 2] = buf[srcPx];
+          if (hasMeaningfulAlpha) {
+            rawScanlines[dstPx + 3] = buf[srcPx + 3];
+          }
+        }
+      }
+    }
+
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8; // 8-bit depth
+    ihdr[9] = hasMeaningfulAlpha ? 6 : 2; // RGBA or RGB
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+
+    const compressed = zlib.deflateSync(rawScanlines, { level: 6 });
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      makePngChunk('IHDR', ihdr),
+      makePngChunk('IDAT', compressed),
+      makePngChunk('IEND', Buffer.alloc(0)),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
 function getClimatesSessionUploadDir(summary) {
   const cfgDir = process.env.CLIMATES_CONFIG_DIR || path.join(os.homedir(), '.config', 'climates');
   const rawKey =
@@ -2978,7 +3213,10 @@ function getClimatesSessionUploadDir(summary) {
   return path.join(cfgDir, 'uploads', rawKey.slice(0, 80));
 }
 
-function stageSessionAttachment(summary, { fileName = '', dataBase64 = '', sourcePath = '' } = {}) {
+function stageSessionAttachment(
+  summary,
+  { fileName = '', dataBase64 = '', sourcePath = '', normalizeImageBuffer = null } = {}
+) {
   if (!summary || typeof summary !== 'object') {
     return { ok: false, status: 404, error: 'Session not found' };
   }
@@ -3014,25 +3252,54 @@ function stageSessionAttachment(summary, { fileName = '', dataBase64 = '', sourc
     return { ok: false, status: 400, error: 'Missing attachment content' };
   }
 
-  const parsedExt = path.extname(origName || '').toLowerCase() || '.png';
-  const safeBase = path
-    .basename(origName || 'attachment', path.extname(origName || ''))
-    .replace(/[^A-Za-z0-9._-]/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 64) || 'attachment';
-  const finalName = `${safeBase}-${Date.now()}${parsedExt}`;
+  let sniffed = sniffBufferMediaFormat(rawBuffer);
+  if (sniffed && sniffed.ext === '.bmp') {
+    let pngConverted = null;
+    if (typeof normalizeImageBuffer === 'function') {
+      try {
+        pngConverted = normalizeImageBuffer(rawBuffer, sniffed);
+      } catch {
+        pngConverted = null;
+      }
+    }
+    if (!Buffer.isBuffer(pngConverted) || pngConverted.length === 0) {
+      pngConverted = convertBmpBufferToPng(rawBuffer);
+    }
+    if (Buffer.isBuffer(pngConverted) && pngConverted.length > 0) {
+      rawBuffer = pngConverted;
+      sniffed = { ext: '.png', mimeType: 'image/png', kind: 'image' };
+      if (origName && /\.bmp$/i.test(origName)) {
+        origName = origName.replace(/\.bmp$/i, '.png');
+      }
+    }
+  }
 
+  const rawOrigExt = path.extname(origName || '').toLowerCase();
+  let parsedExt = rawOrigExt || (sniffed ? sniffed.ext : '.png');
+  // Ensure binary magic bytes and extension never disagree (e.g. JPEG/BMP bytes named `pasted.png`)
+  if (sniffed && (!rawOrigExt || IMAGE_EXTS.has(rawOrigExt) || sniffed.kind === 'pdf')) {
+    if (
+      sniffed.ext !== parsedExt &&
+      !(sniffed.ext === '.jpg' && (parsedExt === '.jpg' || parsedExt === '.jpeg'))
+    ) {
+      parsedExt = sniffed.ext;
+    }
+  }
+
+  const safeBase =
+    path
+      .basename(origName || 'screenshot', rawOrigExt || '')
+      .replace(/[^A-Za-z0-9._-]/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 64) || 'screenshot';
+  const uniqSuffix = `${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+  const finalName = `${safeBase}-${uniqSuffix}${parsedExt}`;
+
+  // Note: Stage Antigravity attachments into CLImates's authorized session upload dir rather
+  // than `~/.gemini/antigravity-cli/brain/<id>/.user_uploaded`, because `agy` writes its own
+  // canonical `uploaded_media_<ts>.png` into `.user_uploaded` on ingestion (avoiding duplicates in Pictures!).
   let targetDir;
-  if (summary.cliBrand === 'antigravity' && isSafeSessionId(summary.sessionId)) {
-    targetDir = path.join(
-      os.homedir(),
-      '.gemini',
-      'antigravity-cli',
-      'brain',
-      summary.sessionId,
-      '.user_uploaded'
-    );
-  } else if (summary.cliBrand === 'claude' && isSafeSessionId(summary.sessionId)) {
+  if (summary.cliBrand === 'claude' && isSafeSessionId(summary.sessionId)) {
     targetDir = path.join(os.homedir(), '.claude', 'uploads', summary.sessionId);
   } else {
     targetDir = getClimatesSessionUploadDir(summary);
@@ -3379,6 +3646,8 @@ module.exports = {
   readFullSessionTranscript,
   resolveAuthorizedSessionFile,
   stageSessionAttachment,
+  sniffBufferMediaFormat,
+  convertBmpBufferToPng,
   getClimatesSessionUploadDir,
   parseUserPromptRich,
   extractMarkdownMediaRefs,

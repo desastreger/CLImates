@@ -659,17 +659,17 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
         );
       const isAntigravity =
         rec.summary.cliBrand === 'antigravity' || rec.summary.fgCommand === 'agy';
+      const safeImagePaths = Array.isArray(imagePaths)
+        ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
+        : [];
       const resolvedSubmitKey =
         submitKey === 'Return' || submitKey === 'alt+m'
           ? submitKey
           : isSlashCmd
             ? 'Return'
-            : isAntigravity && trimmed && !/^[yn]$/i.test(trimmed)
+            : isAntigravity && (safeImagePaths.length > 0 || (trimmed && !/^[yn]$/i.test(trimmed)))
               ? 'alt+m'
               : 'Return';
-      const safeImagePaths = Array.isArray(imagePaths)
-        ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
-        : [];
       const safeLeadChoice = /^[1-9]$/.test(String(leadChoice || '').trim())
         ? String(leadChoice).trim()
         : '';

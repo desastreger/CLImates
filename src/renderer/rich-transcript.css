@@ -1945,6 +1945,30 @@
   color: #ef4444;
 }
 
+.studio-attach-chip.is-pending {
+  border-style: dashed;
+  border-color: var(--accent, #398ee7);
+  opacity: 0.92;
+}
+
+.studio-attach-chip.is-error {
+  border-color: rgba(239, 68, 68, 0.7);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.studio-attach-chip.is-error .studio-attach-size {
+  color: #ef4444;
+}
+
+.studio-attach-notice {
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px dashed var(--border-subtle);
+}
+
 .studio-cmd-popover {
   max-height: 250px;
   display: flex;

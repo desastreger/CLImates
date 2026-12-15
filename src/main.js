@@ -23,7 +23,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const { inspectTerminalProcess } = require('./proc-inspector');
 const { TerminalStatusTracker } = require('./status-engine');
 const {
@@ -31,6 +31,8 @@ const {
   readFullSessionTranscript,
   resolveAuthorizedSessionFile,
   stageSessionAttachment,
+  sniffBufferMediaFormat,
+  convertBmpBufferToPng,
 } = require('./cli-intelligence');
 const { resolveSystemThemeState, watchDesktopSettings } = require('./system-theme');
 const {
@@ -1424,7 +1426,7 @@ function isCliSlashCommandText(trimmed) {
   return /^\/[a-zA-Z0-9_-]+(?:\s|$)/.test(trimmed);
 }
 
-function resolveDefaultSubmitKey(summary, text, explicitSubmitKey = '') {
+function resolveDefaultSubmitKey(summary, text, explicitSubmitKey = '', { hasImages = false } = {}) {
   if (explicitSubmitKey === 'Return' || explicitSubmitKey === 'alt+m') {
     return explicitSubmitKey;
   }
@@ -1434,10 +1436,132 @@ function resolveDefaultSubmitKey(summary, text, explicitSubmitKey = '') {
   }
   const isAntigravity =
     summary && (summary.cliBrand === 'antigravity' || summary.fgCommand === 'agy');
-  if (isAntigravity && trimmed && !/^[yn]$/i.test(trimmed)) {
+  if (isAntigravity && (hasImages || (trimmed && !/^[yn]$/i.test(trimmed)))) {
     return 'alt+m';
   }
   return 'Return';
+}
+
+function parseClipboardFileUris(rawUriList) {
+  if (!rawUriList || typeof rawUriList !== 'string') return [];
+  const results = [];
+  const seen = new Set();
+  for (const rawLine of rawUriList.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line === 'copy' || line === 'cut') continue;
+    if (!/^file:\/\//i.test(line)) continue;
+    try {
+      const fsPath = fileURLToPath(line);
+      const realPath = fs.realpathSync(fsPath);
+      if (seen.has(realPath)) continue;
+      const st = fs.statSync(realPath);
+      if (!st.isFile() || st.size <= 0 || st.size > 25 * 1024 * 1024) continue;
+      if (typeof process.getuid === 'function' && st.uid !== process.getuid()) continue;
+      seen.add(realPath);
+      results.push(realPath);
+      if (results.length >= 10) break;
+    } catch {
+      // ignore invalid or inaccessible URI
+    }
+  }
+  return results;
+}
+
+function readX11ClipboardImageFallback() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'linux' || !process.env.DISPLAY) {
+      resolve(null);
+      return;
+    }
+    execFile(
+      'xclip',
+      ['-selection', 'clipboard', '-t', 'TARGETS', '-o'],
+      { timeout: 450, maxBuffer: 64 * 1024 },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve(null);
+          return;
+        }
+        const targets = new Set(
+          String(stdout)
+            .split(/\s+/)
+            .map((t) => t.trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const preferred = [
+          'image/png',
+          'image/bmp',
+          'image/x-bmp',
+          'image/x-ms-bmp',
+          'image/jpeg',
+          'image/webp',
+          'image/gif',
+        ];
+        const chosen = preferred.find((t) => targets.has(t));
+        if (!chosen) {
+          resolve(null);
+          return;
+        }
+        execFile(
+          'xclip',
+          ['-selection', 'clipboard', '-t', chosen, '-o'],
+          { encoding: 'buffer', timeout: 1500, maxBuffer: 26 * 1024 * 1024 },
+          (readErr, rawBuf) => {
+            if (readErr || !Buffer.isBuffer(rawBuf) || rawBuf.length === 0) {
+              resolve(null);
+              return;
+            }
+            try {
+              const ni = nativeImage.createFromBuffer(rawBuf);
+              if (ni && !ni.isEmpty()) {
+                const pngBuf = ni.toPNG();
+                if (pngBuf && pngBuf.length > 0) {
+                  resolve({
+                    ok: true,
+                    kind: 'image',
+                    fileName: `screenshot-${Date.now()}.png`,
+                    mimeType: 'image/png',
+                    dataBase64: pngBuf.toString('base64'),
+                    size: pngBuf.length,
+                  });
+                  return;
+                }
+              }
+            } catch {
+              // fall through to magic-byte / pure-Node BMP conversion
+            }
+            const sniffed = sniffBufferMediaFormat(rawBuf);
+            if (sniffed && sniffed.ext === '.bmp') {
+              const pngBuf = convertBmpBufferToPng(rawBuf);
+              if (pngBuf && pngBuf.length > 0) {
+                resolve({
+                  ok: true,
+                  kind: 'image',
+                  fileName: `screenshot-${Date.now()}.png`,
+                  mimeType: 'image/png',
+                  dataBase64: pngBuf.toString('base64'),
+                  size: pngBuf.length,
+                });
+                return;
+              }
+            }
+            if (sniffed && sniffed.kind === 'image') {
+              resolve({
+                ok: true,
+                kind: 'image',
+                fileName: `screenshot-${Date.now()}${sniffed.ext}`,
+                mimeType: sniffed.mimeType,
+                dataBase64: rawBuf.toString('base64'),
+                size: rawBuf.length,
+              });
+              return;
+            }
+            resolve(null);
+          }
+        );
+      }
+    );
+  });
 }
 
 function sendX11BridgeMessage(payload) {
@@ -1448,7 +1572,7 @@ function sendX11BridgeMessage(payload) {
   const imgCount = Array.isArray(payload && payload.imagePaths) ? payload.imagePaths.length : 0;
   const lineCount =
     payload && typeof payload.text === 'string' ? payload.text.split('\n').length : 1;
-  const extraMs = Math.min(4000, imgCount * 450 + Math.max(0, lineCount - 1) * 90);
+  const extraMs = Math.min(6000, imgCount * 850 + Math.max(0, lineCount - 1) * 90);
   suppressBlurUntil = Date.now() + 750 + extraMs;
   try {
     x11Bridge.stdin.write(JSON.stringify(payload) + '\n');
@@ -1543,6 +1667,48 @@ function registerIpcHandlers() {
     return clipboard.readText();
   });
 
+  handleTrusted('clipboard:read-media', async () => {
+    // 1. Check copied files from OS file managers (Thunar, Nautilus, Dolphin, Finder)
+    try {
+      const gnomeFiles = clipboard.read('x-special/gnome-copied-files');
+      const uriList = clipboard.read('text/uri-list');
+      const filePaths = parseClipboardFileUris(`${gnomeFiles || ''}\n${uriList || ''}`);
+      if (filePaths.length > 0) {
+        return { ok: true, kind: 'files', filePaths };
+      }
+    } catch {
+      // ignore unavailable clipboard format
+    }
+
+    // 2. Native Electron image clipboard (handles PNG, JPEG, GTK PIXMAP, Windows CF_DIB/BMP, macOS TIFF)
+    try {
+      const img = clipboard.readImage();
+      if (img && !img.isEmpty()) {
+        const pngBuf = img.toPNG();
+        if (pngBuf && pngBuf.length > 0) {
+          return {
+            ok: true,
+            kind: 'image',
+            fileName: `screenshot-${Date.now()}.png`,
+            mimeType: 'image/png',
+            dataBase64: pngBuf.toString('base64'),
+            size: pngBuf.length,
+          };
+        }
+      }
+    } catch {
+      // fall through to X11 xclip target fallback
+    }
+
+    // 3. Linux X11 / XRDP (`xrdp-chansrv` `image/bmp`) explicit xclip target fallback
+    const x11Img = await readX11ClipboardImageFallback();
+    if (x11Img && x11Img.ok) {
+      return x11Img;
+    }
+
+    return { ok: false, empty: true };
+  });
+
   // External OS Terminals IPC
   handleTrusted('external:scan', async () => {
     const list = await syncExternalTerminalsOnce({ silentInitialNotify: true });
@@ -1631,10 +1797,12 @@ function registerIpcHandlers() {
       acknowledgeExternalTerminal(id, rec.summary.stepCursor || 999999999);
       const climatesXid = getWindowXid() || 0;
       const keepTop = workspaceConfig.windowMode === 'window';
-      const resolvedSubmitKey = resolveDefaultSubmitKey(rec.summary, text, submitKey);
       const safeImagePaths = Array.isArray(imagePaths)
         ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
         : [];
+      const resolvedSubmitKey = resolveDefaultSubmitKey(rec.summary, text, submitKey, {
+        hasImages: safeImagePaths.length > 0,
+      });
       const safeLeadChoice = /^[1-9]$/.test(String(leadChoice || '').trim())
         ? String(leadChoice).trim()
         : '';
@@ -2296,7 +2464,15 @@ function registerIpcHandlers() {
     (_event, { id, fileName = '', dataBase64 = '', sourcePath = '' } = {}) => {
       const summary = getSummaryByAnyId(id);
       if (!summary) return { ok: false, error: 'Session not found' };
-      return stageSessionAttachment(summary, { fileName, dataBase64, sourcePath });
+      return stageSessionAttachment(summary, {
+        fileName,
+        dataBase64,
+        sourcePath,
+        normalizeImageBuffer: (rawBuf) => {
+          const ni = nativeImage.createFromBuffer(rawBuf);
+          return ni && !ni.isEmpty() ? ni.toPNG() : null;
+        },
+      });
     }
   );
 
@@ -2717,10 +2893,12 @@ function ensureRemoteServer() {
         mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
       const returnXid = climatesFocused ? getWindowXid() || 0 : 0;
       const keepTop = Boolean(climatesFocused && workspaceConfig.windowMode === 'window');
-      const resolvedSubmitKey = resolveDefaultSubmitKey(rec.summary, text, submitKey);
       const safeImagePaths = Array.isArray(imagePaths)
         ? imagePaths.filter((p) => typeof p === 'string' && p.length > 0).slice(0, 6)
         : [];
+      const resolvedSubmitKey = resolveDefaultSubmitKey(rec.summary, text, submitKey, {
+        hasImages: safeImagePaths.length > 0,
+      });
       const safeLeadChoice = /^[1-9]$/.test(String(leadChoice || '').trim())
         ? String(leadChoice).trim()
         : '';

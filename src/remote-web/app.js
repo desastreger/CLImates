@@ -1359,10 +1359,12 @@
     const isAgy = Boolean(s.cliBrand === 'antigravity' || s.fgCommand === 'agy');
     const agyDefaultKey =
       state.settings && state.settings.agyEnterBehavior === 'return' ? 'Return' : 'alt+m';
+    const trimmedInput = String(text || '').trim();
+    const hasImgs = Array.isArray(imagePaths) && imagePaths.length > 0;
     const resolvedSubmitKey =
       submitKey === 'Return' || submitKey === 'alt+m'
         ? submitKey
-        : isAgy && String(text || '').trim() && !/^[yn]$/i.test(String(text || '').trim())
+        : isAgy && (hasImgs || (trimmedInput && !/^[yn]$/i.test(trimmedInput)))
           ? agyDefaultKey
           : 'Return';
     const safeRepeat = Math.max(1, Math.min(12, Number(repeatCount) || 1));
@@ -2317,9 +2319,23 @@
           })
         : null;
 
+    let isSubmittingRemoteComposer = false;
     const submitRemoteFeedComposer = async ({ explicitSubmitKey = '' } = {}) => {
+      if (isSubmittingRemoteComposer) return;
       const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
       if (!rec) return;
+      isSubmittingRemoteComposer = true;
+      try {
+        if (
+          state.studioCtrl &&
+          typeof state.studioCtrl.hasPendingAttachments === 'function' &&
+          state.studioCtrl.hasPendingAttachments()
+        ) {
+          await state.studioCtrl.waitForPendingAttachments();
+        }
+      } finally {
+        isSubmittingRemoteComposer = false;
+      }
       const rawText = dom.feedComposerInput.value;
       const payload = state.studioCtrl
         ? state.studioCtrl.consumeSubmissionPayload(rawText)

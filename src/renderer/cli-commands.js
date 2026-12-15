@@ -999,9 +999,9 @@
       const ext = String(att.ext || att.filePath || '').toLowerCase();
       const isNativePasteImg =
         useNativePaste &&
-        profile === 'antigravity' &&
+        (profile === 'antigravity' || profile === 'claude' || profile === 'codex') &&
         att.kind === 'image' &&
-        /\.(png|jpe?g|webp|gif)$/.test(ext);
+        /\.(png|jpe?g|webp|gif|bmp)$/.test(ext);
       if (isNativePasteImg) {
         imagePaths.push(att.filePath);
       } else {
@@ -1038,6 +1038,80 @@
     });
   }
 
+  function transcodeDataUrlToPng(dataUrl) {
+    return new Promise((resolve) => {
+      if (
+        typeof document === 'undefined' ||
+        typeof Image === 'undefined' ||
+        !dataUrl ||
+        !dataUrl.startsWith('data:image/')
+      ) {
+        resolve(null);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width;
+          const h = img.naturalHeight || img.height;
+          if (!w || !h) {
+            resolve(null);
+            return;
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0);
+          const pngUrl = canvas.toDataURL('image/png');
+          const comma = pngUrl.indexOf(',');
+          if (comma === -1 || !pngUrl.startsWith('data:image/png;base64,')) {
+            resolve(null);
+            return;
+          }
+          resolve({
+            dataUrl: pngUrl,
+            base64: pngUrl.slice(comma + 1),
+          });
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+  }
+
+  async function normalizeBrowserFilePayload(file) {
+    const rawName = (file && file.name ? String(file.name).trim() : '') || `screenshot-${Date.now()}.png`;
+    const mime = String((file && file.type) || '').toLowerCase();
+    const { dataUrl, base64 } = await readFileAsBase64(file);
+    const isDirectWebImage = /^image\/(png|jpe?g|webp|gif)$/i.test(mime);
+    const looksNonStandardImage =
+      (mime.startsWith('image/') && !isDirectWebImage) ||
+      /\.(bmp|dib|tiff?|avif|heic|heif)$/i.test(rawName);
+    if (looksNonStandardImage) {
+      const png = await transcodeDataUrlToPng(dataUrl);
+      if (png && png.base64) {
+        const cleanPngName = rawName.replace(/\.[a-z0-9]+$/i, '') + '.png';
+        return {
+          fileName: cleanPngName,
+          dataUrl: png.dataUrl,
+          base64: png.base64,
+        };
+      }
+    }
+    return {
+      fileName: rawName,
+      dataUrl,
+      base64,
+    };
+  }
+
   function formatBytesShort(bytes) {
     const n = Number(bytes) || 0;
     if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
@@ -1060,6 +1134,9 @@
       onListModels, // optional async (cliBrand, { forceRefresh }) => catalog
       onSelectModel, // optional async ({ modelId, effort }) => { ok, model, error }
       onPickDesktopFiles,
+      onStageDesktopPaths, // optional async (paths[]) => stagedItems[]
+      onReadNativeClipboardMedia, // optional async () => { ok, kind: 'image'|'files', ... }
+      onReadNativeClipboardText, // optional async () => string
       onStageBrowserFile,
       onExecuteCommand,
       onAutoResize,
@@ -1070,6 +1147,10 @@
 
     const state = {
       attachments: [],
+      pendingTasks: new Set(),
+      noticeText: '',
+      noticeTone: 'info',
+      noticeTimer: null,
       menuOpen: false,
       menuPinnedByBtn: false,
       menuItems: [],
@@ -1118,7 +1199,13 @@
     btnAttach.type = 'button';
     btnAttach.className = 'studio-tool-btn btn-studio-attach';
     btnAttach.textContent = '📎';
-    btnAttach.title = 'Attach files or images (or paste screenshot / drag & drop)';
+    btnAttach.title = 'Attach files or screenshots from disk';
+
+    const btnPaste = document.createElement('button');
+    btnPaste.type = 'button';
+    btnPaste.className = 'studio-tool-btn btn-studio-paste';
+    btnPaste.textContent = '📋';
+    btnPaste.title = 'Paste screenshot or copied file from clipboard (Ctrl+V)';
 
     const btnSlash = document.createElement('button');
     btnSlash.type = 'button';
@@ -1138,7 +1225,7 @@
     btnModel.textContent = '✦ Model ▾';
     btnModel.title = 'Switch active model & reasoning effort';
 
-    toolsCluster.append(btnAttach, btnSlash, btnMode, btnModel);
+    toolsCluster.append(btnAttach, btnPaste, btnSlash, btnMode, btnModel);
     formEl.insertBefore(toolsCluster, inputEl);
 
     function getActiveCatalog(profile) {
@@ -1574,19 +1661,50 @@
       modelPopover.appendChild(foot);
     }
 
+    function setAttachNotice(text, tone = 'info', durationMs = 3600) {
+      if (state.noticeTimer) {
+        clearTimeout(state.noticeTimer);
+        state.noticeTimer = null;
+      }
+      state.noticeText = String(text || '').trim();
+      state.noticeTone = tone;
+      renderAttachments();
+      if (state.noticeText && durationMs > 0) {
+        state.noticeTimer = setTimeout(() => {
+          state.noticeTimer = null;
+          state.noticeText = '';
+          renderAttachments();
+        }, durationMs);
+      }
+    }
+
+    function trackStagingTask(promise) {
+      state.pendingTasks.add(promise);
+      promise.finally(() => {
+        state.pendingTasks.delete(promise);
+      });
+      return promise;
+    }
+
     function renderAttachments() {
       attachStrip.innerHTML = '';
-      if (state.attachments.length === 0) {
+      if (state.attachments.length === 0 && !state.noticeText) {
         attachStrip.classList.add('hidden');
         btnAttach.classList.remove('has-items');
         return;
       }
       attachStrip.classList.remove('hidden');
-      btnAttach.classList.add('has-items');
+      btnAttach.classList.toggle(
+        'has-items',
+        state.attachments.some((a) => a && !a.error)
+      );
 
       state.attachments.forEach((att, idx) => {
         const chip = document.createElement('div');
-        chip.className = `studio-attach-chip kind-${att.kind || 'document'}`;
+        chip.className =
+          `studio-attach-chip kind-${att.kind || 'document'}` +
+          (att.pending ? ' is-pending' : '') +
+          (att.error ? ' is-error' : '');
 
         if (att.kind === 'image' && att.previewUrl) {
           const thumb = document.createElement('img');
@@ -1597,7 +1715,15 @@
         } else {
           const icon = document.createElement('span');
           icon.className = 'studio-attach-icon';
-          icon.textContent = att.kind === 'image' ? '🖼' : att.kind === 'pdf' ? '📕' : '📄';
+          icon.textContent = att.error
+            ? '⚠'
+            : att.pending
+              ? '⏳'
+              : att.kind === 'image'
+                ? '🖼'
+                : att.kind === 'pdf'
+                  ? '📕'
+                  : '📄';
           chip.appendChild(icon);
         }
 
@@ -1605,12 +1731,20 @@
         meta.className = 'studio-attach-meta';
         const nameEl = document.createElement('span');
         nameEl.className = 'studio-attach-name';
-        nameEl.textContent = att.displayName || att.fileName || 'file';
+        nameEl.textContent = att.displayName || att.fileName || 'screenshot.png';
         meta.appendChild(nameEl);
-        if (att.size) {
+
+        const subText = att.error
+          ? att.error
+          : att.pending
+            ? 'Attaching…'
+            : att.size
+              ? formatBytesShort(att.size)
+              : '';
+        if (subText) {
           const sizeEl = document.createElement('span');
           sizeEl.className = 'studio-attach-size';
-          sizeEl.textContent = formatBytesShort(att.size);
+          sizeEl.textContent = subText;
           meta.appendChild(sizeEl);
         }
         chip.appendChild(meta);
@@ -1621,13 +1755,26 @@
         rmBtn.textContent = '×';
         rmBtn.title = 'Remove attachment';
         rmBtn.addEventListener('click', () => {
-          state.attachments.splice(idx, 1);
+          att.cancelled = true;
+          const curIdx = state.attachments.indexOf(att);
+          if (curIdx !== -1) {
+            state.attachments.splice(curIdx, 1);
+          } else {
+            state.attachments.splice(idx, 1);
+          }
           renderAttachments();
           inputEl.focus();
         });
         chip.appendChild(rmBtn);
         attachStrip.appendChild(chip);
       });
+
+      if (state.noticeText) {
+        const note = document.createElement('div');
+        note.className = `studio-attach-notice tone-${state.noticeTone || 'info'}`;
+        note.textContent = state.noticeText;
+        attachStrip.appendChild(note);
+      }
     }
 
     function closeCommandMenu() {
@@ -1794,34 +1941,314 @@
       }
     }
 
-    async function stageBrowserFileList(fileList) {
-      if (!fileList || fileList.length === 0 || typeof onStageBrowserFile !== 'function') return;
-      for (const file of Array.from(fileList)) {
-        if (!file || file.size > 25 * 1024 * 1024) continue;
-        try {
-          const { dataUrl, base64 } = await readFileAsBase64(file);
-          const staged = await onStageBrowserFile({
-            fileName: file.name || `pasted-${Date.now()}.png`,
-            dataBase64: base64,
-          });
-          if (staged && staged.ok && staged.filePath) {
-            state.attachments.push({
-              ...staged,
-              previewUrl: staged.kind === 'image' ? staged.assetUrl || dataUrl : '',
+    function insertPlainTextIntoInput(text) {
+      if (!text) return;
+      const start = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : inputEl.value.length;
+      const end = typeof inputEl.selectionEnd === 'number' ? inputEl.selectionEnd : inputEl.value.length;
+      inputEl.value = inputEl.value.slice(0, start) + text + inputEl.value.slice(end);
+      const caret = start + text.length;
+      inputEl.setSelectionRange(caret, caret);
+      if (typeof onAutoResize === 'function') onAutoResize();
+      updateAutocompleteFromInput();
+      inputEl.focus();
+    }
+
+    function stageBase64Payload({
+      fileName = '',
+      dataBase64 = '',
+      mimeType = 'image/png',
+      size = 0,
+      previewDataUrl = '',
+    } = {}) {
+      if (!dataBase64 || typeof onStageBrowserFile !== 'function') return Promise.resolve(false);
+      const resolvedName = fileName || `screenshot-${Date.now()}.png`;
+      const isImg = /^image\//i.test(mimeType) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(resolvedName);
+      const localPreview =
+        previewDataUrl || (isImg ? `data:${mimeType || 'image/png'};base64,${dataBase64}` : '');
+      const slot = {
+        pending: true,
+        cancelled: false,
+        kind: isImg ? 'image' : /\.pdf$/i.test(resolvedName) ? 'pdf' : 'document',
+        displayName: resolvedName,
+        fileName: resolvedName,
+        size: size || Math.round((dataBase64.length * 3) / 4),
+        previewUrl: localPreview,
+      };
+      state.noticeText = '';
+      state.attachments.push(slot);
+      renderAttachments();
+
+      return trackStagingTask(
+        (async () => {
+          try {
+            const staged = await onStageBrowserFile({
+              fileName: resolvedName,
+              dataBase64,
             });
+            if (slot.cancelled) return false;
+            if (staged && staged.ok && staged.filePath) {
+              Object.assign(slot, staged, {
+                pending: false,
+                error: '',
+                previewUrl:
+                  staged.kind === 'image' ? localPreview || staged.assetUrl || '' : '',
+              });
+              renderAttachments();
+              return true;
+            }
+            slot.pending = false;
+            slot.error = (staged && staged.error) || 'Upload failed';
+            renderAttachments();
+            return false;
+          } catch (err) {
+            if (!slot.cancelled) {
+              slot.pending = false;
+              slot.error = (err && err.message) || 'Upload failed';
+              renderAttachments();
+            }
+            return false;
+          }
+        })()
+      );
+    }
+
+    async function stageDesktopPathList(paths) {
+      if (!Array.isArray(paths) || paths.length === 0 || typeof onStageDesktopPaths !== 'function') {
+        return false;
+      }
+      const slots = paths.map((p) => {
+        const base = String(p || '').split(/[\\/]/).pop() || 'attachment';
+        const isImg = /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i.test(base);
+        const slot = {
+          pending: true,
+          cancelled: false,
+          kind: isImg ? 'image' : /\.pdf$/i.test(base) ? 'pdf' : 'document',
+          displayName: base,
+          fileName: base,
+          size: 0,
+          previewUrl: '',
+          _sourcePath: p,
+        };
+        state.attachments.push(slot);
+        return slot;
+      });
+      state.noticeText = '';
+      renderAttachments();
+
+      return trackStagingTask(
+        (async () => {
+          let anyOk = false;
+          for (const slot of slots) {
+            if (slot.cancelled) continue;
+            try {
+              const resList = await onStageDesktopPaths([slot._sourcePath]);
+              if (slot.cancelled) continue;
+              const staged = Array.isArray(resList) ? resList[0] : null;
+              if (staged && staged.ok && staged.filePath) {
+                Object.assign(slot, staged, { pending: false, error: '' });
+                anyOk = true;
+              } else {
+                slot.pending = false;
+                slot.error = (staged && staged.error) || 'Could not attach file';
+              }
+            } catch (err) {
+              if (!slot.cancelled) {
+                slot.pending = false;
+                slot.error = (err && err.message) || 'Could not attach file';
+              }
+            }
             renderAttachments();
           }
-        } catch {
-          // ignore single failed file
+          inputEl.focus();
+          return anyOk;
+        })()
+      );
+    }
+
+    async function stageBrowserFileList(fileList) {
+      if (!fileList || fileList.length === 0 || typeof onStageBrowserFile !== 'function') return;
+      state.noticeText = '';
+      const tasks = [];
+      for (const file of Array.from(fileList)) {
+        if (!file) continue;
+        const rawName = (file.name && String(file.name).trim()) || `screenshot-${Date.now()}.png`;
+        const isImg =
+          String(file.type || '').startsWith('image/') ||
+          /\.(png|jpe?g|webp|gif|bmp|avif|heic|tiff?)$/i.test(rawName);
+        if (file.size > 25 * 1024 * 1024) {
+          state.attachments.push({
+            pending: false,
+            error: 'Exceeds 25 MiB limit',
+            kind: isImg ? 'image' : 'document',
+            displayName: rawName,
+            fileName: rawName,
+            size: file.size,
+          });
+          renderAttachments();
+          continue;
         }
+
+        const slot = {
+          pending: true,
+          cancelled: false,
+          kind: isImg ? 'image' : /\.pdf$/i.test(rawName) ? 'pdf' : 'document',
+          displayName: rawName,
+          fileName: rawName,
+          size: file.size || 0,
+          previewUrl: '',
+        };
+        state.attachments.push(slot);
+        renderAttachments();
+
+        const task = trackStagingTask(
+          (async () => {
+            try {
+              const norm = await normalizeBrowserFilePayload(file);
+              if (slot.cancelled) return;
+              slot.fileName = norm.fileName;
+              slot.displayName = norm.fileName;
+              if (slot.kind === 'image' && norm.dataUrl && norm.dataUrl.startsWith('data:image/')) {
+                slot.previewUrl = norm.dataUrl;
+                renderAttachments();
+              }
+              const staged = await onStageBrowserFile({
+                fileName: norm.fileName,
+                dataBase64: norm.base64,
+              });
+              if (slot.cancelled) return;
+              if (staged && staged.ok && staged.filePath) {
+                Object.assign(slot, staged, {
+                  pending: false,
+                  error: '',
+                  previewUrl:
+                    staged.kind === 'image'
+                      ? norm.dataUrl || staged.assetUrl || ''
+                      : '',
+                });
+              } else {
+                slot.pending = false;
+                slot.error = (staged && staged.error) || 'Upload failed';
+              }
+              renderAttachments();
+            } catch (err) {
+              if (!slot.cancelled) {
+                slot.pending = false;
+                slot.error = (err && err.message) || 'Failed to read screenshot';
+                renderAttachments();
+              }
+            }
+          })()
+        );
+        tasks.push(task);
       }
       inputEl.focus();
+      await Promise.allSettled(tasks);
+    }
+
+    async function pasteClipboardMedia({
+      preloadedMedia = null,
+      allowTextFallback = false,
+      fallbackPlainText = '',
+      silentIfEmpty = false,
+    } = {}) {
+      btnPaste.classList.add('active');
+      try {
+        if (preloadedMedia || typeof onReadNativeClipboardMedia === 'function') {
+          const media = preloadedMedia || (await onReadNativeClipboardMedia());
+          if (media && media.ok) {
+            if (media.kind === 'files' && Array.isArray(media.filePaths) && media.filePaths.length > 0) {
+              await stageDesktopPathList(media.filePaths);
+              inputEl.focus();
+              return { ok: true, kind: 'files' };
+            }
+            if (media.kind === 'image' && media.dataBase64) {
+              await stageBase64Payload({
+                fileName: media.fileName || `screenshot-${Date.now()}.png`,
+                dataBase64: media.dataBase64,
+                mimeType: media.mimeType || 'image/png',
+                size: media.size || 0,
+              });
+              inputEl.focus();
+              return { ok: true, kind: 'image' };
+            }
+          }
+          if (fallbackPlainText) {
+            insertPlainTextIntoInput(fallbackPlainText);
+            return { ok: true, kind: 'text' };
+          }
+          if (allowTextFallback && typeof onReadNativeClipboardText === 'function') {
+            const txt = await onReadNativeClipboardText();
+            if (txt) {
+              insertPlainTextIntoInput(txt);
+              return { ok: true, kind: 'text' };
+            }
+          }
+          if (!silentIfEmpty) {
+            setAttachNotice('No screenshot or file on clipboard — copy an image first or click 📎');
+          }
+          inputEl.focus();
+          return { ok: false };
+        }
+
+        // Browser / Tailscale Web Clipboard API (HTTPS or localhost)
+        if (
+          typeof navigator !== 'undefined' &&
+          navigator.clipboard &&
+          typeof navigator.clipboard.read === 'function'
+        ) {
+          try {
+            const clipItems = await navigator.clipboard.read();
+            const imageBlobs = [];
+            for (const item of clipItems) {
+              const imgType = (item.types || []).find((t) => t.startsWith('image/'));
+              if (imgType) {
+                const blob = await item.getType(imgType);
+                if (blob) {
+                  const ext = (imgType.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '');
+                  blob.name = `screenshot-${Date.now()}.${ext}`;
+                  imageBlobs.push(blob);
+                }
+              }
+            }
+            if (imageBlobs.length > 0) {
+              await stageBrowserFileList(imageBlobs);
+              return { ok: true, kind: 'image' };
+            }
+            if (allowTextFallback && typeof navigator.clipboard.readText === 'function') {
+              const txt = await navigator.clipboard.readText();
+              if (txt) {
+                insertPlainTextIntoInput(txt);
+                return { ok: true, kind: 'text' };
+              }
+            }
+            if (!silentIfEmpty) {
+              setAttachNotice('No screenshot found on clipboard — copy an image or tap 📎');
+            }
+            inputEl.focus();
+            return { ok: false };
+          } catch {
+            // Browser blocked programmatic clipboard.read (e.g. plain HTTP Tailscale IP)
+          }
+        }
+
+        if (!silentIfEmpty) {
+          setAttachNotice('Press Ctrl+V (or long-press prompt → Paste), or tap 📎 to attach screenshot');
+        }
+        inputEl.focus();
+        return { ok: false };
+      } finally {
+        btnPaste.classList.remove('active');
+      }
     }
 
     btnAttach.addEventListener('click', async () => {
       if (typeof onPickDesktopFiles === 'function') {
         const picked = await onPickDesktopFiles();
         if (Array.isArray(picked) && picked.length > 0) {
+          if (typeof picked[0] === 'string' && typeof onStageDesktopPaths === 'function') {
+            await stageDesktopPathList(picked);
+            return;
+          }
           for (const item of picked) {
             if (item && item.ok && item.filePath) {
               state.attachments.push(item);
@@ -1834,6 +2261,10 @@
       }
       hiddenFileInput.value = '';
       hiddenFileInput.click();
+    });
+
+    btnPaste.addEventListener('click', () => {
+      pasteClipboardMedia({ allowTextFallback: false, silentIfEmpty: false });
     });
 
     hiddenFileInput.addEventListener('change', () => {
@@ -1874,23 +2305,64 @@
       }
     });
 
-    inputEl.addEventListener('paste', (e) => {
+    const handlePasteEvent = (e) => {
+      if (e._climatesPasteHandled) return;
       const cd = e.clipboardData;
-      if (!cd || !cd.items) return;
+      if (!cd) return;
       const files = [];
-      for (const item of Array.from(cd.items)) {
-        if (item.kind === 'file') {
-          const f = item.getAsFile();
-          if (f) files.push(f);
+      if (cd.items) {
+        for (const item of Array.from(cd.items)) {
+          if (item.kind === 'file') {
+            const f = item.getAsFile();
+            if (f) files.push(f);
+          }
         }
       }
+      if (files.length === 0 && cd.files && cd.files.length > 0) {
+        files.push(...Array.from(cd.files));
+      }
       if (files.length > 0) {
+        e._climatesPasteHandled = true;
         e.preventDefault();
         stageBrowserFileList(files);
+        return;
       }
-    });
 
+      const types = Array.from(cd.types || []);
+      const plain = cd.getData ? cd.getData('text/plain') : '';
+      const hasFileUriType =
+        types.includes('text/uri-list') ||
+        types.includes('x-special/gnome-copied-files') ||
+        /^file:\/\/\//i.test(plain.trim());
+
+      // When pasting over XRDP (`image/bmp`), GTK `PIXMAP`, or file-manager copied files (`file://`),
+      // Chromium leaves `cd.items` without `kind === 'file'`; fall back to Electron native clipboard media!
+      if (typeof onReadNativeClipboardMedia === 'function' && (!plain || hasFileUriType)) {
+        e._climatesPasteHandled = true;
+        e.preventDefault();
+        pasteClipboardMedia({
+          silentIfEmpty: true,
+          fallbackPlainText: plain,
+        });
+        return;
+      }
+
+      // If user pressed Ctrl+V while focused on the Studio pane outside `<textarea>`, route plain text into `<textarea>`
+      if (plain && e.target !== inputEl && !inputEl.contains(e.target)) {
+        const activeTag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+        if (activeTag !== 'input' && activeTag !== 'textarea') {
+          e._climatesPasteHandled = true;
+          e.preventDefault();
+          insertPlainTextIntoInput(plain);
+        }
+      }
+    };
+
+    inputEl.addEventListener('paste', handlePasteEvent);
     const dropEl = dropTargetEl || formEl;
+    if (dropEl !== inputEl) {
+      dropEl.addEventListener('paste', handlePasteEvent);
+    }
     dropEl.addEventListener('dragover', (e) => {
       if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
         e.preventDefault();
@@ -1993,14 +2465,25 @@
       syncSessionButtons,
       openModelPicker,
       closeModelPicker,
-      hasAttachments: () => state.attachments.length > 0,
+      pasteClipboardMedia,
+      stageDesktopPathList,
+      hasAttachments: () => state.attachments.some((a) => a && !a.error),
+      hasPendingAttachments: () => state.pendingTasks.size > 0,
+      waitForPendingAttachments: async () => {
+        while (state.pendingTasks.size > 0) {
+          await Promise.allSettled(Array.from(state.pendingTasks));
+        }
+      },
       consumeSubmissionPayload: (userText) => {
         const summary = typeof getSummary === 'function' ? getSummary() : null;
         const profile = detectCliProfile(summary);
+        const readyList = state.attachments.filter(
+          (a) => a && a.filePath && !a.pending && !a.error
+        );
 
         // Guard against bare `/model` or `/effort` trapping background TUI, and route
         // `/model <slug>` / `/effort <lvl>` through clean deterministic model switching!
-        if (state.attachments.length === 0) {
+        if (readyList.length === 0) {
           const modelCmd = classifyModelSlashInput(summary, userText, getActiveCatalog(profile));
           if (modelCmd && modelCmd.kind === 'open-picker') {
             closeCommandMenu();
@@ -2029,7 +2512,7 @@
           }
         }
 
-        const stagedSnapshot = state.attachments.map((a) => ({
+        const stagedSnapshot = readyList.map((a) => ({
           kind: a.kind || 'document',
           name: a.displayName || a.fileName || 'attachment',
           fileName: a.displayName || a.fileName || 'attachment',
@@ -2037,11 +2520,12 @@
           previewUrl: a.previewUrl || '',
           size: a.size || 0,
         }));
-        const current = state.attachments.splice(0, state.attachments.length);
+        state.attachments = state.attachments.filter((a) => a && a.pending);
+        state.noticeText = '';
         renderAttachments();
         closeCommandMenu();
         closeModelPicker();
-        const payload = buildSubmissionWithAttachments(summary, current, userText, {
+        const payload = buildSubmissionWithAttachments(summary, readyList, userText, {
           preferNativeImagePaste,
         });
         const trimmedText = String(userText || '').trim();
@@ -2051,7 +2535,7 @@
           ...payload,
           rawUserText: String(userText || ''),
           stagedAttachments: stagedSnapshot,
-          hadAttachments: current.length > 0,
+          hadAttachments: readyList.length > 0,
           forceReturnKey: isSlashCommand,
           isSlashCommand,
         };

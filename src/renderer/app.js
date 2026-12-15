@@ -1608,6 +1608,9 @@
             onAutoResize: autoSizeInput,
             onPickDesktopFiles: async () => {
               const paths = await window.climates.pickFiles();
+              return Array.isArray(paths) ? paths : [];
+            },
+            onStageDesktopPaths: async (paths) => {
               if (!Array.isArray(paths) || paths.length === 0) return [];
               const stagedList = [];
               for (const sourcePath of paths) {
@@ -1621,10 +1624,20 @@
                     previewUrl = asset && asset.ok ? asset.dataUrl || '' : '';
                   }
                   stagedList.push({ ...staged, previewUrl });
+                } else {
+                  stagedList.push(staged || { ok: false, error: 'Could not attach file' });
                 }
               }
               return stagedList;
             },
+            onReadNativeClipboardMedia: () =>
+              window.climates && typeof window.climates.readClipboardMedia === 'function'
+                ? window.climates.readClipboardMedia()
+                : Promise.resolve({ ok: false }),
+            onReadNativeClipboardText: () =>
+              window.climates && typeof window.climates.readClipboard === 'function'
+                ? window.climates.readClipboard()
+                : Promise.resolve(''),
             onStageBrowserFile: ({ fileName, dataBase64 }) =>
               window.climates.stageSessionAttachment(rec.id, { fileName, dataBase64 }),
             onExecuteCommand: ({ text = '', sendKey = '', submitKey = 'Return', autoSubmit = false }) => {
@@ -1657,7 +1670,21 @@
         : null;
     rec._studioCtrl = studioCtrl;
 
-    const submitComposer = ({ explicitSubmitKey = '' } = {}) => {
+    let isSubmittingComposer = false;
+    const submitComposer = async ({ explicitSubmitKey = '' } = {}) => {
+      if (isSubmittingComposer) return;
+      isSubmittingComposer = true;
+      try {
+        if (
+          studioCtrl &&
+          typeof studioCtrl.hasPendingAttachments === 'function' &&
+          studioCtrl.hasPendingAttachments()
+        ) {
+          await studioCtrl.waitForPendingAttachments();
+        }
+      } finally {
+        isSubmittingComposer = false;
+      }
       const rawText = input.value;
       const payload = studioCtrl
         ? studioCtrl.consumeSubmissionPayload(rawText)
@@ -1737,7 +1764,10 @@
         const submitKey = payload.forceReturnKey
           ? 'Return'
           : explicitSubmitKey ||
-            (isAntigravitySession() && !/^[yn]$/i.test(text.trim()) ? agyDefaultKey : 'Return');
+            (isAntigravitySession() &&
+            (imagePaths.length > 0 || (text.trim() && !/^[yn]$/i.test(text.trim())))
+              ? agyDefaultKey
+              : 'Return');
 
         let pendingEntry = null;
         if (
@@ -3188,7 +3218,24 @@
       addItem({
         icon: '📥',
         label: extraOpts.onPasteText ? 'Paste into Terminal' : 'Paste into Prompt',
+        kbd: extraOpts.onPasteText ? 'Ctrl+Shift+V' : 'Ctrl+V',
         onClick: async () => {
+          if (
+            !extraOpts.onPasteText &&
+            rec._studioCtrl &&
+            typeof rec._studioCtrl.pasteClipboardMedia === 'function' &&
+            window.climates &&
+            typeof window.climates.readClipboardMedia === 'function'
+          ) {
+            const media = await window.climates.readClipboardMedia();
+            if (media && media.ok) {
+              await rec._studioCtrl.pasteClipboardMedia({
+                preloadedMedia: media,
+                silentIfEmpty: true,
+              });
+              return;
+            }
+          }
           const clip = await window.climates.readClipboard();
           if (!clip) return;
           if (typeof extraOpts.onPasteText === 'function') {
@@ -4718,6 +4765,35 @@
         ev.preventDefault();
         if (state.focusedTermId) togglePaneSearch(state.focusedTermId);
         return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.code === 'KeyV') {
+        const active = document.activeElement;
+        const tag = active && active.tagName ? active.tagName.toLowerCase() : '';
+        const isEditable =
+          tag === 'input' ||
+          tag === 'textarea' ||
+          Boolean(active && active.isContentEditable) ||
+          Boolean(active && active.classList && active.classList.contains('xterm-helper-textarea'));
+        if (!isEditable && state.focusedTermId && state.windowMode !== 'rail') {
+          const cur = state.terminals.get(state.focusedTermId);
+          if (
+            cur &&
+            cur.isExternal &&
+            cur.extViewMode === 'feed' &&
+            cur._studioCtrl &&
+            typeof cur._studioCtrl.pasteClipboardMedia === 'function'
+          ) {
+            const sel = String(window.getSelection ? window.getSelection().toString() : '');
+            if (!sel) {
+              ev.preventDefault();
+              cur._studioCtrl.pasteClipboardMedia({
+                allowTextFallback: true,
+                silentIfEmpty: false,
+              });
+              return;
+            }
+          }
+        }
       }
       if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyB') {
         ev.preventDefault();

@@ -57,6 +57,7 @@ SAFE_SUBMIT_KEYS = frozenset({
 
 HAS_XCLIP = bool(shutil.which('xclip'))
 HAS_XSEL = bool(shutil.which('xsel'))
+CONVERT_BIN = shutil.which('convert') or ''
 
 
 def _valid_xid(val):
@@ -121,9 +122,31 @@ def _write_x11_clipboard(raw_bytes):
     return False
 
 
+def _sniff_image_magic(img_path):
+    try:
+        with open(img_path, 'rb') as f:
+            head = f.read(16)
+    except Exception:
+        return ''
+    if head.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if head.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if len(head) >= 12 and head[:4] == b'RIFF' and head[8:12] == b'WEBP':
+        return 'image/webp'
+    if head.startswith((b'GIF87a', b'GIF89a')):
+        return 'image/gif'
+    if head.startswith(b'BM'):
+        return 'image/bmp'
+    return ''
+
+
 def _detect_image_mime(img_path):
     if not img_path or not os.path.isfile(str(img_path)):
         return ''
+    magic_mime = _sniff_image_magic(str(img_path))
+    if magic_mime:
+        return magic_mime
     ext = str(img_path).lower()
     if ext.endswith('.png'):
         return 'image/png'
@@ -133,7 +156,45 @@ def _detect_image_mime(img_path):
         return 'image/webp'
     if ext.endswith('.gif'):
         return 'image/gif'
+    if ext.endswith('.bmp'):
+        return 'image/bmp'
     return ''
+
+
+def _prepare_clipboard_image(img_path):
+    """
+    Antigravity, Claude Code (`xclip -t image/png -o`), and Codex all expect `image/png`
+    on the X11 clipboard when `Ctrl+V` is pressed. If `img_path` is already genuine PNG,
+    use it directly; otherwise transcode frame 0 to a temporary PNG via ImageMagick `convert`
+    when available, falling back to its native MIME type.
+    """
+    mime = _detect_image_mime(img_path)
+    if not mime:
+        return ('', '', '')
+    if mime == 'image/png':
+        return (str(img_path), 'image/png', '')
+    if CONVERT_BIN:
+        fd, tmp_png = tempfile.mkstemp(prefix='climates_xclip_', suffix='.png')
+        os.close(fd)
+        try:
+            os.chmod(tmp_png, 0o600)
+            res = subprocess.run(
+                [CONVERT_BIN, f'{img_path}[0]', f'png:{tmp_png}'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+            )
+            if res.returncode == 0 and os.path.isfile(tmp_png) and os.path.getsize(tmp_png) > 0:
+                return (tmp_png, 'image/png', tmp_png)
+        except Exception:
+            pass
+        try:
+            os.unlink(tmp_png)
+        except Exception:
+            pass
+    if mime == 'image/bmp':
+        return ('', '', '')
+    return (str(img_path), mime, '')
 
 
 def _detect_paste_shortcut(xid):
@@ -210,25 +271,31 @@ class X11LiveBridge:
 
     def _paste_image_with_handshake(self, target, img_path):
         """
-        Place an image on the X11 clipboard (unlimited selection reads so clipboard managers,
-        xrdp-chansrv, and multi-pass CLI readers never exhaust the selection) and trigger `ctrl+v`.
+        Place an image on the X11 clipboard as `image/png` (unlimited selection reads so clipboard
+        managers, xrdp-chansrv, and multi-pass CLI readers never exhaust the selection) and trigger
+        `ctrl+v` with byte-size-scaled ingestion settle time.
         """
         if not HAS_XCLIP:
             return False
-        mime = _detect_image_mime(img_path)
-        if not mime:
+        src_path, mime, tmp_cleanup = _prepare_clipboard_image(img_path)
+        if not src_path or not mime:
             return False
         try:
+            file_bytes = 0
+            try:
+                file_bytes = os.path.getsize(src_path)
+            except Exception:
+                file_bytes = 0
             proc = subprocess.Popen(
-                ['xclip', '-selection', 'clipboard', '-t', mime, '-i', str(img_path)],
+                ['xclip', '-selection', 'clipboard', '-t', mime, '-i', str(src_path)],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            proc.wait(timeout=0.6)
+            proc.wait(timeout=1.2)
             if proc.returncode != 0:
                 return False
-            time.sleep(0.035)
+            time.sleep(0.04)
             if self.get_current_focus() != target:
                 self.focus_window(target)
                 time.sleep(0.025)
@@ -237,11 +304,19 @@ class X11LiveBridge:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            # Allow CLI (e.g. `agy` xclipListTypes + xclipReadType) to complete async image ingestion
-            time.sleep(0.32)
+            # Scale ingestion wait with image payload size (0.44s..1.04s) so Antigravity,
+            # Claude Code, and Codex finish `xclip -t image/png -o` even under heavy CPU load.
+            settle_sec = 0.44 + min(0.60, float(file_bytes) / 3500000.0)
+            time.sleep(settle_sec)
             return True
         except Exception:
             return False
+        finally:
+            if tmp_cleanup:
+                try:
+                    os.unlink(tmp_cleanup)
+                except Exception:
+                    pass
 
     def _paste_single_line_with_handshake(self, target, line_str, paste_key, settle_sec=0.095):
         """
@@ -429,8 +504,8 @@ class X11LiveBridge:
                         stderr=subprocess.DEVNULL,
                     )
 
-                if touched_clipboard and prev_clip is not None:
-                    time.sleep(0.06)
+                if touched_clipboard and prev_clip:
+                    time.sleep(0.16 if img_paths and not txt else 0.07)
                     _write_x11_clipboard(prev_clip)
 
             elif kind == 'key':

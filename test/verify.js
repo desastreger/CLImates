@@ -17,8 +17,11 @@ const {
   analyzeClaudeSession,
   analyzeCodexSession,
   parseAntigravityConversation,
+  discoverAntigravityArtifacts,
   resolveAuthorizedSessionFile,
   stageSessionAttachment,
+  sniffBufferMediaFormat,
+  convertBmpBufferToPng,
   shellQuote,
 } = require('../src/cli-intelligence');
 const RichTranscript = require('../src/renderer/rich-transcript');
@@ -1789,6 +1792,80 @@ async function testStudioCommandsAttachmentsAndCrossPlatform() {
     assert.strictEqual(stagedDirect.ok, true);
     assert.strictEqual(stagedDirect.kind, 'image');
     assert.strictEqual(resolveAuthorizedSessionFile(sessionSummary, stagedDirect.filePath).ok, true);
+    assert(
+      !stagedDirect.filePath.includes(`${path.sep}.user_uploaded${path.sep}`),
+      'Antigravity pre-send uploads must stage outside .user_uploaded to avoid duplicate Pictures'
+    );
+    assert.strictEqual(
+      discoverAntigravityArtifacts(sessionSummary.sessionId).some(
+        (a) => a.path === stagedDirect.filePath
+      ),
+      false,
+      'Pre-send staging copy must not pollute discovered brain Pictures before CLI ingestion'
+    );
+
+    // 5b. XRDP 32-bit XRGB `image/bmp` -> valid opaque PNG conversion & JPEG-named-.png magic-byte fix
+    const bmpWidth = 2;
+    const bmpHeight = 2;
+    const bmpBuf = Buffer.alloc(54 + bmpWidth * bmpHeight * 4);
+    bmpBuf.write('BM', 0, 'ascii');
+    bmpBuf.writeUInt32LE(bmpBuf.length, 2);
+    bmpBuf.writeUInt32LE(54, 10); // pixel data offset
+    bmpBuf.writeUInt32LE(40, 14); // BITMAPINFOHEADER
+    bmpBuf.writeInt32LE(bmpWidth, 18);
+    bmpBuf.writeInt32LE(bmpHeight, 22);
+    bmpBuf.writeUInt16LE(1, 26); // planes
+    bmpBuf.writeUInt16LE(32, 28); // 32-bit XRGB (rgbReserved = 0x00 like xrdp-chansrv)
+    bmpBuf.writeUInt32LE(0, 30); // BI_RGB
+    // Pixel 0: Blue=200, Green=120, Red=40, Reserved=0
+    bmpBuf[54] = 200;
+    bmpBuf[55] = 120;
+    bmpBuf[56] = 40;
+    bmpBuf[57] = 0;
+
+    const sniffedBmp = sniffBufferMediaFormat(bmpBuf);
+    assert(sniffedBmp && sniffedBmp.ext === '.bmp', 'Expected BMP magic detection');
+    const convertedPng = convertBmpBufferToPng(bmpBuf);
+    assert(Buffer.isBuffer(convertedPng) && convertedPng.length > 32, 'Expected valid PNG output');
+    assert.strictEqual(convertedPng[25], 2, '32-bit XRGB BMP with 0x00 reserved byte must stay opaque RGB (colorType 2)');
+
+    const stagedFromXrdpBmp = stageSessionAttachment(sessionSummary, {
+      fileName: 'pasted.png',
+      dataBase64: bmpBuf.toString('base64'),
+    });
+    assert.strictEqual(stagedFromXrdpBmp.ok, true);
+    assert.strictEqual(stagedFromXrdpBmp.ext, '.png');
+    assert.strictEqual(stagedFromXrdpBmp.mimeType, 'image/png');
+    const diskBytes = fs.readFileSync(stagedFromXrdpBmp.filePath);
+    assert.strictEqual(
+      sniffBufferMediaFormat(diskBytes).ext,
+      '.png',
+      'Staged XRDP BMP must be written to disk as genuine PNG bytes'
+    );
+
+    const fakeJpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    const stagedMismatchedJpeg = stageSessionAttachment(sessionSummary, {
+      fileName: 'pasted-clipboard.png',
+      dataBase64: fakeJpegBytes.toString('base64'),
+    });
+    assert.strictEqual(stagedMismatchedJpeg.ok, true);
+    assert.strictEqual(
+      stagedMismatchedJpeg.ext,
+      '.jpg',
+      'JPEG bytes named .png must be corrected to .jpg'
+    );
+
+    // 5c. Native Ctrl+V X11 image paste payload for Antigravity, Claude Code, AND Codex
+    for (const brand of ['antigravity', 'claude', 'codex']) {
+      const sub = CliCommands.buildSubmissionWithAttachments(
+        { cliBrand: brand, isExternal: true, xid: 12345 },
+        [{ kind: 'image', ext: '.png', filePath: stagedFromXrdpBmp.filePath }],
+        'Inspect this screenshot',
+        { preferNativeImagePaste: true }
+      );
+      assert.deepStrictEqual(sub.imagePaths, [stagedFromXrdpBmp.filePath]);
+      assert.strictEqual(sub.text, 'Inspect this screenshot');
+    }
 
     const secretEnvFile = path.join(fakeHome, '.env');
     fs.writeFileSync(secretEnvFile, 'SECRET_KEY=topsecret\n');

@@ -87,6 +87,8 @@
     settings: null,
     resolvedAppearance: null,
     settingsModalCtrl: null,
+    syncInfo: null,
+    hashDeepLinkApplied: false,
   };
 
   const dom = {
@@ -1695,7 +1697,13 @@
         renderPresets();
         renderQuota();
 
-        if (!state.selectedId || !state.sessions.has(state.selectedId)) {
+        const hashSid = !state.hashDeepLinkApplied ? resolveHashSessionId() : '';
+        if (hashSid && state.sessions.has(hashSid)) {
+          state.hashDeepLinkApplied = true;
+          state.selectedId = hashSid;
+          state.mobileView = 'session';
+          state.viewModeBySession.set(hashSid, 'feed');
+        } else if (!state.selectedId || !state.sessions.has(state.selectedId)) {
           const sorted = getSortedSessions();
           state.selectedId = sorted[0] ? sorted[0].id : null;
           if (state.selectedId) {
@@ -1938,10 +1946,38 @@
     }
   }
 
+  function resolveHashSessionId() {
+    const h = String((window.location && window.location.hash) || '');
+    const m = h.match(/(?:^#|&)session=([^&]+)/);
+    return m && m[1] ? decodeURIComponent(m[1]) : '';
+  }
+
+  async function refreshRemoteSyncInfo(forceRefresh = false) {
+    try {
+      const res = await apiFetch(
+        forceRefresh ? '/api/v1/sync-info/refresh' : '/api/v1/sync-info',
+        forceRefresh ? { method: 'POST' } : {}
+      );
+      if (res && res.sync) {
+        state.syncInfo = res.sync;
+        if (
+          state.settingsModalCtrl &&
+          typeof state.settingsModalCtrl.updateSyncInfo === 'function'
+        ) {
+          state.settingsModalCtrl.updateSyncInfo(res.sync);
+        }
+      }
+    } catch {
+      // ignore before auth or transient network hiccup
+    }
+    return state.syncInfo;
+  }
+
   function showWorkspace() {
     dom.authGate.classList.add('hidden');
     dom.remoteApp.classList.remove('hidden');
     connectWebSocket();
+    refreshRemoteSyncInfo(false);
     if (remoteStatePollTimer) clearInterval(remoteStatePollTimer);
     remoteStatePollTimer = setInterval(pollRemoteStateSnapshot, 3000);
   }
@@ -1949,10 +1985,36 @@
   function wireEvents() {
     applyRemoteSettings(loadSavedRemoteSettings(), { persist: false });
 
+    window.addEventListener('hashchange', () => {
+      const sid = resolveHashSessionId();
+      if (sid && state.sessions.has(sid)) {
+        selectSession(sid, { switchMobileToSession: true });
+      }
+    });
+
     if (window.ClimatesSettings) {
       state.settingsModalCtrl = window.ClimatesSettings.mountSettingsModal({
         platform: 'remote',
         getSettings: () => state.settings,
+        getSyncInfo: () => state.syncInfo,
+        onFetchSyncInfo: ({ forceRefresh = false } = {}) => refreshRemoteSyncInfo(forceRefresh),
+        getActiveSessionInfo: () => {
+          const rec =
+            (state.selectedId && state.sessions.get(state.selectedId)) ||
+            getSortedSessions()[0] ||
+            null;
+          if (!rec) return null;
+          const s = rec.summary || {};
+          return {
+            id: rec.id,
+            title: getDisplayTitle(rec),
+            cwd: s.cwd || '',
+            cliBrand: s.cliBrand || '',
+            fgCommand: s.fgCommand || '',
+            sessionId: s.sessionId || '',
+            resumeCommand: s.resumeCommand || '',
+          };
+        },
         onUpdateSettings: (nextSettings) => {
           applyRemoteSettings(nextSettings, { persist: true });
           dom.feedScroll.dataset.sig = '';

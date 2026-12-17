@@ -964,9 +964,65 @@
     return resolved;
   }
 
+  function utf8ToBase64(str) {
+    const raw = String(str || '');
+    if (typeof Buffer === 'function') {
+      return Buffer.from(raw, 'utf8').toString('base64');
+    }
+    if (typeof window !== 'undefined' && typeof window.btoa === 'function') {
+      return window.btoa(unescape(encodeURIComponent(raw)));
+    }
+    return '';
+  }
+
+  async function writeClipboardUniversal(text, customCopyFn) {
+    const val = String(text || '');
+    if (!val) return false;
+    if (typeof customCopyFn === 'function') {
+      try {
+        await customCopyFn(val);
+        return true;
+      } catch {
+        // fall through to browser clipboard
+      }
+    }
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      try {
+        await navigator.clipboard.writeText(val);
+        return true;
+      } catch {
+        // fall through to execCommand fallback (needed over plain HTTP 100.x Tailscale IPs)
+      }
+    }
+    if (typeof document !== 'undefined' && document.body) {
+      const ta = document.createElement('textarea');
+      ta.value = val;
+      ta.setAttribute('readonly', 'readonly');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      let ok = false;
+      try {
+        ok = Boolean(document.execCommand && document.execCommand('copy'));
+      } catch {
+        ok = false;
+      }
+      ta.remove();
+      return ok;
+    }
+    return false;
+  }
+
   /**
-   * Mounts a unified, accessible Settings Modal (Appearance, Typography, Accessibility, Behavior)
-   * usable on both Desktop CLImates and Tailscale Mobile/Web.
+   * Mounts a unified, accessible Settings Modal (Appearance, Typography, Accessibility, Behavior, Sync & QR)
+   * usable on both Desktop CLImates and Tailscale Mobile/Web, with Sync Code & URL available at all times.
    */
   function mountSettingsModal(opts = {}) {
     const {
@@ -975,11 +1031,22 @@
       onUpdateSettings, // (partialOrFullSettings) => void
       onTestSound,
       onRequestBrowserNotif,
+      getSyncInfo, // optional () => syncStatus
+      onFetchSyncInfo, // optional async ({ forceRefresh }) => syncStatus
+      onToggleSyncServer, // optional async ({ enabled, port }) => syncStatus
+      onRotateSyncToken, // optional async () => syncStatus
+      getActiveSessionInfo, // optional () => { id, title, cwd, cliBrand, sessionId, resumeCommand }
+      onCopyText, // optional (text) => void
     } = opts;
 
     if (typeof document === 'undefined') return null;
 
     let activeTab = 'appearance';
+    let latestSyncInfo = typeof getSyncInfo === 'function' ? getSyncInfo() : null;
+    let hideSyncCode = false;
+    let preferDirectIpQr = false;
+    let syncBusy = false;
+    let draftPort = '';
 
     const overlay = document.createElement('div');
     overlay.id = 'climatesSettingsOverlay';
@@ -997,10 +1064,215 @@
       overlay.classList.add('hidden');
     }
 
+    async function refreshSyncFromHost(forceRefresh = false) {
+      if (typeof onFetchSyncInfo !== 'function') return latestSyncInfo;
+      syncBusy = true;
+      if (isOpen() && activeTab === 'sync') render();
+      try {
+        const next = await onFetchSyncInfo({ forceRefresh });
+        if (next && typeof next === 'object') {
+          latestSyncInfo = next;
+          if (next.port) draftPort = String(next.port);
+        }
+      } catch {
+        // keep last known sync info
+      } finally {
+        syncBusy = false;
+        if (isOpen()) render();
+      }
+      return latestSyncInfo;
+    }
+
+    function updateSyncInfo(nextSync) {
+      if (nextSync && typeof nextSync === 'object') {
+        latestSyncInfo = nextSync;
+        if (nextSync.port && !draftPort) draftPort = String(nextSync.port);
+        if (isOpen()) render();
+      }
+    }
+
+    function resolveEffectiveSyncSnapshot() {
+      const fromGetter = typeof getSyncInfo === 'function' ? getSyncInfo() : null;
+      const st = latestSyncInfo || fromGetter || {};
+      const fallbackOrigin =
+        typeof window !== 'undefined' &&
+        window.location &&
+        /^https?:\/\//i.test(window.location.origin || '')
+          ? window.location.origin
+          : 'http://127.0.0.1:7780';
+      const baseUrl = st.baseUrl || fallbackOrigin;
+      const ipUrl = st.ipUrl || baseUrl;
+      const localUrl = st.localUrl || 'http://127.0.0.1:7780';
+      const accessToken = st.accessToken || '';
+      const pairUrl =
+        st.pairUrl ||
+        (accessToken ? `${baseUrl}/pair?token=${encodeURIComponent(accessToken)}` : `${baseUrl}/`);
+      const ipPairUrl =
+        st.ipPairUrl ||
+        (accessToken ? `${ipUrl}/pair?token=${encodeURIComponent(accessToken)}` : `${ipUrl}/`);
+      return {
+        running: st.running !== undefined ? Boolean(st.running) : platform === 'remote',
+        port: Number(st.port) || 7780,
+        tailscaleBound: Boolean(st.tailscaleBound),
+        tailscale: st.tailscale || {},
+        connectedClients: Number(st.connectedClients) || 0,
+        baseUrl,
+        ipUrl,
+        localUrl,
+        pairUrl,
+        ipPairUrl,
+        accessToken,
+        qrSvg: st.qrSvg || '',
+        lastError: st.lastError || '',
+      };
+    }
+
+    function makeCopyButton(label, getValueFn, extraClass = '') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `clm-mini-btn clm-copy-btn${extraClass ? ` ${extraClass}` : ''}`;
+      btn.textContent = label;
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const val = typeof getValueFn === 'function' ? getValueFn() : String(getValueFn || '');
+        if (!val) return;
+        const ok = await writeClipboardUniversal(val, onCopyText);
+        const orig = label;
+        btn.textContent = ok ? '✓ Copied' : 'Copy Failed';
+        btn.classList.toggle('is-active', ok);
+        setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove('is-active');
+        }, 1400);
+      });
+      return btn;
+    }
+
+    function buildCopyFieldRow({ label, sub = '', value = '', masked = false, actions = [] }) {
+      const wrap = document.createElement('div');
+      wrap.className = 'clm-sync-field';
+
+      const top = document.createElement('div');
+      top.className = 'clm-sync-field-head';
+      const lbl = document.createElement('span');
+      lbl.className = 'clm-sync-field-label';
+      lbl.textContent = label;
+      top.appendChild(lbl);
+      if (sub) {
+        const subEl = document.createElement('span');
+        subEl.className = 'clm-sync-field-sub';
+        subEl.textContent = sub;
+        top.appendChild(subEl);
+      }
+      wrap.appendChild(top);
+
+      const inputRow = document.createElement('div');
+      inputRow.className = 'clm-sync-input-row';
+
+      const inp = document.createElement('input');
+      inp.className = 'clm-sync-input';
+      inp.type = masked ? 'password' : 'text';
+      inp.readOnly = true;
+      inp.value = value || 'Loading…';
+      inp.addEventListener('click', () => inp.select());
+      inputRow.appendChild(inp);
+
+      for (const act of actions) {
+        if (act) inputRow.appendChild(act);
+      }
+      wrap.appendChild(inputRow);
+      return wrap;
+    }
+
+    function buildPinnedSyncQuickBar(syncSnap) {
+      const bar = document.createElement('div');
+      bar.className = 'clm-sync-quickbar';
+
+      const statusBadge = document.createElement('span');
+      statusBadge.className = `clm-sync-dot-pill ${
+        syncSnap.running
+          ? syncSnap.tailscaleBound || platform === 'remote'
+            ? 'is-live'
+            : 'is-local'
+          : 'is-stopped'
+      }`;
+      statusBadge.textContent = syncSnap.running
+        ? syncSnap.tailscaleBound || platform === 'remote'
+          ? '● Sync Live'
+          : '● Local Sync'
+        : '○ Sync Off';
+
+      const urlItem = document.createElement('div');
+      urlItem.className = 'clm-sync-qitem';
+      const urlTag = document.createElement('span');
+      urlTag.className = 'clm-sync-qlabel';
+      urlTag.textContent = 'URL:';
+      const urlCode = document.createElement('code');
+      urlCode.className = 'clm-sync-qval';
+      const displayUrl = `${(preferDirectIpQr ? syncSnap.ipUrl : syncSnap.baseUrl) || syncSnap.baseUrl}/`;
+      urlCode.textContent = displayUrl;
+      urlCode.title = displayUrl;
+      urlItem.append(
+        urlTag,
+        urlCode,
+        makeCopyButton('Copy URL', () => displayUrl)
+      );
+
+      const codeItem = document.createElement('div');
+      codeItem.className = 'clm-sync-qitem';
+      const codeTag = document.createElement('span');
+      codeTag.className = 'clm-sync-qlabel';
+      codeTag.textContent = 'Code:';
+      const codeVal = document.createElement('code');
+      codeVal.className = 'clm-sync-qval is-token';
+      const tok = syncSnap.accessToken || '';
+      codeVal.textContent = !tok
+        ? 'Loading…'
+        : hideSyncCode
+          ? '••••••••••••'
+          : tok;
+      codeVal.title = tok && !hideSyncCode ? tok : 'Sync Access Code';
+
+      const eyeBtn = document.createElement('button');
+      eyeBtn.type = 'button';
+      eyeBtn.className = 'clm-mini-btn';
+      eyeBtn.textContent = hideSyncCode ? '👁' : 'Hide';
+      eyeBtn.title = hideSyncCode ? 'Reveal sync code' : 'Mask sync code';
+      eyeBtn.addEventListener('click', () => {
+        hideSyncCode = !hideSyncCode;
+        render();
+      });
+
+      codeItem.append(
+        codeTag,
+        codeVal,
+        eyeBtn,
+        makeCopyButton('Copy Code', () => syncSnap.accessToken)
+      );
+
+      const qrJumpBtn = document.createElement('button');
+      qrJumpBtn.type = 'button';
+      qrJumpBtn.className = 'clm-mini-btn is-accent';
+      qrJumpBtn.textContent = '▦ QR & Sync';
+      qrJumpBtn.title = 'Open full QR code, pairing URL, and session sync details';
+      qrJumpBtn.addEventListener('click', () => {
+        activeTab = 'sync';
+        render();
+      });
+
+      bar.append(statusBadge, urlItem, codeItem, qrJumpBtn);
+      return bar;
+    }
+
     function open(initialTab = '') {
       if (initialTab) activeTab = initialTab;
+      if (typeof getSyncInfo === 'function') {
+        const cur = getSyncInfo();
+        if (cur) latestSyncInfo = cur;
+      }
       render();
       overlay.classList.remove('hidden');
+      refreshSyncFromHost(false);
     }
 
     function isOpen() {
@@ -1173,6 +1445,7 @@
         { id: 'typography', label: 'Aa Fonts & Size' },
         { id: 'accessibility', label: '👁 Accessibility' },
         { id: 'behavior', label: '⚡ Studio & Alerts' },
+        { id: 'sync', label: '📡 Sync & QR' },
       ];
       for (const t of TABS) {
         const tBtn = document.createElement('button');
@@ -1186,6 +1459,12 @@
         tabsBar.appendChild(tBtn);
       }
       sheet.appendChild(tabsBar);
+
+      const syncSnap = resolveEffectiveSyncSnapshot();
+      // Keep Sync Session Code & URL available at all times across every Settings tab!
+      if (activeTab !== 'sync') {
+        sheet.appendChild(buildPinnedSyncQuickBar(syncSnap));
+      }
 
       // Body
       const body = document.createElement('div');
@@ -1719,6 +1998,268 @@
             })
           );
         }
+      } else if (activeTab === 'sync') {
+        // 1. Server Status & Start / Stop / Refresh Controls
+        const srvRow = document.createElement('div');
+        srvRow.className = 'clm-set-row';
+
+        const srvInfo = document.createElement('div');
+        srvInfo.className = 'clm-set-info';
+
+        const badgeRow = document.createElement('div');
+        badgeRow.className = 'clm-sync-status-line';
+        const badge = document.createElement('span');
+        badge.className = `clm-sync-dot-pill ${
+          syncSnap.running
+            ? syncSnap.tailscaleBound || platform === 'remote'
+              ? 'is-live'
+              : 'is-local'
+            : 'is-stopped'
+        }`;
+        if (syncSnap.running && (syncSnap.tailscaleBound || platform === 'remote')) {
+          badge.textContent = `● Live on Tailscale (${syncSnap.connectedClients} connected)`;
+        } else if (syncSnap.running) {
+          badge.textContent = '● Running on 127.0.0.1 only (Waiting for Tailscale)';
+        } else {
+          badge.textContent = '○ Sync Server Stopped (URL & Code ready below)';
+        }
+        badgeRow.appendChild(badge);
+        srvInfo.appendChild(badgeRow);
+
+        const tsInfo = syncSnap.tailscale || {};
+        const bindDesc = document.createElement('div');
+        bindDesc.className = 'clm-set-desc';
+        bindDesc.textContent = tsInfo.ipv4
+          ? `Tailscale IP: ${tsInfo.ipv4}${tsInfo.dnsName ? ` · ${tsInfo.dnsName}` : ''} · Port ${syncSnap.port}`
+          : `Localhost: 127.0.0.1:${syncSnap.port} — connect Tailscale to expose over 100.x`;
+        srvInfo.appendChild(bindDesc);
+
+        if (syncSnap.lastError) {
+          const errEl = document.createElement('div');
+          errEl.className = 'clm-sync-err';
+          errEl.textContent = syncSnap.lastError;
+          srvInfo.appendChild(errEl);
+        }
+
+        const srvControls = document.createElement('div');
+        srvControls.className = 'clm-set-controls';
+
+        if (typeof onToggleSyncServer === 'function') {
+          const portInput = document.createElement('input');
+          portInput.type = 'number';
+          portInput.min = '1024';
+          portInput.max = '65535';
+          portInput.className = 'clm-sync-port-input';
+          portInput.value = draftPort || String(syncSnap.port || 7780);
+          portInput.title = 'Remote sync HTTP/WebSocket port';
+          portInput.addEventListener('change', () => {
+            draftPort = portInput.value;
+          });
+          srvControls.appendChild(portInput);
+        }
+
+        if (typeof onFetchSyncInfo === 'function') {
+          const refBtn = document.createElement('button');
+          refBtn.type = 'button';
+          refBtn.className = 'clm-mini-btn';
+          refBtn.textContent = syncBusy ? '…' : '↻ Refresh';
+          refBtn.disabled = syncBusy;
+          refBtn.addEventListener('click', () => refreshSyncFromHost(true));
+          srvControls.appendChild(refBtn);
+        }
+
+        if (typeof onToggleSyncServer === 'function') {
+          const toggleSrvBtn = document.createElement('button');
+          toggleSrvBtn.type = 'button';
+          toggleSrvBtn.className = `clm-mini-btn ${syncSnap.running ? '' : 'is-accent'}`;
+          toggleSrvBtn.textContent = syncSnap.running ? 'Stop Server' : 'Start Sync Server';
+          toggleSrvBtn.disabled = syncBusy;
+          toggleSrvBtn.addEventListener('click', async () => {
+            syncBusy = true;
+            render();
+            try {
+              const p = Number(draftPort) || syncSnap.port || 7780;
+              const next = await onToggleSyncServer({ enabled: !syncSnap.running, port: p });
+              if (next) latestSyncInfo = next;
+            } finally {
+              syncBusy = false;
+              render();
+            }
+          });
+          srvControls.appendChild(toggleSrvBtn);
+        }
+
+        srvRow.append(srvInfo, srvControls);
+        body.appendChild(srvRow);
+
+        // 2. Main QR Code + Sync Code & Sync URLs Panel
+        const mainCard = document.createElement('div');
+        mainCard.className = 'clm-sync-card';
+
+        const qrCol = document.createElement('div');
+        qrCol.className = 'clm-sync-qr-col';
+        if (syncSnap.qrSvg) {
+          const qrFrame = document.createElement('div');
+          qrFrame.className = 'clm-sync-qr-frame';
+          const qrImg = document.createElement('img');
+          qrImg.width = 144;
+          qrImg.height = 144;
+          qrImg.alt = 'Sync Session Pairing QR Code';
+          qrImg.src = `data:image/svg+xml;base64,${utf8ToBase64(syncSnap.qrSvg)}`;
+          qrFrame.appendChild(qrImg);
+          qrCol.appendChild(qrFrame);
+        } else {
+          const qrPlaceholder = document.createElement('div');
+          qrPlaceholder.className = 'clm-sync-qr-empty';
+          qrPlaceholder.textContent = syncBusy ? 'Loading QR…' : 'QR Ready on Refresh';
+          qrCol.appendChild(qrPlaceholder);
+        }
+        const qrCap = document.createElement('div');
+        qrCap.className = 'clm-sync-qr-cap';
+        qrCap.textContent = 'Scan on phone or tablet (Tailscale active)';
+        qrCol.appendChild(qrCap);
+
+        if (syncSnap.ipUrl && syncSnap.ipUrl !== syncSnap.baseUrl) {
+          qrCol.appendChild(
+            buildSegmentedControl(
+              [
+                { value: 'dns', label: 'Host URL' },
+                { value: 'ip', label: '100.x IP' },
+              ],
+              preferDirectIpQr ? 'ip' : 'dns',
+              (v) => {
+                preferDirectIpQr = v === 'ip';
+                render();
+              }
+            )
+          );
+        }
+
+        const fieldsCol = document.createElement('div');
+        fieldsCol.className = 'clm-sync-fields-col';
+
+        const activeBaseUrl = `${preferDirectIpQr ? syncSnap.ipUrl : syncSnap.baseUrl}/`;
+        const activePairUrl = preferDirectIpQr ? syncSnap.ipPairUrl : syncSnap.pairUrl;
+
+        const codeActions = [];
+        const toggleMaskBtn = document.createElement('button');
+        toggleMaskBtn.type = 'button';
+        toggleMaskBtn.className = 'clm-mini-btn';
+        toggleMaskBtn.textContent = hideSyncCode ? '👁 Show' : 'Hide';
+        toggleMaskBtn.addEventListener('click', () => {
+          hideSyncCode = !hideSyncCode;
+          render();
+        });
+        codeActions.push(toggleMaskBtn);
+        codeActions.push(makeCopyButton('Copy Code', () => syncSnap.accessToken));
+
+        if (typeof onRotateSyncToken === 'function') {
+          const rotBtn = document.createElement('button');
+          rotBtn.type = 'button';
+          rotBtn.className = 'clm-mini-btn';
+          rotBtn.textContent = '↻ Rotate';
+          rotBtn.title = 'Generate a new sync code and sign out existing paired browsers';
+          rotBtn.addEventListener('click', async () => {
+            syncBusy = true;
+            render();
+            try {
+              const next = await onRotateSyncToken();
+              if (next) latestSyncInfo = next;
+            } finally {
+              syncBusy = false;
+              render();
+            }
+          });
+          codeActions.push(rotBtn);
+        }
+
+        fieldsCol.appendChild(
+          buildCopyFieldRow({
+            label: 'Sync Access Code (Token)',
+            sub: 'For manual web sign-in or Android app',
+            value: syncSnap.accessToken || 'Loading…',
+            masked: hideSyncCode,
+            actions: codeActions,
+          })
+        );
+
+        fieldsCol.appendChild(
+          buildCopyFieldRow({
+            label: 'Sync Session URL (Permanent Bookmark)',
+            sub:
+              syncSnap.ipUrl && syncSnap.ipUrl !== syncSnap.baseUrl
+                ? `Also at ${syncSnap.ipUrl}/`
+                : 'Bookmark after first pair',
+            value: activeBaseUrl,
+            actions: [makeCopyButton('Copy URL', () => activeBaseUrl)],
+          })
+        );
+
+        fieldsCol.appendChild(
+          buildCopyFieldRow({
+            label: 'One-Tap Pairing URL (URL + Sync Code)',
+            sub: 'Signs in automatically on first visit',
+            value: activePairUrl,
+            actions: [makeCopyButton('Copy Pair URL', () => activePairUrl)],
+          })
+        );
+
+        mainCard.append(qrCol, fieldsCol);
+        body.appendChild(mainCard);
+
+        // 3. Active CLI Session Deep-Link URL & Session ID / Resume Command
+        const activeSess =
+          typeof getActiveSessionInfo === 'function' ? getActiveSessionInfo() : null;
+        if (activeSess && activeSess.id) {
+          const sessCard = document.createElement('div');
+          sessCard.className = 'clm-set-block';
+
+          const sessHead = document.createElement('div');
+          sessHead.className = 'clm-set-title';
+          sessHead.textContent = `Active Session Sync — ${activeSess.title || activeSess.id}`;
+          sessCard.appendChild(sessHead);
+
+          if (activeSess.cwd) {
+            const sessSub = document.createElement('div');
+            sessSub.className = 'clm-set-desc';
+            sessSub.textContent = `${activeSess.cliBrand || activeSess.fgCommand || 'shell'} · ${activeSess.cwd}`;
+            sessCard.appendChild(sessSub);
+          }
+
+          const deepLinkUrl = `${preferDirectIpQr ? syncSnap.ipUrl : syncSnap.baseUrl}/#session=${encodeURIComponent(
+            activeSess.id
+          )}`;
+          sessCard.appendChild(
+            buildCopyFieldRow({
+              label: 'Direct Session URL',
+              sub: 'Opens this exact session directly',
+              value: deepLinkUrl,
+              actions: [makeCopyButton('Copy Session URL', () => deepLinkUrl)],
+            })
+          );
+
+          if (activeSess.sessionId) {
+            sessCard.appendChild(
+              buildCopyFieldRow({
+                label: 'CLI Conversation / Session Code',
+                value: activeSess.sessionId,
+                actions: [makeCopyButton('Copy Session ID', () => activeSess.sessionId)],
+              })
+            );
+          }
+
+          if (activeSess.resumeCommand) {
+            sessCard.appendChild(
+              buildCopyFieldRow({
+                label: 'CLI Terminal Launch / Resume Command',
+                value: activeSess.resumeCommand,
+                actions: [makeCopyButton('Copy Command', () => activeSess.resumeCommand)],
+              })
+            );
+          }
+
+          body.appendChild(sessCard);
+        }
       }
 
       sheet.appendChild(body);
@@ -1774,6 +2315,7 @@
       close,
       isOpen,
       render,
+      updateSyncInfo,
     };
   }
 

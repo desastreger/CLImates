@@ -377,11 +377,14 @@ class TailscaleRemoteServer {
     const tsBound = Boolean(tsIp && this.listeners.has(tsIp));
     const dnsHost = this.tailscaleInfo.dnsName;
 
-    const primaryHost = tsBound
+    // Expose Tailscale URL & QR even before the server is started so Sync info in Settings
+    // is always populated with the true Tailscale address rather than 127.0.0.1.
+    const preferTsAddress = tsBound || (!this.running && !this.bindLoopbackOnly && Boolean(tsIp));
+    const primaryHost = preferTsAddress
       ? dnsHost || tsIp
       : boundAddresses[0] || '127.0.0.1';
     const baseUrl = `http://${primaryHost}:${this.port}`;
-    const ipUrl = tsBound ? `http://${tsIp}:${this.port}` : `http://127.0.0.1:${this.port}`;
+    const ipUrl = preferTsAddress ? `http://${tsIp}:${this.port}` : `http://127.0.0.1:${this.port}`;
     const localUrl = `http://127.0.0.1:${this.port}`;
     const pairUrl = `${baseUrl}/pair?token=${encodeURIComponent(this.accessToken)}`;
     const ipPairUrl = `${ipUrl}/pair?token=${encodeURIComponent(this.accessToken)}`;
@@ -1009,6 +1012,23 @@ class TailscaleRemoteServer {
   async _handleProtectedApi(req, res, method, pathname, reqUrl) {
     if (pathname === '/api/v1/state' && method === 'GET') {
       this._sendJson(res, 200, this._buildStateSnapshot());
+      return;
+    }
+
+    if (pathname === '/api/v1/sync-info' && method === 'GET') {
+      this._sendJson(res, 200, {
+        ok: true,
+        sync: this.getServerStatus({ includeSecrets: true }),
+      });
+      return;
+    }
+
+    if (pathname === '/api/v1/sync-info/refresh' && method === 'POST') {
+      const refreshed = await this.refreshTailscaleBinding();
+      this._sendJson(res, 200, {
+        ok: true,
+        sync: refreshed,
+      });
       return;
     }
 

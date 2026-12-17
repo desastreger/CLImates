@@ -4972,6 +4972,12 @@
 
   function renderTailscaleStatus(st) {
     state.remoteStatus = st;
+    if (
+      state.settingsModalCtrl &&
+      typeof state.settingsModalCtrl.updateSyncInfo === 'function'
+    ) {
+      state.settingsModalCtrl.updateSyncInfo(st);
+    }
     const running = Boolean(st && st.running);
     const clients = Number((st && st.connectedClients) || 0);
 
@@ -5104,6 +5110,42 @@
         platform: 'desktop',
         getSettings: () => state.userSettings,
         onTestSound: () => playAlertChime(true),
+        getSyncInfo: () => state.remoteStatus,
+        onFetchSyncInfo: async ({ forceRefresh = false } = {}) => {
+          const st = forceRefresh
+            ? await window.climates.refreshRemoteTailscale()
+            : await window.climates.getRemoteStatus();
+          if (st) renderTailscaleStatus(st);
+          return st;
+        },
+        onToggleSyncServer: async ({ enabled, port } = {}) => {
+          const st = await window.climates.setRemoteEnabled({ enabled, port });
+          if (st) renderTailscaleStatus(st);
+          return st;
+        },
+        onRotateSyncToken: async () => {
+          const st = await window.climates.rotateRemoteToken();
+          if (st) renderTailscaleStatus(st);
+          return st;
+        },
+        onCopyText: (txt) => window.climates.copyText(txt),
+        getActiveSessionInfo: () => {
+          const rec =
+            (state.focusedTermId && state.terminals.get(state.focusedTermId)) ||
+            Array.from(state.terminals.values())[0] ||
+            null;
+          if (!rec) return null;
+          const s = rec.summary || {};
+          return {
+            id: rec.id,
+            title: getDisplayTitle(rec),
+            cwd: s.cwd || '',
+            cliBrand: s.cliBrand || '',
+            fgCommand: s.fgCommand || '',
+            sessionId: s.sessionId || '',
+            resumeCommand: s.resumeCommand || '',
+          };
+        },
         onUpdateSettings: async (nextSettings, patch = {}) => {
           state.userSettings = nextSettings;
           state.desktopNotifications = nextSettings.desktopNotifications;

@@ -2026,7 +2026,78 @@ async function testSettingsAndAccessibilitySuite() {
   assert.strictEqual(cbResolved.cssVars['--status-err'], '#b83280');
   assert(cbResolved.cssVars['--font-sans'].includes('OpenDyslexic'));
 
-  console.log('   ✓ Settings, Color Schemes, Font Scaling, & Colorblind Accessibility passed');
+  // 5. Always-available Sync Session Info (Code, QR, & URLs when stopped AND via /api/v1/sync-info)
+  const syncCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-sync-settings-'));
+  try {
+    const srv = new TailscaleRemoteServer({
+      configDir: syncCfgDir,
+      homeDir: os.homedir(),
+      mode: 'integrated',
+      getNativeTerminals: () => [],
+      getExternalTerminals: () => [],
+      getScrollback: () => '',
+      getPresets: () => [],
+      getQuota: () => null,
+      refreshQuota: async () => null,
+      scanExternal: async () => [],
+      createTerminal: async () => null,
+      writeTerminal: () => {},
+      resizeTerminal: () => {},
+      signalTerminal: () => {},
+      killTerminal: () => {},
+      updateTerminalMeta: () => null,
+      acknowledgeTerminal: () => {},
+      acknowledgeAll: () => {},
+      sendExternalInput: async () => true,
+      adoptExternal: async () => null,
+    });
+    // Simulate stopped server with detected Tailscale IP
+    srv.tailscaleInfo = { ipv4: '100.64.65.42', dnsName: '' };
+    const stoppedStatus = srv.getServerStatus({ includeSecrets: true });
+    assert.strictEqual(stoppedStatus.running, false);
+    assert.strictEqual(
+      stoppedStatus.baseUrl,
+      'http://100.64.65.42:7780',
+      'Stopped server status must still populate true Tailscale sync URL for Settings'
+    );
+    assert(stoppedStatus.accessToken && stoppedStatus.accessToken.length >= 32);
+    assert(stoppedStatus.pairUrl.includes(encodeURIComponent(stoppedStatus.accessToken)));
+    assert(stoppedStatus.qrSvg.includes('<svg'));
+
+    const started = await srv.start({ port: 0, bindLoopbackOnly: true });
+    try {
+      const unauthSync = await httpJsonRequest({
+        port: started.port,
+        reqPath: '/api/v1/sync-info',
+      });
+      assert.strictEqual(unauthSync.statusCode, 401, 'Unauthenticated /api/v1/sync-info must return 401');
+
+      const authedSync = await httpJsonRequest({
+        port: started.port,
+        reqPath: '/api/v1/sync-info',
+        headers: { Authorization: `Bearer ${started.accessToken}` },
+      });
+      assert.strictEqual(authedSync.statusCode, 200);
+      assert.strictEqual(authedSync.json.ok, true);
+      assert.strictEqual(authedSync.json.sync.accessToken, started.accessToken);
+      assert(authedSync.json.sync.pairUrl.includes('/pair?token='));
+      assert(authedSync.json.sync.qrSvg.includes('<svg'));
+
+      const settingsBundle = await httpJsonRequest({
+        port: started.port,
+        reqPath: '/app-settings.js',
+      });
+      assert.strictEqual(settingsBundle.statusCode, 200);
+      assert(settingsBundle.raw.includes('clm-sync-quickbar'));
+      assert(settingsBundle.raw.includes('Sync & QR'));
+    } finally {
+      await srv.stop();
+    }
+  } finally {
+    fs.rmSync(syncCfgDir, { recursive: true, force: true });
+  }
+
+  console.log('   ✓ Settings, Color Schemes, Font Scaling, Sync Info, & Colorblind Accessibility passed');
 }
 
 async function testAntigravityModelSelectionAndPendingSend() {

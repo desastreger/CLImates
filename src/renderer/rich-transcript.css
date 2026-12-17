@@ -2664,6 +2664,221 @@ html[data-status-shapes="true"] .clm-prev-pill.is-err {
   cursor: pointer;
 }
 
+/* Always-Available Pinned Sync Quick Bar & Sync Tab inside Settings */
+.clm-sync-quickbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.clm-sync-dot-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.clm-sync-dot-pill.is-live {
+  color: var(--rt-ok-text, #16a34a);
+  background: var(--rt-ok-bg, rgba(22, 163, 74, 0.12));
+  border-color: var(--rt-ok-border, rgba(22, 163, 74, 0.38));
+}
+
+.clm-sync-dot-pill.is-local {
+  color: var(--rt-warn-text, #d97706);
+  background: var(--rt-warn-bg, rgba(217, 119, 6, 0.12));
+  border-color: var(--rt-warn-border, rgba(217, 119, 6, 0.38));
+}
+
+.clm-sync-qitem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.clm-sync-qlabel {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.clm-sync-qval {
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--bg-input, var(--bg-subtle));
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 185px;
+}
+
+.clm-sync-qval.is-token {
+  max-width: 120px;
+}
+
+.clm-mini-btn.is-accent {
+  border-color: var(--rt-accent);
+  color: var(--rt-accent);
+  font-weight: 700;
+}
+
+.clm-sync-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.clm-sync-qr-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  width: 162px;
+}
+
+.clm-sync-qr-frame {
+  padding: 8px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.clm-sync-qr-frame img {
+  display: block;
+  width: 144px;
+  height: 144px;
+}
+
+.clm-sync-qr-empty {
+  width: 144px;
+  height: 144px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  padding: 10px;
+}
+
+.clm-sync-qr-cap {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+  text-align: center;
+  line-height: 1.3;
+}
+
+.clm-sync-fields-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.clm-sync-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.clm-sync-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.clm-sync-field-label {
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.clm-sync-field-sub {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.clm-sync-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.clm-sync-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input, var(--bg-subtle));
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.clm-sync-port-input {
+  width: 72px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input, var(--bg-subtle));
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
+.clm-sync-err {
+  margin-top: 4px;
+  font-size: 0.74rem;
+  color: var(--rt-err-text, #ef4444);
+}
+
+@media (max-width: 600px) {
+  .clm-sync-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .clm-sync-qr-col {
+    width: 100%;
+  }
+  .clm-sync-qval {
+    max-width: 145px;
+  }
+}
+
 @media (max-width: 600px) {
   .clm-settings-overlay {
     padding: 0;

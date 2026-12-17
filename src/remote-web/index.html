@@ -27,18 +27,21 @@
         </div>
       </div>
       <p class="auth-desc">
-        Scan the QR pairing code in CLImates on your desktop (or in <code>npm run remote</code>), or paste your access token below.
+        Scan the QR code in CLImates, or type your <b>Easy Sync Code</b> (<code>XXXX-XXXX-XXXX</code>) or full <code>clm_…</code> token below.
       </p>
       <form id="authForm" class="auth-form">
-        <input
-          id="authTokenInput"
-          type="password"
-          placeholder="clm_..."
-          autocomplete="off"
-          autocapitalize="off"
-          spellcheck="false"
-          required
-        />
+        <div class="auth-token-row">
+          <input
+            id="authTokenInput"
+            type="text"
+            placeholder="XXXX-XXXX-XXXX  or  clm_..."
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            required
+          />
+          <button type="button" id="btnToggleAuthMask" class="icon-btn auth-mask-btn" title="Hide or reveal typed code">Hide</button>
+        </div>
         <div id="authErrorMsg" class="auth-error hidden"></div>
         <button type="submit" id="btnAuthSubmit" class="btn-primary auth-submit-btn">
           Connect Over Tailscale

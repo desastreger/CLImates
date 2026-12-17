@@ -40,6 +40,8 @@ const {
   ScrollbackBuffer,
   isAllowedClientIp,
   isTailscaleIpv4,
+  deriveShortPairingCode,
+  matchesAccessTokenOrShortCode,
 } = require('../src/tailscale-remote');
 const { encodeQrMatrix, renderQrSvg, renderQrTerminal } = require('../src/qr-svg');
 
@@ -2061,8 +2063,41 @@ async function testSettingsAndAccessibilitySuite() {
       'Stopped server status must still populate true Tailscale sync URL for Settings'
     );
     assert(stoppedStatus.accessToken && stoppedStatus.accessToken.length >= 32);
+    assert(
+      /^[2-9A-HJ-KM-NP-Z]{4}-[2-9A-HJ-KM-NP-Z]{4}-[2-9A-HJ-KM-NP-Z]{4}$/.test(
+        stoppedStatus.shortCode
+      ),
+      `Expected unambiguous 12-char Easy Sync Code without 0/O/1/I/L, got: ${stoppedStatus.shortCode}`
+    );
+    assert.strictEqual(
+      stoppedStatus.shortCode,
+      deriveShortPairingCode(stoppedStatus.accessToken)
+    );
+    assert.strictEqual(
+      matchesAccessTokenOrShortCode(
+        stoppedStatus.shortCode.toLowerCase().replace(/-/g, ' '),
+        stoppedStatus.accessToken
+      ),
+      true,
+      'Easy Sync Code matcher must accept lowercase and spaces/no-dashes'
+    );
+    assert.strictEqual(
+      matchesAccessTokenOrShortCode('WRNG-CODE-9999', stoppedStatus.accessToken),
+      false
+    );
     assert(stoppedStatus.pairUrl.includes(encodeURIComponent(stoppedStatus.accessToken)));
+    assert(stoppedStatus.shortPairUrl.includes('/pair?code='));
     assert(stoppedStatus.qrSvg.includes('<svg'));
+    assert.strictEqual(typeof AppSettings.buildTranscriptionBlocks, 'function');
+    assert.strictEqual(typeof AppSettings.buildTranscribableUrlEl, 'function');
+    assert(
+      fs.existsSync(path.join(__dirname, '..', 'src', 'renderer', 'sync-window.html')),
+      'Dedicated Sync Popup Window HTML must exist'
+    );
+    assert(
+      fs.existsSync(path.join(__dirname, '..', 'src', 'renderer', 'sync-window.js')),
+      'Dedicated Sync Popup Window JS must exist'
+    );
 
     const started = await srv.start({ port: 0, bindLoopbackOnly: true });
     try {
@@ -2080,8 +2115,31 @@ async function testSettingsAndAccessibilitySuite() {
       assert.strictEqual(authedSync.statusCode, 200);
       assert.strictEqual(authedSync.json.ok, true);
       assert.strictEqual(authedSync.json.sync.accessToken, started.accessToken);
+      assert.strictEqual(authedSync.json.sync.shortCode, started.shortCode);
       assert(authedSync.json.sync.pairUrl.includes('/pair?token='));
       assert(authedSync.json.sync.qrSvg.includes('<svg'));
+
+      // Verify manual transcription login using Easy Sync Code (lowercase, without dashes!)
+      const shortLoginRes = await httpJsonRequest({
+        port: started.port,
+        method: 'POST',
+        reqPath: '/api/v1/auth/login',
+        body: { token: started.shortCode.toLowerCase().replace(/-/g, '') },
+      });
+      assert.strictEqual(shortLoginRes.statusCode, 200);
+      assert.strictEqual(shortLoginRes.json.ok, true);
+      assert(shortLoginRes.json.sessionToken.startsWith('sid_'));
+
+      // Verify `/pair?code=...` one-step URL redirect sets session cookie
+      const shortPairRes = await httpJsonRequest({
+        port: started.port,
+        reqPath: `/pair?code=${encodeURIComponent(started.shortCode)}`,
+      });
+      assert.strictEqual(shortPairRes.statusCode, 302);
+      assert(
+        String(shortPairRes.headers['set-cookie'] || '').includes('climates_sid='),
+        'Short pairing code URL must establish an authenticated session cookie'
+      );
 
       const settingsBundle = await httpJsonRequest({
         port: started.port,
@@ -2089,7 +2147,7 @@ async function testSettingsAndAccessibilitySuite() {
       });
       assert.strictEqual(settingsBundle.statusCode, 200);
       assert(settingsBundle.raw.includes('clm-sync-quickbar'));
-      assert(settingsBundle.raw.includes('Sync & QR'));
+      assert(settingsBundle.raw.includes('buildTranscriptionBlocks'));
     } finally {
       await srv.stop();
     }

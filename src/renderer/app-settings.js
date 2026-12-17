@@ -1020,6 +1020,291 @@
     return false;
   }
 
+  function classifyCodeChar(ch) {
+    if (ch >= '0' && ch <= '9') return 'is-digit';
+    if (ch >= 'A' && ch <= 'Z') return 'is-upper';
+    if (ch >= 'a' && ch <= 'z') return 'is-lower';
+    return 'is-sym';
+  }
+
+  /**
+   * Renders any Sync Code / Access Token in large, numbered, unwrapped 4-character blocks
+   * with distinct visual styling for Digits (0-9), UPPERCASE (A-Z), lowercase (a-z), and symbols (_/-),
+   * plus click-to-check-off (`✓`) progress tracking while transcribing onto another device.
+   */
+  function buildTranscriptionBlocks(codeStr, { groupSize = 4, large = false, showLegend = true } = {}) {
+    const val = String(codeStr || '').trim();
+    const container = document.createElement('div');
+    container.className = `clm-tx-wrap${large ? ' is-large' : ''}`;
+
+    if (!val) {
+      const empty = document.createElement('div');
+      empty.className = 'clm-tx-url';
+      empty.textContent = 'Loading…';
+      container.appendChild(empty);
+      return container;
+    }
+
+    // Split naturally on hyphens for XXXX-XXXX-XXXX codes, or into fixed 4-char blocks for full tokens
+    const rawParts =
+      /^[A-Z0-9]{3,6}(?:-[A-Z0-9]{3,6})+$/i.test(val)
+        ? val.split('-')
+        : (() => {
+            const chunks = [];
+            for (let i = 0; i < val.length; i += groupSize) {
+              chunks.push(val.slice(i, i + groupSize));
+            }
+            return chunks;
+          })();
+
+    if (showLegend) {
+      const legend = document.createElement('div');
+      legend.className = 'clm-tx-legend';
+      const items = [
+        { cls: 'is-digit', txt: '0-9 digit' },
+        { cls: 'is-upper', txt: 'A-Z UPPER (underlined)' },
+        { cls: 'is-lower', txt: 'a-z lower' },
+        { cls: 'is-sym', txt: '_ / - symbol' },
+      ];
+      for (const it of items) {
+        const badge = document.createElement('span');
+        badge.className = `clm-tx-leg-item ${it.cls}`;
+        badge.textContent = it.txt;
+        legend.appendChild(badge);
+      }
+      const resetTicks = document.createElement('button');
+      resetTicks.type = 'button';
+      resetTicks.className = 'clm-tx-leg-reset';
+      resetTicks.textContent = '↺ Clear ✓';
+      resetTicks.title = 'Clear checked-off blocks';
+      resetTicks.addEventListener('click', () => {
+        for (const el of container.querySelectorAll('.clm-tx-block.is-checked')) {
+          el.classList.remove('is-checked');
+        }
+      });
+      legend.appendChild(resetTicks);
+      container.appendChild(legend);
+    }
+
+    const grid = document.createElement('div');
+    grid.className = 'clm-tx-grid';
+
+    rawParts.forEach((part, idx) => {
+      const block = document.createElement('button');
+      block.type = 'button';
+      block.className = 'clm-tx-block';
+      block.title = `Group #${idx + 1}: "${part}" — click to mark ✓ done while typing`;
+
+      const numRow = document.createElement('span');
+      numRow.className = 'clm-tx-idx';
+      numRow.textContent = `#${idx + 1}`;
+      block.appendChild(numRow);
+
+      const charsRow = document.createElement('span');
+      charsRow.className = 'clm-tx-chars';
+      for (const ch of Array.from(part)) {
+        const cell = document.createElement('span');
+        cell.className = `clm-tx-ch ${classifyCodeChar(ch)}`;
+        cell.textContent = ch;
+        charsRow.appendChild(cell);
+      }
+      block.appendChild(charsRow);
+
+      block.addEventListener('click', () => {
+        block.classList.toggle('is-checked');
+      });
+
+      grid.appendChild(block);
+    });
+
+    container.appendChild(grid);
+    return container;
+  }
+
+  /**
+   * Renders a complete URL or Session ID wrapped across multiple lines with zero truncation
+   * (`word-break: break-all`) and highlighted host:port so every character is immediately readable.
+   */
+  function buildTranscribableUrlEl(urlStr, { large = false } = {}) {
+    const raw = String(urlStr || '').trim();
+    const box = document.createElement('div');
+    box.className = `clm-tx-url${large ? ' is-large' : ''}`;
+    if (!raw) {
+      box.textContent = 'Loading…';
+      return box;
+    }
+    const m = raw.match(/^(https?:\/\/)([^/?#]+)([\s\S]*)$/i);
+    if (m) {
+      const proto = document.createElement('span');
+      proto.className = 'clm-tx-url-proto';
+      proto.textContent = m[1];
+      const host = document.createElement('span');
+      host.className = 'clm-tx-url-host';
+      host.textContent = m[2];
+      box.append(proto, host);
+      if (m[3]) {
+        const tail = document.createElement('span');
+        tail.className = 'clm-tx-url-path';
+        tail.textContent = m[3];
+        box.appendChild(tail);
+      }
+    } else {
+      box.textContent = raw;
+    }
+    return box;
+  }
+
+  /**
+   * Opens a full-viewport, zoomable Transcription Popup Overlay (used on Web/Mobile or when
+   * expanding inline without spawning a separate OS process).
+   */
+  function openLargeTranscribeOverlay(syncSnap, activeSess = null, { onCopyText } = {}) {
+    if (typeof document === 'undefined') return;
+    const prev = document.getElementById('climatesTranscribePopup');
+    if (prev) prev.remove();
+
+    let zoom = 1.15;
+    const pop = document.createElement('div');
+    pop.id = 'climatesTranscribePopup';
+    pop.className = 'clm-tx-popup-overlay';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-modal', 'true');
+    pop.setAttribute('aria-label', 'Large Sync Code and URL Readout');
+
+    const card = document.createElement('div');
+    card.className = 'clm-tx-popup-card';
+    pop.appendChild(card);
+
+    const closePopup = () => pop.remove();
+
+    const makeCopyBtn = (lbl, val) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'clm-mini-btn';
+      b.textContent = lbl;
+      b.addEventListener('click', async () => {
+        const ok = await writeClipboardUniversal(val, onCopyText);
+        b.textContent = ok ? '✓ Copied' : 'Failed';
+        setTimeout(() => {
+          b.textContent = lbl;
+        }, 1300);
+      });
+      return b;
+    };
+
+    const renderPopup = () => {
+      card.innerHTML = '';
+      card.style.setProperty('--clm-tx-scale', String(Math.round(zoom * 100) / 100));
+
+      const head = document.createElement('div');
+      head.className = 'clm-settings-head';
+      const tWrap = document.createElement('div');
+      const h = document.createElement('h3');
+      h.className = 'clm-settings-title';
+      h.textContent = '🔍 Large Transcription Readout — Sync URL & Code';
+      const sub = document.createElement('div');
+      sub.className = 'clm-settings-sub';
+      sub.textContent = 'Every character shown in full · Click any 4-char block to check off ✓ as you type';
+      tWrap.append(h, sub);
+
+      const hRight = document.createElement('div');
+      hRight.className = 'clm-set-controls';
+      const zOut = document.createElement('button');
+      zOut.type = 'button';
+      zOut.className = 'clm-mini-btn';
+      zOut.textContent = 'A−';
+      zOut.addEventListener('click', () => {
+        zoom = Math.max(0.85, zoom - 0.14);
+        renderPopup();
+      });
+      const zIn = document.createElement('button');
+      zIn.type = 'button';
+      zIn.className = 'clm-mini-btn';
+      zIn.textContent = 'A+';
+      zIn.addEventListener('click', () => {
+        zoom = Math.min(1.75, zoom + 0.14);
+        renderPopup();
+      });
+      const xBtn = document.createElement('button');
+      xBtn.type = 'button';
+      xBtn.className = 'clm-close-btn';
+      xBtn.textContent = '✕';
+      xBtn.addEventListener('click', closePopup);
+      hRight.append(zOut, zIn, xBtn);
+      head.append(tWrap, hRight);
+      card.appendChild(head);
+
+      const body = document.createElement('div');
+      body.className = 'clm-settings-body';
+
+      const baseUrl = `${syncSnap.baseUrl || 'http://127.0.0.1:7780'}/`;
+      const secUrl = document.createElement('div');
+      secUrl.className = 'clm-tx-section';
+      const uHead = document.createElement('div');
+      uHead.className = 'clm-tx-head';
+      const uTitle = document.createElement('span');
+      uTitle.className = 'clm-tx-title';
+      uTitle.textContent = '1. Sync Session URL';
+      uHead.append(uTitle, makeCopyBtn('Copy URL', baseUrl));
+      secUrl.append(uHead, buildTranscribableUrlEl(baseUrl, { large: true }));
+      body.appendChild(secUrl);
+
+      if (syncSnap.shortCode) {
+        const secShort = document.createElement('div');
+        secShort.className = 'clm-tx-section';
+        const sHead = document.createElement('div');
+        sHead.className = 'clm-tx-head';
+        const sTitle = document.createElement('span');
+        sTitle.className = 'clm-tx-title';
+        sTitle.textContent = '2. Easy Sync Code (12 unambiguous chars — zero 0/O/1/I/L, case & dashes optional)';
+        sHead.append(sTitle, makeCopyBtn('Copy Easy Code', syncSnap.shortCode));
+        secShort.append(
+          sHead,
+          buildTranscriptionBlocks(syncSnap.shortCode, { large: true, showLegend: false })
+        );
+        body.appendChild(secShort);
+      }
+
+      if (syncSnap.accessToken) {
+        const secFull = document.createElement('div');
+        secFull.className = 'clm-tx-section';
+        const fHead = document.createElement('div');
+        fHead.className = 'clm-tx-head';
+        const fTitle = document.createElement('span');
+        fTitle.className = 'clm-tx-title';
+        fTitle.textContent = `Full Access Token (${syncSnap.accessToken.length} chars)`;
+        fHead.append(fTitle, makeCopyBtn('Copy Full Token', syncSnap.accessToken));
+        secFull.append(
+          fHead,
+          buildTranscriptionBlocks(syncSnap.accessToken, { large: true, showLegend: true })
+        );
+        body.appendChild(secFull);
+      }
+
+      if (activeSess && activeSess.id) {
+        const deep = `${syncSnap.baseUrl}/#session=${encodeURIComponent(activeSess.id)}`;
+        const secSess = document.createElement('div');
+        secSess.className = 'clm-tx-section';
+        const aHead = document.createElement('div');
+        aHead.className = 'clm-tx-head';
+        const aTitle = document.createElement('span');
+        aTitle.className = 'clm-tx-title';
+        aTitle.textContent = `Active Session URL — ${activeSess.title || activeSess.id}`;
+        aHead.append(aTitle, makeCopyBtn('Copy Session URL', deep));
+        secSess.append(aHead, buildTranscribableUrlEl(deep, { large: false }));
+        body.appendChild(secSess);
+      }
+
+      card.appendChild(body);
+    };
+
+    pop.addEventListener('mousedown', (e) => {
+      if (e.target === pop) closePopup();
+    });
+    document.body.appendChild(pop);
+    renderPopup();
+  }
+
   /**
    * Mounts a unified, accessible Settings Modal (Appearance, Typography, Accessibility, Behavior, Sync & QR)
    * usable on both Desktop CLImates and Tailscale Mobile/Web, with Sync Code & URL available at all times.
@@ -1035,6 +1320,7 @@
       onFetchSyncInfo, // optional async ({ forceRefresh }) => syncStatus
       onToggleSyncServer, // optional async ({ enabled, port }) => syncStatus
       onRotateSyncToken, // optional async () => syncStatus
+      onOpenDedicatedSyncWindow, // optional () => void (opens dedicated OS BrowserWindow on Desktop)
       getActiveSessionInfo, // optional () => { id, title, cwd, cliBrand, sessionId, resumeCommand }
       onCopyText, // optional (text) => void
     } = opts;
@@ -1104,12 +1390,19 @@
       const ipUrl = st.ipUrl || baseUrl;
       const localUrl = st.localUrl || 'http://127.0.0.1:7780';
       const accessToken = st.accessToken || '';
+      const shortCode = st.shortCode || '';
       const pairUrl =
         st.pairUrl ||
         (accessToken ? `${baseUrl}/pair?token=${encodeURIComponent(accessToken)}` : `${baseUrl}/`);
       const ipPairUrl =
         st.ipPairUrl ||
         (accessToken ? `${ipUrl}/pair?token=${encodeURIComponent(accessToken)}` : `${ipUrl}/`);
+      const shortPairUrl =
+        st.shortPairUrl ||
+        (shortCode ? `${baseUrl}/pair?code=${encodeURIComponent(shortCode)}` : pairUrl);
+      const ipShortPairUrl =
+        st.ipShortPairUrl ||
+        (shortCode ? `${ipUrl}/pair?code=${encodeURIComponent(shortCode)}` : ipPairUrl);
       return {
         running: st.running !== undefined ? Boolean(st.running) : platform === 'remote',
         port: Number(st.port) || 7780,
@@ -1121,7 +1414,10 @@
         localUrl,
         pairUrl,
         ipPairUrl,
+        shortPairUrl,
+        ipShortPairUrl,
         accessToken,
+        shortCode,
         qrSvg: st.qrSvg || '',
         lastError: st.lastError || '',
       };
@@ -1184,6 +1480,16 @@
       return wrap;
     }
 
+    function triggerDedicatedReadout(syncSnap) {
+      if (typeof onOpenDedicatedSyncWindow === 'function') {
+        onOpenDedicatedSyncWindow();
+        return;
+      }
+      const activeSess =
+        typeof getActiveSessionInfo === 'function' ? getActiveSessionInfo() : null;
+      openLargeTranscribeOverlay(syncSnap, activeSess, { onCopyText });
+    }
+
     function buildPinnedSyncQuickBar(syncSnap) {
       const bar = document.createElement('div');
       bar.className = 'clm-sync-quickbar';
@@ -1202,65 +1508,54 @@
           : '● Local Sync'
         : '○ Sync Off';
 
+      const displayUrl = `${(preferDirectIpQr ? syncSnap.ipUrl : syncSnap.baseUrl) || syncSnap.baseUrl}/`;
       const urlItem = document.createElement('div');
       urlItem.className = 'clm-sync-qitem';
       const urlTag = document.createElement('span');
       urlTag.className = 'clm-sync-qlabel';
       urlTag.textContent = 'URL:';
       const urlCode = document.createElement('code');
-      urlCode.className = 'clm-sync-qval';
-      const displayUrl = `${(preferDirectIpQr ? syncSnap.ipUrl : syncSnap.baseUrl) || syncSnap.baseUrl}/`;
+      urlCode.className = 'clm-sync-qval is-unclipped';
       urlCode.textContent = displayUrl;
-      urlCode.title = displayUrl;
-      urlItem.append(
-        urlTag,
-        urlCode,
-        makeCopyButton('Copy URL', () => displayUrl)
-      );
+      urlItem.append(urlTag, urlCode);
 
+      const codeToShow = syncSnap.shortCode || syncSnap.accessToken || '';
       const codeItem = document.createElement('div');
       codeItem.className = 'clm-sync-qitem';
       const codeTag = document.createElement('span');
       codeTag.className = 'clm-sync-qlabel';
       codeTag.textContent = 'Code:';
       const codeVal = document.createElement('code');
-      codeVal.className = 'clm-sync-qval is-token';
-      const tok = syncSnap.accessToken || '';
-      codeVal.textContent = !tok
+      codeVal.className = 'clm-sync-qval is-unclipped is-code-highlight';
+      codeVal.textContent = !codeToShow
         ? 'Loading…'
         : hideSyncCode
-          ? '••••••••••••'
-          : tok;
-      codeVal.title = tok && !hideSyncCode ? tok : 'Sync Access Code';
+          ? '••••-••••-••••'
+          : codeToShow;
+      codeItem.append(codeTag, codeVal);
 
-      const eyeBtn = document.createElement('button');
-      eyeBtn.type = 'button';
-      eyeBtn.className = 'clm-mini-btn';
-      eyeBtn.textContent = hideSyncCode ? '👁' : 'Hide';
-      eyeBtn.title = hideSyncCode ? 'Reveal sync code' : 'Mask sync code';
-      eyeBtn.addEventListener('click', () => {
-        hideSyncCode = !hideSyncCode;
-        render();
-      });
+      const actionsWrap = document.createElement('div');
+      actionsWrap.className = 'clm-sync-qactions';
 
-      codeItem.append(
-        codeTag,
-        codeVal,
-        eyeBtn,
-        makeCopyButton('Copy Code', () => syncSnap.accessToken)
-      );
+      const popBtn = document.createElement('button');
+      popBtn.type = 'button';
+      popBtn.className = 'clm-mini-btn is-accent';
+      popBtn.textContent =
+        typeof onOpenDedicatedSyncWindow === 'function' ? '🗗 Popup Window' : '🔍 Large Readout';
+      popBtn.title = 'Open dedicated large readout window to easily read & transcribe full URL and code';
+      popBtn.addEventListener('click', () => triggerDedicatedReadout(syncSnap));
 
       const qrJumpBtn = document.createElement('button');
       qrJumpBtn.type = 'button';
-      qrJumpBtn.className = 'clm-mini-btn is-accent';
-      qrJumpBtn.textContent = '▦ QR & Sync';
-      qrJumpBtn.title = 'Open full QR code, pairing URL, and session sync details';
+      qrJumpBtn.className = 'clm-mini-btn';
+      qrJumpBtn.textContent = '▦ All Codes & QR';
       qrJumpBtn.addEventListener('click', () => {
         activeTab = 'sync';
         render();
       });
 
-      bar.append(statusBadge, urlItem, codeItem, qrJumpBtn);
+      actionsWrap.append(popBtn, qrJumpBtn);
+      bar.append(statusBadge, urlItem, codeItem, actionsWrap);
       return bar;
     }
 
@@ -2044,6 +2339,17 @@
         const srvControls = document.createElement('div');
         srvControls.className = 'clm-set-controls';
 
+        const popWinBtn = document.createElement('button');
+        popWinBtn.type = 'button';
+        popWinBtn.className = 'clm-mini-btn is-accent';
+        popWinBtn.textContent =
+          typeof onOpenDedicatedSyncWindow === 'function'
+            ? '🗗 Dedicated Sync Window'
+            : '🔍 Large Readout Popup';
+        popWinBtn.title = 'Open a dedicated large transcription window outside this dialog';
+        popWinBtn.addEventListener('click', () => triggerDedicatedReadout(syncSnap));
+        srvControls.appendChild(popWinBtn);
+
         if (typeof onToggleSyncServer === 'function') {
           const portInput = document.createElement('input');
           portInput.type = 'number';
@@ -2092,7 +2398,7 @@
         srvRow.append(srvInfo, srvControls);
         body.appendChild(srvRow);
 
-        // 2. Main QR Code + Sync Code & Sync URLs Panel
+        // 2. Main QR Code + Unwrapped Sync URL & Easy 12-Char Sync Code
         const mainCard = document.createElement('div');
         mainCard.className = 'clm-sync-card';
 
@@ -2140,83 +2446,148 @@
 
         const activeBaseUrl = `${preferDirectIpQr ? syncSnap.ipUrl : syncSnap.baseUrl}/`;
         const activePairUrl = preferDirectIpQr ? syncSnap.ipPairUrl : syncSnap.pairUrl;
+        const activeShortPairUrl = preferDirectIpQr
+          ? syncSnap.ipShortPairUrl
+          : syncSnap.shortPairUrl;
 
-        const codeActions = [];
-        const toggleMaskBtn = document.createElement('button');
-        toggleMaskBtn.type = 'button';
-        toggleMaskBtn.className = 'clm-mini-btn';
-        toggleMaskBtn.textContent = hideSyncCode ? '👁 Show' : 'Hide';
-        toggleMaskBtn.addEventListener('click', () => {
-          hideSyncCode = !hideSyncCode;
-          render();
-        });
-        codeActions.push(toggleMaskBtn);
-        codeActions.push(makeCopyButton('Copy Code', () => syncSnap.accessToken));
-
-        if (typeof onRotateSyncToken === 'function') {
-          const rotBtn = document.createElement('button');
-          rotBtn.type = 'button';
-          rotBtn.className = 'clm-mini-btn';
-          rotBtn.textContent = '↻ Rotate';
-          rotBtn.title = 'Generate a new sync code and sign out existing paired browsers';
-          rotBtn.addEventListener('click', async () => {
-            syncBusy = true;
-            render();
-            try {
-              const next = await onRotateSyncToken();
-              if (next) latestSyncInfo = next;
-            } finally {
-              syncBusy = false;
-              render();
-            }
-          });
-          codeActions.push(rotBtn);
+        // 2a. Full Unwrapped Sync URL
+        const urlSec = document.createElement('div');
+        urlSec.className = 'clm-tx-section';
+        const urlHead = document.createElement('div');
+        urlHead.className = 'clm-tx-head';
+        const urlLbl = document.createElement('span');
+        urlLbl.className = 'clm-tx-title';
+        urlLbl.textContent = '1. Sync Session URL';
+        urlHead.append(urlLbl, makeCopyButton('Copy URL', () => activeBaseUrl));
+        urlSec.append(urlHead, buildTranscribableUrlEl(activeBaseUrl, { large: true }));
+        if (syncSnap.ipUrl && syncSnap.ipUrl !== syncSnap.baseUrl) {
+          const altSub = document.createElement('div');
+          altSub.className = 'clm-sync-field-sub';
+          altSub.textContent = preferDirectIpQr
+            ? `Host URL: ${syncSnap.baseUrl}/`
+            : `Direct 100.x IP URL: ${syncSnap.ipUrl}/`;
+          urlSec.appendChild(altSub);
         }
+        fieldsCol.appendChild(urlSec);
 
-        fieldsCol.appendChild(
-          buildCopyFieldRow({
-            label: 'Sync Access Code (Token)',
-            sub: 'For manual web sign-in or Android app',
-            value: syncSnap.accessToken || 'Loading…',
-            masked: hideSyncCode,
-            actions: codeActions,
-          })
-        );
+        // 2b. Easy 12-Character Sync Code (Unambiguous, no 0/O/1/I/L)
+        if (syncSnap.shortCode) {
+          const shortSec = document.createElement('div');
+          shortSec.className = 'clm-tx-section';
+          const shortHead = document.createElement('div');
+          shortHead.className = 'clm-tx-head';
+          const shortLbl = document.createElement('span');
+          shortLbl.className = 'clm-tx-title';
+          shortLbl.textContent = '2. Easy Sync Code (12 chars — zero 0/O/1/I/L, case & dashes optional)';
 
-        fieldsCol.appendChild(
-          buildCopyFieldRow({
-            label: 'Sync Session URL (Permanent Bookmark)',
-            sub:
-              syncSnap.ipUrl && syncSnap.ipUrl !== syncSnap.baseUrl
-                ? `Also at ${syncSnap.ipUrl}/`
-                : 'Bookmark after first pair',
-            value: activeBaseUrl,
-            actions: [makeCopyButton('Copy URL', () => activeBaseUrl)],
-          })
-        );
+          const shortActs = document.createElement('div');
+          shortActs.className = 'clm-set-controls';
+          shortActs.appendChild(makeCopyButton('Copy Easy Code', () => syncSnap.shortCode));
+          if (typeof onRotateSyncToken === 'function') {
+            const rotBtn = document.createElement('button');
+            rotBtn.type = 'button';
+            rotBtn.className = 'clm-mini-btn';
+            rotBtn.textContent = '↻ Rotate';
+            rotBtn.title = 'Generate a new sync code and sign out existing paired browsers';
+            rotBtn.addEventListener('click', async () => {
+              syncBusy = true;
+              render();
+              try {
+                const next = await onRotateSyncToken();
+                if (next) latestSyncInfo = next;
+              } finally {
+                syncBusy = false;
+                render();
+              }
+            });
+            shortActs.appendChild(rotBtn);
+          }
+          shortHead.append(shortLbl, shortActs);
+          shortSec.append(
+            shortHead,
+            buildTranscriptionBlocks(syncSnap.shortCode, { large: true, showLegend: false })
+          );
 
-        fieldsCol.appendChild(
-          buildCopyFieldRow({
-            label: 'One-Tap Pairing URL (URL + Sync Code)',
-            sub: 'Signs in automatically on first visit',
-            value: activePairUrl,
-            actions: [makeCopyButton('Copy Pair URL', () => activePairUrl)],
-          })
-        );
+          if (activeShortPairUrl) {
+            const spRow = document.createElement('div');
+            spRow.className = 'clm-tx-suburl-row';
+            const spTxt = document.createElement('span');
+            spTxt.className = 'clm-sync-field-sub';
+            spTxt.textContent = 'Short One-Step Pairing URL:';
+            spRow.append(spTxt, makeCopyButton('Copy Short URL', () => activeShortPairUrl));
+            shortSec.append(spRow, buildTranscribableUrlEl(activeShortPairUrl, { large: false }));
+          }
+          fieldsCol.appendChild(shortSec);
+        }
 
         mainCard.append(qrCol, fieldsCol);
         body.appendChild(mainCard);
 
-        // 3. Active CLI Session Deep-Link URL & Session ID / Resume Command
+        // 3. Entire Full Access Token (`clm_...`) in Numbered 4-Character Color-Coded Blocks
+        const fullTokSec = document.createElement('div');
+        fullTokSec.className = 'clm-tx-section';
+        const fullHead = document.createElement('div');
+        fullHead.className = 'clm-tx-head';
+        const fullLbl = document.createElement('span');
+        fullLbl.className = 'clm-tx-title';
+        fullLbl.textContent = syncSnap.accessToken
+          ? `Full Access Token (${syncSnap.accessToken.length} chars — every character shown below)`
+          : 'Full Access Token';
+        const fullActs = document.createElement('div');
+        fullActs.className = 'clm-set-controls';
+        const toggleMaskBtn = document.createElement('button');
+        toggleMaskBtn.type = 'button';
+        toggleMaskBtn.className = 'clm-mini-btn';
+        toggleMaskBtn.textContent = hideSyncCode ? '👁 Reveal All' : 'Hide';
+        toggleMaskBtn.addEventListener('click', () => {
+          hideSyncCode = !hideSyncCode;
+          render();
+        });
+        fullActs.append(
+          toggleMaskBtn,
+          makeCopyButton('Copy Full Token', () => syncSnap.accessToken)
+        );
+        fullHead.append(fullLbl, fullActs);
+        fullTokSec.appendChild(fullHead);
+
+        if (hideSyncCode) {
+          const maskedBox = document.createElement('div');
+          maskedBox.className = 'clm-tx-url';
+          maskedBox.textContent = '•••• •••• •••• •••• (Click "👁 Reveal All" to read every character)';
+          fullTokSec.appendChild(maskedBox);
+        } else {
+          fullTokSec.appendChild(
+            buildTranscriptionBlocks(syncSnap.accessToken, { large: false, showLegend: true })
+          );
+          const fpRow = document.createElement('div');
+          fpRow.className = 'clm-tx-suburl-row';
+          const fpLbl = document.createElement('span');
+          fpLbl.className = 'clm-sync-field-sub';
+          fpLbl.textContent = 'Full One-Tap Pairing URL:';
+          fpRow.append(fpLbl, makeCopyButton('Copy Pair URL', () => activePairUrl));
+          fullTokSec.append(fpRow, buildTranscribableUrlEl(activePairUrl, { large: false }));
+        }
+        body.appendChild(fullTokSec);
+
+        // 4. Active CLI Session Deep-Link URL & Session ID / Resume Command
         const activeSess =
           typeof getActiveSessionInfo === 'function' ? getActiveSessionInfo() : null;
         if (activeSess && activeSess.id) {
           const sessCard = document.createElement('div');
-          sessCard.className = 'clm-set-block';
+          sessCard.className = 'clm-tx-section';
 
           const sessHead = document.createElement('div');
-          sessHead.className = 'clm-set-title';
-          sessHead.textContent = `Active Session Sync — ${activeSess.title || activeSess.id}`;
+          sessHead.className = 'clm-tx-head';
+          const sessTitle = document.createElement('span');
+          sessTitle.className = 'clm-tx-title';
+          sessTitle.textContent = `Active Session Sync — ${activeSess.title || activeSess.id}`;
+          const deepLinkUrl = `${preferDirectIpQr ? syncSnap.ipUrl : syncSnap.baseUrl}/#session=${encodeURIComponent(
+            activeSess.id
+          )}`;
+          sessHead.append(
+            sessTitle,
+            makeCopyButton('Copy Session URL', () => deepLinkUrl)
+          );
           sessCard.appendChild(sessHead);
 
           if (activeSess.cwd) {
@@ -2226,36 +2597,26 @@
             sessCard.appendChild(sessSub);
           }
 
-          const deepLinkUrl = `${preferDirectIpQr ? syncSnap.ipUrl : syncSnap.baseUrl}/#session=${encodeURIComponent(
-            activeSess.id
-          )}`;
-          sessCard.appendChild(
-            buildCopyFieldRow({
-              label: 'Direct Session URL',
-              sub: 'Opens this exact session directly',
-              value: deepLinkUrl,
-              actions: [makeCopyButton('Copy Session URL', () => deepLinkUrl)],
-            })
-          );
+          sessCard.appendChild(buildTranscribableUrlEl(deepLinkUrl, { large: false }));
 
           if (activeSess.sessionId) {
-            sessCard.appendChild(
-              buildCopyFieldRow({
-                label: 'CLI Conversation / Session Code',
-                value: activeSess.sessionId,
-                actions: [makeCopyButton('Copy Session ID', () => activeSess.sessionId)],
-              })
-            );
+            const sidRow = document.createElement('div');
+            sidRow.className = 'clm-tx-suburl-row';
+            const sidLbl = document.createElement('span');
+            sidLbl.className = 'clm-sync-field-sub';
+            sidLbl.textContent = 'CLI Conversation / Session ID:';
+            sidRow.append(sidLbl, makeCopyButton('Copy Session ID', () => activeSess.sessionId));
+            sessCard.append(sidRow, buildTranscribableUrlEl(activeSess.sessionId, { large: false }));
           }
 
           if (activeSess.resumeCommand) {
-            sessCard.appendChild(
-              buildCopyFieldRow({
-                label: 'CLI Terminal Launch / Resume Command',
-                value: activeSess.resumeCommand,
-                actions: [makeCopyButton('Copy Command', () => activeSess.resumeCommand)],
-              })
-            );
+            const cmdRow = document.createElement('div');
+            cmdRow.className = 'clm-tx-suburl-row';
+            const cmdLbl = document.createElement('span');
+            cmdLbl.className = 'clm-sync-field-sub';
+            cmdLbl.textContent = 'CLI Terminal Launch / Resume Command:';
+            cmdRow.append(cmdLbl, makeCopyButton('Copy Command', () => activeSess.resumeCommand));
+            sessCard.append(cmdRow, buildTranscribableUrlEl(activeSess.resumeCommand, { large: false }));
           }
 
           body.appendChild(sessCard);
@@ -2328,6 +2689,9 @@
     sanitizeSettings,
     computeResolvedAppearance,
     applySettingsToDocument,
+    buildTranscriptionBlocks,
+    buildTranscribableUrlEl,
+    openLargeTranscribeOverlay,
     mountSettingsModal,
   };
 });

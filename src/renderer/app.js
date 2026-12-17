@@ -282,10 +282,16 @@
     btnToggleTailscaleSrv: document.getElementById('btnToggleTailscaleSrv'),
     tsErrorBox: document.getElementById('tsErrorBox'),
     tsQrImage: document.getElementById('tsQrImage'),
+    btnOpenDedicatedSyncWin: document.getElementById('btnOpenDedicatedSyncWin'),
     tsBookmarkUrlInput: document.getElementById('tsBookmarkUrlInput'),
+    tsBookmarkUrlReadout: document.getElementById('tsBookmarkUrlReadout'),
     btnCopyBookmarkUrl: document.getElementById('btnCopyBookmarkUrl'),
     tsPairUrlInput: document.getElementById('tsPairUrlInput'),
+    tsPairUrlReadout: document.getElementById('tsPairUrlReadout'),
     btnCopyPairUrl: document.getElementById('btnCopyPairUrl'),
+    tsShortCodeBlocks: document.getElementById('tsShortCodeBlocks'),
+    btnCopyShortSyncCode: document.getElementById('btnCopyShortSyncCode'),
+    tsFullTokenBlocks: document.getElementById('tsFullTokenBlocks'),
     tsTokenInput: document.getElementById('tsTokenInput'),
     btnCopyTsToken: document.getElementById('btnCopyTsToken'),
     btnRotateTsToken: document.getElementById('btnRotateTsToken'),
@@ -4506,6 +4512,25 @@
         if (next) renderTailscaleStatus(next);
       });
     }
+    if (dom.btnOpenDedicatedSyncWin) {
+      dom.btnOpenDedicatedSyncWin.addEventListener('click', () => {
+        if (window.climates && typeof window.climates.openSyncWindow === 'function') {
+          window.climates.openSyncWindow();
+        }
+      });
+    }
+    if (dom.btnCopyShortSyncCode) {
+      dom.btnCopyShortSyncCode.addEventListener('click', () => {
+        const sc = state.remoteStatus && state.remoteStatus.shortCode;
+        if (!sc) return;
+        window.climates.copyText(sc);
+        const prev = dom.btnCopyShortSyncCode.textContent;
+        dom.btnCopyShortSyncCode.textContent = '✓ Copied';
+        setTimeout(() => {
+          dom.btnCopyShortSyncCode.textContent = prev;
+        }, 1100);
+      });
+    }
     if (dom.btnCopyBookmarkUrl) {
       dom.btnCopyBookmarkUrl.addEventListener('click', () => {
         if (!dom.tsBookmarkUrlInput.value) return;
@@ -5041,14 +5066,68 @@
       }
     }
 
-    if (st.baseUrl && dom.tsBookmarkUrlInput) {
-      dom.tsBookmarkUrlInput.value = `${st.baseUrl}/`;
+    if (st.baseUrl) {
+      const fullBase = `${st.baseUrl}/`;
+      if (dom.tsBookmarkUrlInput) dom.tsBookmarkUrlInput.value = fullBase;
+      if (dom.tsBookmarkUrlReadout) {
+        dom.tsBookmarkUrlReadout.innerHTML = '';
+        if (window.ClimatesSettings && window.ClimatesSettings.buildTranscribableUrlEl) {
+          dom.tsBookmarkUrlReadout.replaceWith(
+            Object.assign(
+              window.ClimatesSettings.buildTranscribableUrlEl(fullBase, { large: true }),
+              { id: 'tsBookmarkUrlReadout' }
+            )
+          );
+          dom.tsBookmarkUrlReadout = document.getElementById('tsBookmarkUrlReadout');
+        } else {
+          dom.tsBookmarkUrlReadout.textContent = fullBase;
+        }
+      }
     }
-    if (st.pairUrl && dom.tsPairUrlInput) {
-      dom.tsPairUrlInput.value = st.pairUrl;
+    if (st.shortCode && dom.tsShortCodeBlocks) {
+      dom.tsShortCodeBlocks.innerHTML = '';
+      if (window.ClimatesSettings && window.ClimatesSettings.buildTranscriptionBlocks) {
+        dom.tsShortCodeBlocks.appendChild(
+          window.ClimatesSettings.buildTranscriptionBlocks(st.shortCode, {
+            large: true,
+            showLegend: false,
+          })
+        );
+      } else {
+        dom.tsShortCodeBlocks.textContent = st.shortCode;
+      }
     }
-    if (st.accessToken && dom.tsTokenInput) {
-      dom.tsTokenInput.value = st.accessToken;
+    if (st.pairUrl) {
+      if (dom.tsPairUrlInput) dom.tsPairUrlInput.value = st.pairUrl;
+      if (dom.tsPairUrlReadout) {
+        if (window.ClimatesSettings && window.ClimatesSettings.buildTranscribableUrlEl) {
+          dom.tsPairUrlReadout.replaceWith(
+            Object.assign(
+              window.ClimatesSettings.buildTranscribableUrlEl(st.pairUrl, { large: false }),
+              { id: 'tsPairUrlReadout' }
+            )
+          );
+          dom.tsPairUrlReadout = document.getElementById('tsPairUrlReadout');
+        } else {
+          dom.tsPairUrlReadout.textContent = st.pairUrl;
+        }
+      }
+    }
+    if (st.accessToken) {
+      if (dom.tsTokenInput) dom.tsTokenInput.value = st.accessToken;
+      if (dom.tsFullTokenBlocks) {
+        dom.tsFullTokenBlocks.innerHTML = '';
+        if (window.ClimatesSettings && window.ClimatesSettings.buildTranscriptionBlocks) {
+          dom.tsFullTokenBlocks.appendChild(
+            window.ClimatesSettings.buildTranscriptionBlocks(st.accessToken, {
+              large: false,
+              showLegend: true,
+            })
+          );
+        } else {
+          dom.tsFullTokenBlocks.textContent = st.accessToken;
+        }
+      }
     }
     if (st.qrSvg && dom.tsQrImage) {
       dom.tsQrImage.src = `data:image/svg+xml;base64,${window.btoa(st.qrSvg)}`;
@@ -5127,6 +5206,11 @@
           const st = await window.climates.rotateRemoteToken();
           if (st) renderTailscaleStatus(st);
           return st;
+        },
+        onOpenDedicatedSyncWindow: () => {
+          if (window.climates && typeof window.climates.openSyncWindow === 'function') {
+            window.climates.openSyncWindow();
+          }
         },
         onCopyText: (txt) => window.climates.copyText(txt),
         getActiveSessionInfo: () => {

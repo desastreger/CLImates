@@ -97,6 +97,8 @@ if (IS_SMOKE_TEST) {
 const OSC_SECRET = crypto.randomBytes(16).toString('hex');
 const RENDERER_INDEX_PATH = path.join(__dirname, 'renderer', 'index.html');
 const TRUSTED_RENDERER_URL = pathToFileURL(RENDERER_INDEX_PATH).href;
+const SYNC_WINDOW_INDEX_PATH = path.join(__dirname, 'renderer', 'sync-window.html');
+const TRUSTED_SYNC_WINDOW_URL = pathToFileURL(SYNC_WINDOW_INDEX_PATH).href;
 
 const CONFIG_DIR =
   process.env.CLIMATES_CONFIG_DIR || path.join(os.homedir(), '.config', 'climates');
@@ -181,6 +183,7 @@ const DEFAULT_PRESETS = [
 ];
 
 let mainWindow = null;
+let syncPopupWindow = null;
 let tray = null;
 let ptyWorker = null;
 let x11Bridge = null;
@@ -448,6 +451,13 @@ async function refreshSystemTheme({ forceProbe = false } = {}) {
 function sendToRenderer(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
+  }
+  if (
+    syncPopupWindow &&
+    !syncPopupWindow.isDestroyed() &&
+    (channel === 'remote:state' || channel === 'theme:updated')
+  ) {
+    syncPopupWindow.webContents.send(channel, payload);
   }
 }
 
@@ -777,6 +787,10 @@ function refreshTrayMenu() {
       click: async (item) => {
         await setRemoteServerEnabled(item.checked, workspaceConfig.remotePort);
       },
+    },
+    {
+      label: '🗗 Open Sync Code & URL Window…',
+      click: () => openOrFocusSyncPopupWindow(),
     },
     { type: 'separator' },
     {
@@ -1585,12 +1599,125 @@ function sendX11BridgeMessage(payload) {
 // ================= IPC SECURITY & HANDLERS =================
 
 function isTrustedIpcEvent(event) {
-  if (!event || !mainWindow || mainWindow.isDestroyed()) return false;
-  if (event.sender !== mainWindow.webContents) return false;
+  if (!event) return false;
   const frame = event.senderFrame;
-  if (!frame || frame !== mainWindow.webContents.mainFrame) return false;
+  if (!frame) return false;
   const cleanUrl = (frame.url || '').split('?')[0].split('#')[0];
-  return cleanUrl === TRUSTED_RENDERER_URL;
+  if (
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    event.sender === mainWindow.webContents &&
+    frame === mainWindow.webContents.mainFrame &&
+    cleanUrl === TRUSTED_RENDERER_URL
+  ) {
+    return true;
+  }
+  if (
+    syncPopupWindow &&
+    !syncPopupWindow.isDestroyed() &&
+    event.sender === syncPopupWindow.webContents &&
+    frame === syncPopupWindow.webContents.mainFrame &&
+    cleanUrl === TRUSTED_SYNC_WINDOW_URL
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function getActiveFocusedSessionSnapshot() {
+  let id = focusedTerminalId;
+  if (!id || (!terminals.has(id) && !externalTerminals.has(id))) {
+    const firstExt = externalTerminals.keys().next();
+    const firstNat = terminals.keys().next();
+    id = !firstExt.done ? firstExt.value : !firstNat.done ? firstNat.value : null;
+  }
+  if (!id) return null;
+  if (terminals.has(id)) {
+    const entry = terminals.get(id);
+    const s = entry.tracker.getSummary();
+    return {
+      id: entry.id,
+      title: entry.customTitle || entry.title || path.basename(s.cwd || '') || entry.id,
+      cwd: s.cwd || '',
+      cliBrand: s.cliBrand || '',
+      fgCommand: s.fgCommand || '',
+      sessionId: s.sessionId || '',
+      resumeCommand: s.resumeCommand || '',
+    };
+  }
+  const ext = externalTerminals.get(id);
+  if (ext && ext.summary) {
+    const enriched = enrichExternalForRemote(ext.summary);
+    return {
+      id: ext.id,
+      title:
+        enriched.customTitle ||
+        path.basename(ext.summary.cwd || '') ||
+        ext.summary.fgCommand ||
+        ext.id,
+      cwd: ext.summary.cwd || '',
+      cliBrand: ext.summary.cliBrand || '',
+      fgCommand: ext.summary.fgCommand || '',
+      sessionId: ext.summary.sessionId || '',
+      resumeCommand: ext.summary.resumeCommand || '',
+    };
+  }
+  return null;
+}
+
+function openOrFocusSyncPopupWindow() {
+  if (syncPopupWindow && !syncPopupWindow.isDestroyed()) {
+    if (syncPopupWindow.isMinimized()) syncPopupWindow.restore();
+    syncPopupWindow.show();
+    syncPopupWindow.focus();
+    return { ok: true, pinned: syncPopupWindow.isAlwaysOnTop() };
+  }
+
+  const initialBg =
+    (currentThemeState && currentThemeState.bgApp) ||
+    (nativeTheme.shouldUseDarkColors ? '#14171f' : '#f4f6f9');
+
+  syncPopupWindow = new BrowserWindow({
+    width: 840,
+    height: 700,
+    minWidth: 500,
+    minHeight: 440,
+    center: true,
+    frame: true,
+    autoHideMenuBar: true,
+    backgroundColor: initialBg,
+    title: 'CLImates — Sync Session Readout (URL & Code)',
+    icon: createAppIcon(false, 64),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      spellcheck: false,
+    },
+  });
+
+  syncPopupWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const clean = (targetUrl || '').split('?')[0].split('#')[0];
+    if (clean !== TRUSTED_SYNC_WINDOW_URL) {
+      event.preventDefault();
+    }
+  });
+  syncPopupWindow.webContents.on('will-redirect', (event, targetUrl) => {
+    const clean = (targetUrl || '').split('?')[0].split('#')[0];
+    if (clean !== TRUSTED_SYNC_WINDOW_URL) {
+      event.preventDefault();
+    }
+  });
+  syncPopupWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  syncPopupWindow.on('closed', () => {
+    syncPopupWindow = null;
+  });
+
+  syncPopupWindow.loadFile(SYNC_WINDOW_INDEX_PATH);
+  return { ok: true, pinned: false };
 }
 
 function handleTrusted(channel, handler) {
@@ -2262,7 +2389,23 @@ function registerIpcHandlers() {
     if (!srv.running) {
       await srv.refreshTailscaleBinding();
     }
-    return srv.getServerStatus({ includeSecrets: true });
+    return {
+      ...srv.getServerStatus({ includeSecrets: true }),
+      activeSession: getActiveFocusedSessionSnapshot(),
+    };
+  });
+
+  handleTrusted('remote:open-sync-window', () => {
+    return openOrFocusSyncPopupWindow();
+  });
+
+  handleTrusted('remote:set-sync-window-pin', (_event, pinned) => {
+    if (!syncPopupWindow || syncPopupWindow.isDestroyed()) {
+      return { ok: false, pinned: false };
+    }
+    const nextPin = Boolean(pinned);
+    syncPopupWindow.setAlwaysOnTop(nextPin);
+    return { ok: true, pinned: syncPopupWindow.isAlwaysOnTop() };
   });
 
   handleTrusted('remote:set-enabled', async (_event, { enabled, port } = {}) => {
@@ -3292,6 +3435,10 @@ function createMainWindow() {
 
   mainWindow.on('close', () => {
     clearX11StrutSync();
+    if (syncPopupWindow && !syncPopupWindow.isDestroyed()) {
+      syncPopupWindow.destroy();
+      syncPopupWindow = null;
+    }
   });
 
   mainWindow.on('closed', () => {

@@ -922,6 +922,8 @@ async function startHeadlessDaemon(rawArgv = process.argv.slice(2)) {
       console.log(`  Local Loopback : ${status.localUrl}`);
       console.log('  [!] Tailscale interface not detected yet — watching for tailscale0...');
     }
+    console.log(`  Easy Sync Code : ${status.shortCode}`);
+    console.log(`  Short Pair URL : ${status.shortPairUrl}`);
     console.log(`  Pairing Link   : ${status.pairUrl}`);
     console.log(`  Access Token   : ${status.accessToken}`);
     console.log('============================================================');

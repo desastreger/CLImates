@@ -96,6 +96,7 @@
     authHostLabel: document.getElementById('authHostLabel'),
     authForm: document.getElementById('authForm'),
     authTokenInput: document.getElementById('authTokenInput'),
+    btnToggleAuthMask: document.getElementById('btnToggleAuthMask'),
     authErrorMsg: document.getElementById('authErrorMsg'),
 
     remoteApp: document.getElementById('remoteApp'),
@@ -2033,6 +2034,15 @@
       } catch {
         // ignore older browsers
       }
+    }
+
+    if (dom.btnToggleAuthMask && dom.authTokenInput) {
+      dom.btnToggleAuthMask.addEventListener('click', () => {
+        const nextHidden = dom.authTokenInput.type !== 'password';
+        dom.authTokenInput.type = nextHidden ? 'password' : 'text';
+        dom.btnToggleAuthMask.textContent = nextHidden ? '👁 Show' : 'Hide';
+        dom.authTokenInput.focus();
+      });
     }
 
     dom.authForm.addEventListener('submit', async (e) => {

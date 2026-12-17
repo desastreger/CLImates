@@ -178,14 +178,30 @@ textarea {
   gap: 12px;
 }
 
+.auth-token-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
 .auth-form input {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   padding: 11px 12px;
   background: var(--bg-input);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 0.92rem;
+  font-size: 0.98rem;
+  letter-spacing: 0.04em;
+}
+
+.auth-mask-btn {
+  flex-shrink: 0;
+  padding: 0 11px;
+  font-size: 0.8rem;
+  font-weight: 700;
 }
 
 .auth-form input:focus {

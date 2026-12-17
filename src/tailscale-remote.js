@@ -223,8 +223,55 @@ function parseCookies(cookieHeader) {
   return out;
 }
 
+const UNAMBIGUOUS_PAIR_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; // 31 chars: zero 0/O/1/I/L
+
 function generateRandomToken(prefix = 'clm_') {
   return `${prefix}${crypto.randomBytes(32).toString('base64url')}`;
+}
+
+/**
+ * Derive a deterministic, high-entropy 12-character human-transcribable Sync Code (`XXXX-XXXX-XXXX`)
+ * from `accessToken` using only unambiguous characters (no `0`, `O`, `1`, `I`, `L`).
+ * Rotates automatically whenever `accessToken` rotates.
+ */
+function deriveShortPairingCode(accessToken) {
+  const tok = String(accessToken || '').trim();
+  if (!tok) return '';
+  const chars = [];
+  const limit = Math.floor(256 / UNAMBIGUOUS_PAIR_ALPHABET.length) * UNAMBIGUOUS_PAIR_ALPHABET.length; // 248
+  let round = 0;
+  while (chars.length < 12 && round < 8) {
+    const digest = crypto
+      .createHmac('sha256', tok)
+      .update(`climates-short-pair-v1:${round}`)
+      .digest();
+    for (let i = 0; i < digest.length && chars.length < 12; i++) {
+      const b = digest[i];
+      if (b < limit) {
+        chars.push(UNAMBIGUOUS_PAIR_ALPHABET[b % UNAMBIGUOUS_PAIR_ALPHABET.length]);
+      }
+    }
+    round += 1;
+  }
+  const raw = chars.join('');
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+
+function matchesAccessTokenOrShortCode(candidate, accessToken) {
+  if (typeof candidate !== 'string' || typeof accessToken !== 'string' || !accessToken) {
+    return false;
+  }
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  if (safeConstantTimeEqual(trimmed, accessToken)) {
+    return true;
+  }
+  const expectedShortRaw = deriveShortPairingCode(accessToken).replace(/-/g, '');
+  const normalizedCandidate = trimmed.toUpperCase().replace(/[\s_-]+/g, '');
+  if (expectedShortRaw.length === 12 && normalizedCandidate.length === 12) {
+    return safeConstantTimeEqual(normalizedCandidate, expectedShortRaw);
+  }
+  return false;
 }
 
 class TailscaleRemoteServer {
@@ -386,8 +433,11 @@ class TailscaleRemoteServer {
     const baseUrl = `http://${primaryHost}:${this.port}`;
     const ipUrl = preferTsAddress ? `http://${tsIp}:${this.port}` : `http://127.0.0.1:${this.port}`;
     const localUrl = `http://127.0.0.1:${this.port}`;
+    const shortCode = deriveShortPairingCode(this.accessToken);
     const pairUrl = `${baseUrl}/pair?token=${encodeURIComponent(this.accessToken)}`;
     const ipPairUrl = `${ipUrl}/pair?token=${encodeURIComponent(this.accessToken)}`;
+    const shortPairUrl = `${baseUrl}/pair?code=${encodeURIComponent(shortCode)}`;
+    const ipShortPairUrl = `${ipUrl}/pair?code=${encodeURIComponent(shortCode)}`;
 
     const status = {
       running: this.running,
@@ -405,8 +455,11 @@ class TailscaleRemoteServer {
 
     if (includeSecrets) {
       status.accessToken = this.accessToken;
+      status.shortCode = shortCode;
       status.pairUrl = pairUrl;
       status.ipPairUrl = ipPairUrl;
+      status.shortPairUrl = shortPairUrl;
+      status.ipShortPairUrl = ipShortPairUrl;
       try {
         status.qrSvg = renderQrSvg(pairUrl, { margin: 2 });
       } catch {
@@ -684,7 +737,7 @@ class TailscaleRemoteServer {
     const authHeader = req.headers.authorization;
     if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
       const bearer = authHeader.slice(7).trim();
-      if (safeConstantTimeEqual(bearer, this.accessToken)) {
+      if (matchesAccessTokenOrShortCode(bearer, this.accessToken)) {
         return { ok: true, method: 'bearer' };
       }
       const sess = this.sessions.get(bearer);
@@ -787,16 +840,20 @@ class TailscaleRemoteServer {
     const pathname = reqUrl.pathname;
     const method = (req.method || 'GET').toUpperCase();
 
-    // 1. One-click / QR Code Pairing Endpoint: GET /pair?token=... (or /?pair=...)
+    // 1. One-click / QR Code Pairing Endpoint: GET /pair?token=... or /pair?code=... (or /?pair=...)
     const pairTokenParam =
-      pathname === '/pair' ? reqUrl.searchParams.get('token') : pathname === '/' ? reqUrl.searchParams.get('pair') : null;
+      pathname === '/pair'
+        ? reqUrl.searchParams.get('token') || reqUrl.searchParams.get('code')
+        : pathname === '/'
+          ? reqUrl.searchParams.get('pair') || reqUrl.searchParams.get('code')
+          : null;
 
     if (method === 'GET' && pairTokenParam) {
       if (this._isRateLimited(clientIp)) {
         this._sendJson(res, 429, { error: 'Too many failed authentication attempts. Try again in 1 minute.' });
         return;
       }
-      if (!safeConstantTimeEqual(pairTokenParam.trim(), this.accessToken)) {
+      if (!matchesAccessTokenOrShortCode(pairTokenParam, this.accessToken)) {
         this._recordAuthFailure(clientIp);
         this._setSecurityHeaders(res);
         res.statusCode = 302;
@@ -857,7 +914,7 @@ class TailscaleRemoteServer {
         return;
       }
       const candidate = typeof body.token === 'string' ? body.token.trim() : '';
-      if (!safeConstantTimeEqual(candidate, this.accessToken)) {
+      if (!matchesAccessTokenOrShortCode(candidate, this.accessToken)) {
         this._recordAuthFailure(clientIp);
         this._sendJson(res, 401, { error: 'Invalid access token' });
         return;
@@ -1666,4 +1723,6 @@ module.exports = {
   isAllowedClientIp,
   isTailscaleIpv4,
   safeConstantTimeEqual,
+  deriveShortPairingCode,
+  matchesAccessTokenOrShortCode,
 };

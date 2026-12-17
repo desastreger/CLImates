@@ -73,6 +73,8 @@ contextBridge.exposeInMainWorld('climates', {
   setRemoteEnabled: (opts) => ipcRenderer.invoke('remote:set-enabled', opts),
   rotateRemoteToken: () => ipcRenderer.invoke('remote:rotate-token'),
   refreshRemoteTailscale: () => ipcRenderer.invoke('remote:refresh-tailscale'),
+  openSyncWindow: () => ipcRenderer.invoke('remote:open-sync-window'),
+  setSyncWindowPin: (pinned) => ipcRenderer.invoke('remote:set-sync-window-pin', Boolean(pinned)),
   onRemoteState: (cb) => subscribe('remote:state', cb),
   onRemoteCreated: (cb) => subscribe('terminals:remote-created', cb),
   onRemoteMeta: (cb) => subscribe('terminals:remote-meta', cb),

@@ -623,8 +623,11 @@
   <div id="tailscaleModalOverlay" class="modal-overlay hidden">
     <div class="dialog-modal ts-modal">
       <div class="dialog-header">
-        <h3>📡 Tailscale Remote Add-on</h3>
-        <button id="btnCloseTailscaleModal" class="btn-icon-xs" type="button">✕</button>
+        <h3>📡 Tailscale Sync &amp; Pairing</h3>
+        <div class="ts-header-actions">
+          <button id="btnOpenDedicatedSyncWin" class="btn-primary-sm" type="button" title="Open a dedicated standalone window to easily read &amp; transcribe the full URL and Sync Code">🗗 Dedicated Sync Window</button>
+          <button id="btnCloseTailscaleModal" class="btn-icon-xs" type="button">✕</button>
+        </div>
       </div>
       <div class="dialog-body ts-modal-body">
         <div class="ts-control-row">
@@ -650,28 +653,44 @@
             <span class="ts-qr-caption">Scan on phone (Tailscale active)</span>
           </div>
           <div class="ts-links-col">
-            <label class="form-field">
-              <span>Bookmark URL (Permanent — always the same after first pair)</span>
-              <div class="input-with-btn">
-                <input id="tsBookmarkUrlInput" type="text" readonly />
-                <button id="btnCopyBookmarkUrl" class="toolbar-btn" type="button">Copy</button>
+            <div class="clm-tx-section">
+              <div class="clm-tx-head">
+                <span class="clm-tx-title">1. Sync Session URL (Bookmark)</span>
+                <button id="btnCopyBookmarkUrl" class="toolbar-btn" type="button">Copy URL</button>
               </div>
-            </label>
-            <label class="form-field">
-              <span>First-Time Pairing URL (or scan QR once)</span>
-              <div class="input-with-btn">
-                <input id="tsPairUrlInput" type="text" readonly />
-                <button id="btnCopyPairUrl" class="toolbar-btn" type="button">Copy URL</button>
+              <div id="tsBookmarkUrlReadout" class="clm-tx-url is-large"></div>
+              <input id="tsBookmarkUrlInput" type="hidden" />
+            </div>
+
+            <div class="clm-tx-section">
+              <div class="clm-tx-head">
+                <span class="clm-tx-title">2. Easy Sync Code (12 chars — zero 0/O/1/I/L, case &amp; dashes optional)</span>
+                <div class="clm-set-controls">
+                  <button id="btnCopyShortSyncCode" class="toolbar-btn" type="button">Copy Easy Code</button>
+                  <button id="btnRotateTsToken" class="toolbar-btn" type="button" title="Generate new code &amp; token">↻ Rotate</button>
+                </div>
               </div>
-            </label>
-            <label class="form-field">
-              <span>Access Token (for manual login or Android APK)</span>
-              <div class="input-with-btn">
-                <input id="tsTokenInput" type="password" readonly />
-                <button id="btnCopyTsToken" class="toolbar-btn" type="button">Copy</button>
-                <button id="btnRotateTsToken" class="toolbar-btn" type="button" title="Generate new token and disconnect active remote sessions">↻ Rotate</button>
+              <div id="tsShortCodeBlocks"></div>
+            </div>
+
+            <div class="clm-tx-section">
+              <div class="clm-tx-head">
+                <span class="clm-tx-title">Full Access Token (every character grouped for transcription)</span>
+                <button id="btnCopyTsToken" class="toolbar-btn" type="button">Copy Full Token</button>
               </div>
-            </label>
+              <div id="tsFullTokenBlocks"></div>
+              <input id="tsTokenInput" type="hidden" />
+            </div>
+
+            <div class="clm-tx-section">
+              <div class="clm-tx-head">
+                <span class="clm-tx-title">One-Tap Pairing URL</span>
+                <button id="btnCopyPairUrl" class="toolbar-btn" type="button">Copy Pair URL</button>
+              </div>
+              <div id="tsPairUrlReadout" class="clm-tx-url"></div>
+              <input id="tsPairUrlInput" type="hidden" />
+            </div>
+
             <div class="ts-headless-hint">
               Headless CLI mode (no desktop GUI needed): <code>npm run remote</code> or <code>climates --remote-only</code>
             </div>

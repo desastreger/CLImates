@@ -1,5 +1,7 @@
 'use strict';
 
+const { inspectTrackedOsProcesses } = require('./fleet-inspector');
+
 const OSC_CLIMATES_RE = /\x1b\]777;climates;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 const OSC_TITLE_RE = /\x1b\]([02]);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 
@@ -614,6 +616,28 @@ class TerminalStatusTracker {
       feedTotalCount: ci ? ci.feedTotalCount || (Array.isArray(ci.feed) ? ci.feed.length : 0) : 0,
       hasOlderHistory: Boolean(ci && ci.hasOlderHistory),
       artifacts: ci && Array.isArray(ci.artifacts) ? ci.artifacts : [],
+      fleet:
+        (ci && ci.fleet) ||
+        (this.proc.shellPid
+          ? (() => {
+              const osProcs = inspectTrackedOsProcesses({ shellPid: this.proc.shellPid });
+              return {
+                subagents: [],
+                swarmTitle: '',
+                leadChecklist: null,
+                trackedTasks: [],
+                osProcesses: osProcs,
+                listeningPorts: osProcs.flatMap((p) => p.ports || []),
+                counts: {
+                  subagentsTotal: 0,
+                  subagentsActive: 0,
+                  tasksRunning: 0,
+                  osProcesses: osProcs.length,
+                  totalActiveWork: osProcs.length,
+                },
+              };
+            })()
+          : null),
       lastExitCode: this.lastExitCode,
       lastOutputAt: this.lastOutputAt,
     };

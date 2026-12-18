@@ -66,6 +66,7 @@
           </div>
         </div>
         <div class="roster-header-actions">
+          <button id="btnRosterFleet" class="icon-btn" type="button" title="Agent Fleet, Tracked Processes &amp; Conversation Reader">🤖</button>
           <button id="btnThemeToggle" class="icon-btn" type="button" title="Toggle Dark / Light theme">◐</button>
           <button id="btnSettingsModal" class="icon-btn" type="button" title="Settings, Color Schemes &amp; Accessibility (Ctrl+,)">⚙</button>
           <button id="btnOpenNewModal" class="btn-primary-sm" type="button" title="Launch new CLI or shell">+ New</button>
@@ -168,6 +169,12 @@
                 <button id="tabViewTerm" class="view-tab" data-view="term" type="button">📺 Terminal</button>
               </div>
 
+              <button id="btnRemoteFleet" class="fleet-toggle-btn" type="button" title="Toggle Agent Fleet, Tracked Processes &amp; Conversation Reader">
+                <span>🤖</span>
+                <span class="fleet-btn-lbl">Fleet</span>
+                <span id="remoteFleetBadge" class="tab-badge hidden">0</span>
+              </button>
+
               <div class="menu-anchor">
                 <button id="btnSessionMenu" class="icon-btn" type="button" title="Session options">⋯</button>
                 <div id="sessionDropdown" class="dropdown-menu hidden">
@@ -175,6 +182,8 @@
                   <button id="menuNewShellSameFolder" class="dropdown-item" type="button">🐚 New Shell in Same Folder</button>
                   <div class="dropdown-sep"></div>
                   <button id="menuRename" class="dropdown-item" type="button">✎ Rename Session</button>
+                  <button id="menuPeekConversation" class="dropdown-item" type="button">👁 Peek Conversation Reader…</button>
+                  <button id="menuFleetPane" class="dropdown-item" type="button">🤖 Agent Fleet &amp; Processes</button>
                   <button id="menuSettings" class="dropdown-item" type="button">⚙ Settings &amp; Accessibility</button>
                   <button id="menuFitPty" class="dropdown-item" type="button">⇄ Fit PTY to My Screen: ON</button>
                   <button id="menuCtrlC" class="dropdown-item" type="button">⏹ Send Ctrl+C (SIGINT)</button>
@@ -269,6 +278,14 @@
         </section>
       </div>
     </main>
+
+    <!-- Right-Side Agent Fleet, Tracked Processes & Conversation Reader -->
+    <div id="remoteFleetBackdrop" class="remote-fleet-backdrop hidden"></div>
+    <aside
+      id="remoteFleetPane"
+      class="remote-fleet-pane hidden"
+      aria-label="Agent Fleet, Tracked Processes &amp; Conversation Reader"
+    ></aside>
   </div>
 
   <!-- New Session Launcher Modal -->
@@ -310,6 +327,7 @@
   <script src="/rich-transcript.js"></script>
   <script src="/cli-commands.js"></script>
   <script src="/app-settings.js"></script>
+  <script src="/fleet-pane.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -9,7 +9,7 @@ const {
   inspectProcessFromGraph,
   SHELL_BINARIES,
 } = require('./proc-inspector');
-const { inspectMainCliForShell } = require('./cli-intelligence');
+const { inspectMainCliForShell, inspectSessionFleet } = require('./cli-intelligence');
 const {
   computeAdaptiveTileBoxes,
   scanDarwinProcessTree,
@@ -534,6 +534,9 @@ function buildExternalTerminalRecord({
     feedTotalCount: cliInfo ? cliInfo.feedTotalCount || feed.length : 0,
     hasOlderHistory: Boolean(cliInfo && cliInfo.hasOlderHistory),
     artifacts: cliInfo && Array.isArray(cliInfo.artifacts) ? cliInfo.artifacts : [],
+    fleet:
+      (cliInfo && cliInfo.fleet) ||
+      inspectSessionFleet({ shellPid, cwd: effectiveCwd }),
     isMidTurn,
     lastOutputAt: ptsMtimeMs || now,
   };
@@ -796,6 +799,21 @@ async function pollExternalTerminals({ excludePids = [], focusedExtId = null } =
       lastLine = lastLine ? `${lastLine}  [+bg: ${uniqBg}]` : `Background: ${uniqBg}`;
     }
 
+    const resolvedFleet =
+      (cliInfo && cliInfo.fleet) ||
+      inspectSessionFleet({
+        shellPid: shellProc.pid,
+        cwd: effectiveCwd,
+        procs,
+        childrenMap,
+      });
+    const autoLocalUrl =
+      resolvedFleet &&
+      Array.isArray(resolvedFleet.listeningPorts) &&
+      resolvedFleet.listeningPorts.length > 0
+        ? `http://127.0.0.1:${resolvedFleet.listeningPorts[0]}`
+        : '';
+
     results.push({
       id: extId,
       isExternal: true,
@@ -838,13 +856,14 @@ async function pollExternalTerminals({ excludePids = [], focusedExtId = null } =
       isAtShellPrompt: Boolean(snap.isAtShellPrompt && !cliInfo),
       category: cliInfo ? 'ai' : snap.category,
       roleOverride: '',
-      localUrl: '',
+      localUrl: autoLocalUrl,
       lastLine,
       lastUserPrompt,
       feed,
       feedTotalCount: cliInfo ? cliInfo.feedTotalCount || feed.length : 0,
       hasOlderHistory: Boolean(cliInfo && cliInfo.hasOlderHistory),
       artifacts: cliInfo && Array.isArray(cliInfo.artifacts) ? cliInfo.artifacts : [],
+      fleet: resolvedFleet,
       isMidTurn,
       lastOutputAt: ptsMtimeMs || now,
     });

@@ -12,6 +12,9 @@ const {
   readFullSessionTranscript,
   resolveAuthorizedSessionFile,
   stageSessionAttachment,
+  readFleetItemDetail,
+  listConversationsCatalog,
+  readConversationForReader,
 } = require('./cli-intelligence');
 const {
   listCliModels,
@@ -48,6 +51,7 @@ const STATIC_ASSETS = new Map([
   ['/rich-transcript.js', { file: path.join(__dirname, 'renderer', 'rich-transcript.js'), type: 'application/javascript; charset=utf-8' }],
   ['/cli-commands.js', { file: path.join(__dirname, 'renderer', 'cli-commands.js'), type: 'application/javascript; charset=utf-8' }],
   ['/app-settings.js', { file: path.join(__dirname, 'renderer', 'app-settings.js'), type: 'application/javascript; charset=utf-8' }],
+  ['/fleet-pane.js', { file: path.join(__dirname, 'renderer', 'fleet-pane.js'), type: 'application/javascript; charset=utf-8' }],
   ['/app.js', { file: path.join(STATIC_WEB_DIR, 'app.js'), type: 'application/javascript; charset=utf-8' }],
   ['/manifest.webmanifest', { file: path.join(STATIC_WEB_DIR, 'manifest.webmanifest'), type: 'application/manifest+json; charset=utf-8' }],
   ['/icon.svg', { file: path.join(ASSETS_DIR, 'icon.svg'), type: 'image/svg+xml' }],
@@ -1086,6 +1090,113 @@ class TailscaleRemoteServer {
         ok: true,
         sync: refreshed,
       });
+      return;
+    }
+
+    if (pathname === '/api/v1/conversations' && method === 'GET') {
+      const rawLimit = reqUrl ? Number(reqUrl.searchParams.get('limit')) : 90;
+      const limit = Math.max(10, Math.min(180, rawLimit || 90));
+      const conversations = listConversationsCatalog({
+        homeDir: this.host.homeDir || os.homedir(),
+        limit,
+      });
+      this._sendJson(res, 200, { ok: true, conversations });
+      return;
+    }
+
+    if (pathname === '/api/v1/conversations/read' && method === 'GET') {
+      const cliBrand = reqUrl ? reqUrl.searchParams.get('brand') || 'antigravity' : 'antigravity';
+      const conversationId = reqUrl ? reqUrl.searchParams.get('id') || '' : '';
+      const parentSessionId = reqUrl ? reqUrl.searchParams.get('parent') || '' : '';
+      const cwd = reqUrl ? reqUrl.searchParams.get('cwd') || '' : '';
+      const payload = readConversationForReader({
+        cliBrand,
+        conversationId,
+        parentSessionId,
+        cwd,
+        homeDir: this.host.homeDir || os.homedir(),
+      });
+      this._sendJson(res, payload && payload.ok ? 200 : (payload && payload.status) || 404, payload);
+      return;
+    }
+
+    if (pathname === '/api/v1/conversations/media' && (method === 'GET' || method === 'HEAD')) {
+      const cliBrand = reqUrl ? reqUrl.searchParams.get('brand') || 'antigravity' : 'antigravity';
+      const conversationId = reqUrl ? reqUrl.searchParams.get('id') || '' : '';
+      const parentSessionId = reqUrl ? reqUrl.searchParams.get('parent') || '' : '';
+      const cwd = reqUrl ? reqUrl.searchParams.get('cwd') || '' : '';
+      const requestedPath = reqUrl ? reqUrl.searchParams.get('path') || '' : '';
+      const mode = reqUrl ? reqUrl.searchParams.get('mode') || 'artifact' : 'artifact';
+
+      const reader = readConversationForReader({
+        cliBrand,
+        conversationId,
+        parentSessionId,
+        cwd,
+        homeDir: this.host.homeDir || os.homedir(),
+      });
+      if (!reader || !reader.ok || !reader.virtualSummary) {
+        this._sendJson(res, 404, { ok: false, error: 'Conversation not found' });
+        return;
+      }
+      const resolved = resolveAuthorizedSessionFile(reader.virtualSummary, requestedPath);
+      if (!resolved.ok) {
+        this._sendJson(res, resolved.status || 403, { error: resolved.error || 'Forbidden' });
+        return;
+      }
+      if (mode === 'asset') {
+        this._serveAuthorizedAsset(res, resolved, method === 'HEAD');
+        return;
+      }
+      const assetUrl = `/api/v1/conversations/media?mode=asset&brand=${encodeURIComponent(
+        cliBrand
+      )}&id=${encodeURIComponent(conversationId)}&parent=${encodeURIComponent(
+        parentSessionId
+      )}&path=${encodeURIComponent(resolved.realPath)}`;
+      if (resolved.kind === 'image' || resolved.kind === 'pdf') {
+        this._sendJson(res, 200, {
+          ok: true,
+          name: resolved.name,
+          path: resolved.realPath,
+          kind: resolved.kind,
+          mimeType: resolved.mimeType,
+          size: resolved.size,
+          mtimeMs: resolved.mtimeMs,
+          assetUrl,
+        });
+        return;
+      }
+      this._sendJson(res, 200, {
+        ok: true,
+        name: resolved.name,
+        path: resolved.realPath,
+        kind: resolved.kind,
+        mimeType: resolved.mimeType,
+        size: resolved.size,
+        mtimeMs: resolved.mtimeMs,
+        content: fs.readFileSync(resolved.realPath, 'utf8'),
+      });
+      return;
+    }
+
+    const fleetItemMatch = pathname.match(
+      /^\/api\/v1\/sessions\/([A-Za-z0-9_-]{2,96})\/fleet-item$/
+    );
+    if (fleetItemMatch && method === 'GET') {
+      const id = fleetItemMatch[1];
+      const summary = this._findSessionSummary(id);
+      if (!summary) {
+        this._sendJson(res, 404, { ok: false, error: 'Session not found' });
+        return;
+      }
+      const itemType = reqUrl ? reqUrl.searchParams.get('type') || '' : '';
+      const itemId = reqUrl ? reqUrl.searchParams.get('itemId') || '' : '';
+      const detail = readFleetItemDetail(summary, {
+        itemType,
+        itemId,
+        homeDir: this.host.homeDir || os.homedir(),
+      });
+      this._sendJson(res, detail && detail.ok ? 200 : (detail && detail.status) || 404, detail);
       return;
     }
 

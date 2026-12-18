@@ -15,6 +15,12 @@ const {
   setOptimisticSessionModel,
   getOptimisticSessionModel,
 } = require('./model-catalog');
+const {
+  inspectSessionFleet,
+  readFleetItemDetail,
+  listConversationsCatalog,
+  readConversationReaderPayload,
+} = require('./fleet-inspector');
 
 const parsedFileCache = new Map(); // cacheKey -> { sig, parsed }
 const codexMetaCache = new Map(); // filePath -> { cwd, sessionId }
@@ -3613,6 +3619,21 @@ function inspectMainCliForShell(
 
   const activeChildCount = countActiveToolChildren(matchedPid, localChildren, procs);
 
+  const attachFleet = (info, brand) => {
+    if (!info) return null;
+    const effectiveCwd = cliCwd || info.cwd || '';
+    const fleet = inspectSessionFleet({
+      cliBrand: brand,
+      sessionId: info.sessionId || '',
+      cwd: effectiveCwd,
+      shellPid,
+      cliPid: matchedPid,
+      procs,
+      childrenMap: localChildren,
+    });
+    return { ...info, cliPid: matchedPid, cwd: effectiveCwd, fleet };
+  };
+
   if (matchedBrand === 'antigravity') {
     const info = analyzeAntigravitySession(matchedPid, {
       cwd: cliCwd,
@@ -3621,17 +3642,25 @@ function inspectMainCliForShell(
       ptsMtimeMs,
       isOsWindowFocused,
     });
-    return info ? { ...info, cliPid: matchedPid, cwd: cliCwd || info.cwd || '' } : null;
+    return attachFleet(info, 'antigravity');
   }
   if (matchedBrand === 'claude') {
     const info = analyzeClaudeSession(matchedPid, cliCwd, activeChildCount);
-    return info ? { ...info, cliPid: matchedPid, cwd: cliCwd } : null;
+    return attachFleet(info, 'claude');
   }
   if (matchedBrand === 'codex') {
     const info = analyzeCodexSession(matchedPid, cliCwd, activeChildCount);
-    return info ? { ...info, cliPid: matchedPid, cwd: cliCwd } : null;
+    return attachFleet(info, 'codex');
   }
   return null;
+}
+
+function readConversationForReader(opts = {}) {
+  return readConversationReaderPayload(opts, {
+    parseAntigravityConversation,
+    analyzeClaudeSession,
+    analyzeCodexSession,
+  });
 }
 
 module.exports = {
@@ -3652,4 +3681,8 @@ module.exports = {
   parseUserPromptRich,
   extractMarkdownMediaRefs,
   shellQuote,
+  inspectSessionFleet,
+  readFleetItemDetail,
+  listConversationsCatalog,
+  readConversationForReader,
 };

@@ -89,6 +89,13 @@
     settingsModalCtrl: null,
     syncInfo: null,
     hashDeepLinkApplied: false,
+    fleetOpen: (() => {
+      const saved = localStorage.getItem('climates_remote_fleet_open');
+      if (saved === 'true') return true;
+      if (saved === 'false') return false;
+      return typeof window !== 'undefined' && window.innerWidth >= 1240;
+    })(),
+    fleetPaneCtrl: null,
   };
 
   const dom = {
@@ -102,6 +109,7 @@
     remoteApp: document.getElementById('remoteApp'),
     connBadge: document.getElementById('connBadge'),
     hostSubtitle: document.getElementById('hostSubtitle'),
+    btnRosterFleet: document.getElementById('btnRosterFleet'),
     btnThemeToggle: document.getElementById('btnThemeToggle'),
     btnSettingsModal: document.getElementById('btnSettingsModal'),
     btnOpenNewModal: document.getElementById('btnOpenNewModal'),
@@ -143,11 +151,15 @@
     btnAckCurrent: document.getElementById('btnAckCurrent'),
     tabViewFeed: document.getElementById('tabViewFeed'),
     tabViewTerm: document.getElementById('tabViewTerm'),
+    btnRemoteFleet: document.getElementById('btnRemoteFleet'),
+    remoteFleetBadge: document.getElementById('remoteFleetBadge'),
 
     btnSessionMenu: document.getElementById('btnSessionMenu'),
     sessionDropdown: document.getElementById('sessionDropdown'),
     menuNewSameFolder: document.getElementById('menuNewSameFolder'),
     menuNewShellSameFolder: document.getElementById('menuNewShellSameFolder'),
+    menuPeekConversation: document.getElementById('menuPeekConversation'),
+    menuFleetPane: document.getElementById('menuFleetPane'),
     menuSettings: document.getElementById('menuSettings'),
     menuFitPty: document.getElementById('menuFitPty'),
     menuRename: document.getElementById('menuRename'),
@@ -155,6 +167,8 @@
     menuKill: document.getElementById('menuKill'),
     menuLogout: document.getElementById('menuLogout'),
     remoteContextMenu: document.getElementById('remoteContextMenu'),
+    remoteFleetBackdrop: document.getElementById('remoteFleetBackdrop'),
+    remoteFleetPane: document.getElementById('remoteFleetPane'),
 
     feedView: document.getElementById('feedView'),
     feedScroll: document.getElementById('feedScroll'),
@@ -642,6 +656,7 @@
       empty.style.color = 'var(--text-muted)';
       empty.textContent = all.length === 0 ? 'No active CLIs yet. Tap "+ New" to launch one.' : 'No matching CLIs.';
       dom.rosterList.appendChild(empty);
+      refreshRemoteFleetUi(false);
       return;
     }
 
@@ -669,6 +684,81 @@
       for (const rec of rest) {
         dom.rosterList.appendChild(buildCliCard(rec));
       }
+    }
+    refreshRemoteFleetUi(false);
+  }
+
+  function getRemoteFleetSessionsSnapshot() {
+    return getSortedSessions().map((rec) => ({
+      id: rec.id,
+      title: getDisplayTitle(rec),
+      isExternal: Boolean(rec.isExternal),
+      summary: rec.summary || {},
+    }));
+  }
+
+  function setRemoteFleetOpen(nextOpen, tabName = '') {
+    state.fleetOpen = Boolean(nextOpen);
+    localStorage.setItem('climates_remote_fleet_open', String(state.fleetOpen));
+    syncRemoteFleetVisibility();
+    if (tabName && state.fleetOpen && state.fleetPaneCtrl) {
+      state.fleetPaneCtrl.openTab(tabName);
+    }
+    setTimeout(fitXtermIfNeeded, 45);
+  }
+
+  function syncRemoteFleetVisibility() {
+    if (!dom.remoteFleetPane) return;
+    dom.remoteFleetPane.classList.toggle('hidden', !state.fleetOpen);
+    if (dom.remoteFleetBackdrop) {
+      dom.remoteFleetBackdrop.classList.toggle('hidden', !state.fleetOpen);
+    }
+    if (dom.btnRemoteFleet) {
+      dom.btnRemoteFleet.classList.toggle('is-active', Boolean(state.fleetOpen));
+    }
+    if (dom.btnRosterFleet) {
+      dom.btnRosterFleet.classList.toggle('is-active', Boolean(state.fleetOpen));
+    }
+    if (state.fleetOpen && state.fleetPaneCtrl) {
+      state.fleetPaneCtrl.refresh(true);
+    }
+  }
+
+  function refreshRemoteFleetUi(force = false) {
+    if (!window.ClimatesFleetPane) return;
+    const totals = window.ClimatesFleetPane.computeWorkspaceFleetTotals(
+      getRemoteFleetSessionsSnapshot()
+    );
+    const badgeNum = totals.activeBadgeCount || totals.totalSubagents || 0;
+    if (dom.remoteFleetBadge) {
+      if (badgeNum > 0) {
+        dom.remoteFleetBadge.textContent = String(badgeNum);
+        dom.remoteFleetBadge.classList.remove('hidden');
+        dom.remoteFleetBadge.classList.toggle(
+          'badge-amber',
+          totals.activeSubagents > 0 || totals.runningTasks > 0
+        );
+      } else {
+        dom.remoteFleetBadge.classList.add('hidden');
+      }
+    }
+    if (state.fleetPaneCtrl && state.fleetOpen) {
+      state.fleetPaneCtrl.refresh(force);
+    }
+  }
+
+  function openRemoteConversationReaderForRecord(rec) {
+    if (!rec || !rec.summary || !state.fleetPaneCtrl) return;
+    const s = rec.summary;
+    if (s.cliBrand && s.sessionId) {
+      state.fleetPaneCtrl.openConversationReader({
+        cliBrand: s.cliBrand,
+        conversationId: s.sessionId,
+        parentSessionId: '',
+        cwd: s.cwd || '',
+      });
+    } else {
+      setRemoteFleetOpen(true, 'conversations');
     }
   }
 
@@ -752,6 +842,32 @@
       artTag.textContent = `📎 ${s.artifacts.length}`;
       artTag.title = `${s.artifacts.length} artifact(s) / picture(s)`;
       meta.appendChild(artTag);
+    }
+
+    const flCounts = s.fleet && s.fleet.counts;
+    if (flCounts && (flCounts.subagentsTotal > 0 || flCounts.tasksRunning > 0)) {
+      const fpTag = document.createElement('button');
+      fpTag.type = 'button';
+      fpTag.className = 'remote-fleet-pill';
+      const parts = [];
+      if (flCounts.subagentsTotal > 0) {
+        parts.push(
+          flCounts.subagentsActive > 0
+            ? `🤖${flCounts.subagentsActive}/${flCounts.subagentsTotal}`
+            : `🤖${flCounts.subagentsTotal}`
+        );
+      }
+      if (flCounts.tasksRunning > 0) {
+        parts.push(`⚙${flCounts.tasksRunning}`);
+      }
+      fpTag.textContent = parts.join(' ');
+      fpTag.title = 'Open Agent Fleet & Subagents';
+      fpTag.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        selectSession(rec.id, { switchMobileToSession: true });
+        setRemoteFleetOpen(true, 'fleet');
+      });
+      meta.appendChild(fpTag);
     }
 
     const dirSpan = document.createElement('span');
@@ -1571,6 +1687,25 @@
     }
     addSep();
     addBtn('✎ Rename Session…', '', () => promptRenameRemoteSession(rec));
+    if (rec.summary && rec.summary.cliBrand && rec.summary.sessionId) {
+      const subCnt =
+        (rec.summary.fleet &&
+          rec.summary.fleet.counts &&
+          Number(rec.summary.fleet.counts.subagentsTotal)) ||
+        0;
+      addBtn(
+        subCnt > 0
+          ? `👁 Peek Conversation & ${subCnt} Subagent${subCnt === 1 ? '' : 's'}…`
+          : '👁 Peek Conversation Reader…',
+        '',
+        () => openRemoteConversationReaderForRecord(rec)
+      );
+    }
+    addBtn('🤖 Agent Fleet & Processes', '', () => {
+      selectSession(rec.id, { switchMobileToSession: true });
+      setRemoteFleetOpen(true, 'fleet');
+    });
+    addBtn('📖 Browse All Conversations…', '', () => setRemoteFleetOpen(true, 'conversations'));
     if (rec.summary && rec.summary.needsAttention) {
       addBtn('⚡ Dismiss Alert', '', () => acknowledgeSession(rec.id));
     }
@@ -1977,6 +2112,7 @@
   function showWorkspace() {
     dom.authGate.classList.add('hidden');
     dom.remoteApp.classList.remove('hidden');
+    syncRemoteFleetVisibility();
     connectWebSocket();
     refreshRemoteSyncInfo(false);
     if (remoteStatePollTimer) clearInterval(remoteStatePollTimer);
@@ -2220,6 +2356,94 @@
       const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
       await promptRenameRemoteSession(rec);
     });
+
+    if (dom.menuPeekConversation) {
+      dom.menuPeekConversation.addEventListener('click', () => {
+        dom.sessionDropdown.classList.add('hidden');
+        const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+        if (rec) openRemoteConversationReaderForRecord(rec);
+        else setRemoteFleetOpen(true, 'conversations');
+      });
+    }
+    if (dom.menuFleetPane) {
+      dom.menuFleetPane.addEventListener('click', () => {
+        dom.sessionDropdown.classList.add('hidden');
+        setRemoteFleetOpen(true, 'fleet');
+      });
+    }
+    if (dom.btnRemoteFleet) {
+      dom.btnRemoteFleet.addEventListener('click', () => setRemoteFleetOpen(!state.fleetOpen));
+    }
+    if (dom.btnRosterFleet) {
+      dom.btnRosterFleet.addEventListener('click', () => setRemoteFleetOpen(!state.fleetOpen));
+    }
+    if (dom.remoteFleetBackdrop) {
+      dom.remoteFleetBackdrop.addEventListener('click', () => setRemoteFleetOpen(false));
+    }
+    if (window.ClimatesFleetPane && dom.remoteFleetPane && !state.fleetPaneCtrl) {
+      state.fleetPaneCtrl = window.ClimatesFleetPane.mountFleetPane({
+        containerEl: dom.remoteFleetPane,
+        getSessions: () => getRemoteFleetSessionsSnapshot(),
+        getFocusedSessionId: () => state.selectedId,
+        onSelectSession: (id) => {
+          selectSession(id, { switchMobileToSession: true });
+          if (window.innerWidth < 1180) setRemoteFleetOpen(false);
+        },
+        onClosePane: () => setRemoteFleetOpen(false),
+        onListConversations: () => apiFetch('/api/v1/conversations?limit=100'),
+        onReadConversation: ({
+          cliBrand = '',
+          conversationId = '',
+          parentSessionId = '',
+          cwd = '',
+        } = {}) =>
+          apiFetch(
+            `/api/v1/conversations/read?brand=${encodeURIComponent(
+              cliBrand
+            )}&id=${encodeURIComponent(conversationId)}&parent=${encodeURIComponent(
+              parentSessionId
+            )}&cwd=${encodeURIComponent(cwd)}`
+          ),
+        onReadConversationArtifact: ({
+          cliBrand = '',
+          conversationId = '',
+          parentSessionId = '',
+          cwd = '',
+          filePath = '',
+        } = {}) =>
+          apiFetch(
+            `/api/v1/conversations/media?mode=artifact&brand=${encodeURIComponent(
+              cliBrand
+            )}&id=${encodeURIComponent(conversationId)}&parent=${encodeURIComponent(
+              parentSessionId
+            )}&cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(filePath)}`
+          ),
+        onLoadConversationAssetUrl: ({
+          cliBrand = '',
+          conversationId = '',
+          parentSessionId = '',
+          cwd = '',
+          filePath = '',
+        } = {}) =>
+          `/api/v1/conversations/media?mode=asset&brand=${encodeURIComponent(
+            cliBrand
+          )}&id=${encodeURIComponent(conversationId)}&parent=${encodeURIComponent(
+            parentSessionId
+          )}&cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(filePath)}`,
+        onReadFleetTaskLog: (sessionId, taskId) =>
+          apiFetch(
+            `/api/v1/sessions/${encodeURIComponent(
+              sessionId
+            )}/fleet-item?type=task&itemId=${encodeURIComponent(taskId)}`
+          ),
+        onOpenExternalUrl: (url) => window.open(url, '_blank', 'noopener,noreferrer'),
+        onCopyText: (txt) => {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(txt).catch(() => {});
+          }
+        },
+      });
+    }
 
     dom.menuCtrlC.addEventListener('click', async () => {
       dom.sessionDropdown.classList.add('hidden');

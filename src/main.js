@@ -33,6 +33,9 @@ const {
   stageSessionAttachment,
   sniffBufferMediaFormat,
   convertBmpBufferToPng,
+  readFleetItemDetail,
+  listConversationsCatalog,
+  readConversationForReader,
 } = require('./cli-intelligence');
 const { resolveSystemThemeState, watchDesktopSettings } = require('./system-theme');
 const {
@@ -285,6 +288,11 @@ function loadWorkspaceConfig() {
           parsed.userSettings && typeof parsed.userSettings === 'object'
             ? parsed.userSettings
             : null,
+        fleetPaneOpen: parsed.fleetPaneOpen !== false,
+        fleetPaneWidth: Math.min(
+          560,
+          Math.max(250, Math.floor(Number(parsed.fleetPaneWidth) || 330))
+        ),
         remoteEnabled: Boolean(parsed.remoteEnabled),
         remotePort: Math.max(
           1024,
@@ -350,6 +358,8 @@ function loadWorkspaceConfig() {
     windowBounds: { width: 1440, height: 900 },
     desktopNotifications: true,
     soundAlerts: false,
+    fleetPaneOpen: true,
+    fleetPaneWidth: 330,
     remoteEnabled: false,
     remotePort: DEFAULT_REMOTE_PORT,
     presets: DEFAULT_PRESETS,
@@ -1759,6 +1769,8 @@ function registerIpcHandlers() {
       'presets',
       'savedTerminals',
       'externalCustomMeta',
+      'fleetPaneOpen',
+      'fleetPaneWidth',
     ]);
     const sanitized = {};
     for (const k of Object.keys(partial)) {
@@ -2690,6 +2702,87 @@ function registerIpcHandlers() {
       dataUrl: `data:${mimeBase};base64,${buf.toString('base64')}`,
     };
   });
+
+  handleTrusted('session:read-fleet-item', (_event, { id, itemType = '', itemId = '' } = {}) => {
+    const summary = getSummaryByAnyId(id);
+    if (!summary) return { ok: false, status: 404, error: 'Session not found' };
+    return readFleetItemDetail(summary, { itemType, itemId });
+  });
+
+  handleTrusted('fleet:list-conversations', (_event, { limit = 90 } = {}) => {
+    return {
+      ok: true,
+      conversations: listConversationsCatalog({ limit: Math.max(10, Math.min(180, Number(limit) || 90)) }),
+    };
+  });
+
+  handleTrusted(
+    'fleet:read-conversation',
+    (_event, { cliBrand = 'antigravity', conversationId = '', parentSessionId = '', cwd = '' } = {}) => {
+      return readConversationForReader({
+        cliBrand,
+        conversationId,
+        parentSessionId,
+        cwd,
+      });
+    }
+  );
+
+  handleTrusted(
+    'fleet:read-conversation-media',
+    (
+      _event,
+      {
+        cliBrand = 'antigravity',
+        conversationId = '',
+        parentSessionId = '',
+        cwd = '',
+        filePath = '',
+        mode = 'artifact',
+      } = {}
+    ) => {
+      const reader = readConversationForReader({
+        cliBrand,
+        conversationId,
+        parentSessionId,
+        cwd,
+      });
+      if (!reader || !reader.ok || !reader.virtualSummary) {
+        return { ok: false, status: 404, error: 'Conversation not found' };
+      }
+      const resolved = resolveAuthorizedSessionFile(reader.virtualSummary, filePath);
+      if (!resolved.ok) {
+        return { ok: false, status: resolved.status || 403, error: resolved.error || 'Forbidden' };
+      }
+      if (mode === 'asset' || resolved.kind === 'image' || resolved.kind === 'pdf') {
+        if (resolved.size > 15 * 1024 * 1024) {
+          return { ok: false, status: 413, error: 'Media exceeds 15 MiB inline IPC limit' };
+        }
+        const mimeBase = resolved.mimeType.split(';')[0].trim();
+        const buf = fs.readFileSync(resolved.realPath);
+        return {
+          ok: true,
+          name: resolved.name,
+          path: resolved.realPath,
+          kind: resolved.kind,
+          mimeType: resolved.mimeType,
+          size: resolved.size,
+          mtimeMs: resolved.mtimeMs,
+          dataUrl: `data:${mimeBase};base64,${buf.toString('base64')}`,
+        };
+      }
+      return {
+        ok: true,
+        name: resolved.name,
+        path: resolved.realPath,
+        kind: resolved.kind,
+        mimeType: resolved.mimeType,
+        size: resolved.size,
+        mtimeMs: resolved.mtimeMs,
+        content: fs.readFileSync(resolved.realPath, 'utf8'),
+      };
+    }
+  );
 }
 
 // ================= TAILSCALE REMOTE SERVER INTEGRATION =================

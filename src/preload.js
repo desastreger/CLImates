@@ -67,6 +67,12 @@ contextBridge.exposeInMainWorld('climates', {
   readSessionArtifact: (id, filePath) =>
     ipcRenderer.invoke('session:read-artifact', { id, filePath }),
   readSessionAsset: (id, filePath) => ipcRenderer.invoke('session:read-asset', { id, filePath }),
+  readSessionFleetItem: (id, opts) =>
+    ipcRenderer.invoke('session:read-fleet-item', { id, ...(opts || {}) }),
+  listConversations: (opts) => ipcRenderer.invoke('fleet:list-conversations', opts || {}),
+  readConversationReader: (opts) => ipcRenderer.invoke('fleet:read-conversation', opts || {}),
+  readConversationReaderMedia: (opts) =>
+    ipcRenderer.invoke('fleet:read-conversation-media', opts || {}),
 
   // Tailscale Remote Add-on Controls
   getRemoteStatus: () => ipcRenderer.invoke('remote:get-status'),

@@ -132,6 +132,10 @@
     quotaExpanded: false,
     quotaRefreshing: false,
     remoteStatus: null,
+    fleetPaneOpen: true,
+    dockFleetOpen: false,
+    fleetPaneWidth: 330,
+    fleetPaneCtrl: null,
     nextSeq: 1,
     attentionCursor: 0,
     popoverTargetId: null,
@@ -168,6 +172,7 @@
     btnDockCloseApp: document.getElementById('btnDockCloseApp'),
 
     dockSplitter: document.getElementById('dockSplitter'),
+    btnDockFleet: document.getElementById('btnDockFleet'),
     btnDockStackToggle: document.getElementById('btnDockStackToggle'),
     btnDockToggleConsole: document.getElementById('btnDockToggleConsole'),
     dockRightResizer: document.getElementById('dockRightResizer'),
@@ -218,6 +223,8 @@
     topTailscaleLabel: document.getElementById('topTailscaleLabel'),
     btnNewInFolder: document.getElementById('btnNewInFolder'),
     btnQuickSwitcher: document.getElementById('btnQuickSwitcher'),
+    btnToggleFleetPane: document.getElementById('btnToggleFleetPane'),
+    topFleetBadge: document.getElementById('topFleetBadge'),
     btnToggleNotif: document.getElementById('btnToggleNotif'),
     btnToggleSound: document.getElementById('btnToggleSound'),
     btnCycleTheme: document.getElementById('btnCycleTheme'),
@@ -238,6 +245,8 @@
     btnExitZoom: document.getElementById('btnExitZoom'),
 
     terminalGrid: document.getElementById('terminalGrid'),
+    fleetPaneResizer: document.getElementById('fleetPaneResizer'),
+    fleetRightPane: document.getElementById('fleetRightPane'),
     xtermParking: document.getElementById('xtermParking'),
 
     appearancePopover: document.getElementById('appearancePopover'),
@@ -1120,8 +1129,112 @@
     }
 
     renderGridStructureIfNeeded();
+    syncFleetPaneVisibility();
     scheduleSidebarRender();
     setTimeout(fitAllVisible, 60);
+  }
+
+  function isFleetPaneVisible() {
+    if (state.windowMode === 'rail') return false;
+    return state.windowMode === 'dock' ? Boolean(state.dockFleetOpen) : Boolean(state.fleetPaneOpen);
+  }
+
+  function syncFleetPaneVisibility() {
+    if (!dom.fleetRightPane) return;
+    const isDock = state.windowMode === 'dock';
+    const open = isFleetPaneVisible();
+
+    dom.fleetRightPane.classList.toggle('hidden', !open);
+    if (dom.fleetPaneResizer) {
+      dom.fleetPaneResizer.classList.toggle('hidden', isDock || !open);
+    }
+    if (!isDock) {
+      dom.fleetRightPane.style.width = `${state.fleetPaneWidth}px`;
+    } else {
+      dom.fleetRightPane.style.width = '';
+    }
+    if (dom.btnToggleFleetPane) {
+      dom.btnToggleFleetPane.classList.toggle('active', Boolean(state.fleetPaneOpen));
+    }
+    if (dom.btnDockFleet) {
+      dom.btnDockFleet.classList.toggle('active', Boolean(state.dockFleetOpen));
+    }
+    if (open && state.fleetPaneCtrl) {
+      state.fleetPaneCtrl.refresh(true);
+    }
+  }
+
+  function toggleFleetPane(forceOpen = undefined, tabName = '') {
+    if (state.windowMode === 'dock') {
+      const next = typeof forceOpen === 'boolean' ? forceOpen : !state.dockFleetOpen;
+      if (next && !state.dockConsoleOpen) {
+        state.dockConsoleOpen = true;
+        window.climates.updateDockPrefs({ dockConsoleOpen: true });
+        syncWindowModeUi();
+      }
+      state.dockFleetOpen = next;
+    } else {
+      state.fleetPaneOpen = typeof forceOpen === 'boolean' ? forceOpen : !state.fleetPaneOpen;
+      scheduleSaveWorkspace();
+    }
+    syncFleetPaneVisibility();
+    if (tabName && isFleetPaneVisible() && state.fleetPaneCtrl) {
+      state.fleetPaneCtrl.openTab(tabName);
+    }
+    setTimeout(fitAllVisible, 45);
+  }
+
+  function getFleetSessionsSnapshot() {
+    return state.terminalOrder
+      .map((id) => state.terminals.get(id))
+      .filter(Boolean)
+      .map((rec) => ({
+        id: rec.id,
+        title: getDisplayTitle(rec),
+        isExternal: Boolean(rec.isExternal),
+        summary: rec.summary || {},
+      }));
+  }
+
+  function refreshFleetUi(force = false) {
+    if (!window.ClimatesFleetPane) return;
+    const sessions = getFleetSessionsSnapshot();
+    const totals = window.ClimatesFleetPane.computeWorkspaceFleetTotals(sessions);
+    const badgeNum = totals.activeBadgeCount || totals.totalSubagents || 0;
+
+    if (dom.topFleetBadge) {
+      if (badgeNum > 0) {
+        dom.topFleetBadge.textContent = String(badgeNum);
+        dom.topFleetBadge.classList.remove('hidden');
+        dom.topFleetBadge.classList.toggle(
+          'pill-count-amber',
+          totals.activeSubagents > 0 || totals.runningTasks > 0
+        );
+      } else {
+        dom.topFleetBadge.classList.add('hidden');
+      }
+    }
+    if (dom.btnDockFleet) {
+      dom.btnDockFleet.textContent = badgeNum > 0 ? `🤖 Fleet (${badgeNum})` : '🤖 Fleet';
+    }
+    if (state.fleetPaneCtrl && isFleetPaneVisible()) {
+      state.fleetPaneCtrl.refresh(force);
+    }
+  }
+
+  function openConversationReaderForRecord(rec) {
+    if (!rec || !rec.summary || !state.fleetPaneCtrl) return;
+    const s = rec.summary;
+    if (s.cliBrand && s.sessionId) {
+      state.fleetPaneCtrl.openConversationReader({
+        cliBrand: s.cliBrand,
+        conversationId: s.sessionId,
+        parentSessionId: '',
+        cwd: s.cwd || '',
+      });
+    } else {
+      toggleFleetPane(true, 'conversations');
+    }
   }
 
   function renderEdgeRail() {
@@ -1310,6 +1423,8 @@
         soundAlerts: state.soundAlerts,
         quotaNotifications: state.quotaNotifications,
         userSettings: state.userSettings,
+        fleetPaneOpen: Boolean(state.fleetPaneOpen),
+        fleetPaneWidth: state.fleetPaneWidth,
         presets: state.presets,
         savedTerminals,
         externalCustomMeta: state.externalCustomMeta,
@@ -3339,6 +3454,36 @@
       });
     }
 
+    if (rec.summary && rec.summary.cliBrand && rec.summary.sessionId) {
+      const subCnt =
+        (rec.summary.fleet &&
+          rec.summary.fleet.counts &&
+          Number(rec.summary.fleet.counts.subagentsTotal)) ||
+        0;
+      addItem({
+        icon: '👁',
+        label:
+          subCnt > 0
+            ? `Peek Conversation & ${subCnt} Subagent${subCnt === 1 ? '' : 's'}…`
+            : 'Peek Conversation Reader…',
+        onClick: () => openConversationReaderForRecord(rec),
+      });
+    }
+    addItem({
+      icon: '🤖',
+      label: 'Agent Fleet & Tracked Processes',
+      kbd: 'Alt+F',
+      onClick: () => {
+        focusTerminal(rec.id, { ensureVisible: true, activateOsWindow: false });
+        toggleFleetPane(true, 'fleet');
+      },
+    });
+    addItem({
+      icon: '📖',
+      label: 'Browse All Conversations…',
+      onClick: () => toggleFleetPane(true, 'conversations'),
+    });
+
     addSep();
 
     // 3. Layout, OS Window, Search, & Path Actions
@@ -3788,6 +3933,7 @@
         buildSidebarCard(rec, { allowReorder: true, visibleSlots })
       );
     }
+    refreshFleetUi(false);
   }
 
   function buildSidebarCard(rec, { allowReorder = true, visibleSlots = getVisibleSlotIds() } = {}) {
@@ -3823,6 +3969,32 @@
     titleGroup.append(roleIconEl, cardTitleEl);
     const cardBrandPill = buildCliBrandPill(rec);
     if (cardBrandPill) titleGroup.appendChild(cardBrandPill);
+
+    const flCounts = rec.summary && rec.summary.fleet && rec.summary.fleet.counts;
+    if (flCounts && (flCounts.subagentsTotal > 0 || flCounts.tasksRunning > 0)) {
+      const fpPill = document.createElement('button');
+      fpPill.type = 'button';
+      fpPill.className = 'card-fleet-pill';
+      const parts = [];
+      if (flCounts.subagentsTotal > 0) {
+        parts.push(
+          flCounts.subagentsActive > 0
+            ? `🤖${flCounts.subagentsActive}/${flCounts.subagentsTotal}`
+            : `🤖${flCounts.subagentsTotal}`
+        );
+      }
+      if (flCounts.tasksRunning > 0) {
+        parts.push(`⚙${flCounts.tasksRunning}`);
+      }
+      fpPill.textContent = parts.join(' ');
+      fpPill.title = 'Inspect Agent Fleet, Subagents & Tracked Processes';
+      fpPill.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        focusTerminal(rec.id, { ensureVisible: true, activateOsWindow: false });
+        toggleFleetPane(true, 'fleet');
+      });
+      titleGroup.appendChild(fpPill);
+    }
 
     const rightBadges = document.createElement('div');
     rightBadges.style.display = 'flex';
@@ -4152,6 +4324,33 @@
       window.addEventListener('mouseup', onUp);
     });
 
+    if (dom.fleetPaneResizer && dom.fleetRightPane) {
+      dom.fleetPaneResizer.addEventListener('mousedown', (e) => {
+        if (state.windowMode !== 'window' || !state.fleetPaneOpen) return;
+        e.preventDefault();
+        dom.fleetPaneResizer.classList.add('dragging');
+        const startX = e.clientX;
+        const startW = dom.fleetRightPane.getBoundingClientRect().width || state.fleetPaneWidth;
+
+        const onMove = (ev) => {
+          const maxW = Math.min(560, Math.max(280, Math.floor(window.innerWidth * 0.46)));
+          const nextW = Math.min(maxW, Math.max(250, Math.round(startW - (ev.clientX - startX))));
+          state.fleetPaneWidth = nextW;
+          dom.fleetRightPane.style.width = `${nextW}px`;
+          fitAllVisible();
+        };
+        const onUp = () => {
+          dom.fleetPaneResizer.classList.remove('dragging');
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          fitAllVisible();
+          scheduleSaveWorkspace();
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+    }
+
     for (const handle of document.querySelectorAll('.win-resize-handle')) {
       handle.addEventListener('mousedown', async (e) => {
         if (state.windowMode !== 'window' || state.isMaximized) return;
@@ -4465,6 +4664,13 @@
       const st = await window.climates.getRemoteStatus();
       if (st) renderTailscaleStatus(st);
     };
+
+    if (dom.btnToggleFleetPane) {
+      dom.btnToggleFleetPane.addEventListener('click', () => toggleFleetPane());
+    }
+    if (dom.btnDockFleet) {
+      dom.btnDockFleet.addEventListener('click', () => toggleFleetPane());
+    }
 
     if (dom.btnTopTailscale) {
       dom.btnTopTailscale.addEventListener('click', openTailscaleModal);
@@ -4840,6 +5046,11 @@
         }
         return;
       }
+      if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && ev.code === 'KeyF') {
+        ev.preventDefault();
+        toggleFleetPane();
+        return;
+      }
       if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && /^Digit([1-9])$/.test(ev.code)) {
         ev.preventDefault();
         const n = Number(ev.code.slice(5)) - 1;
@@ -5006,6 +5217,13 @@
     const running = Boolean(st && st.running);
     const clients = Number((st && st.connectedClients) || 0);
 
+    if (dom.btnToggleFleetPane) {
+      dom.btnToggleFleetPane.addEventListener('click', () => toggleFleetPane());
+    }
+    if (dom.btnDockFleet) {
+      dom.btnDockFleet.addEventListener('click', () => toggleFleetPane());
+    }
+
     if (dom.btnTopTailscale) {
       dom.btnTopTailscale.classList.toggle('is-running', running);
       if (dom.topTailscaleLabel) {
@@ -5161,6 +5379,34 @@
     state.desktopNotifications = cfg.desktopNotifications !== false;
     state.soundAlerts = Boolean(cfg.soundAlerts);
     state.quotaNotifications = cfg.quotaNotifications !== false;
+    state.fleetPaneOpen = cfg.fleetPaneOpen !== false;
+    state.fleetPaneWidth = Math.min(560, Math.max(250, Number(cfg.fleetPaneWidth) || 330));
+
+    if (window.ClimatesFleetPane && dom.fleetRightPane && !state.fleetPaneCtrl) {
+      state.fleetPaneCtrl = window.ClimatesFleetPane.mountFleetPane({
+        containerEl: dom.fleetRightPane,
+        getSessions: () => getFleetSessionsSnapshot(),
+        getFocusedSessionId: () => state.focusedTermId,
+        onSelectSession: (id) =>
+          focusTerminal(id, { ensureVisible: true, activateOsWindow: false, fromSelection: true }),
+        onClosePane: () => toggleFleetPane(false),
+        onListConversations: () => window.climates.listConversations({ limit: 100 }),
+        onReadConversation: (req) => window.climates.readConversationReader(req),
+        onReadConversationArtifact: (req) =>
+          window.climates.readConversationReaderMedia({ ...(req || {}), mode: 'artifact' }),
+        onLoadConversationAssetUrl: async (req) => {
+          const res = await window.climates.readConversationReaderMedia({
+            ...(req || {}),
+            mode: 'asset',
+          });
+          return res && res.ok ? res.dataUrl || '' : '';
+        },
+        onReadFleetTaskLog: (sessionId, taskId) =>
+          window.climates.readSessionFleetItem(sessionId, { itemType: 'task', itemId: taskId }),
+        onOpenExternalUrl: (url) => window.climates.openExternal(url),
+        onCopyText: (txt) => window.climates.copyText(txt),
+      });
+    }
     if (window.ClimatesSettings) {
       const baseToolsPref = window.ClimatesRichTranscript
         ? window.ClimatesRichTranscript.getShowToolsPref()

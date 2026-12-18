@@ -335,6 +335,13 @@
       </div>
       <div class="dock-splitter-actions">
         <button
+          id="btnDockFleet"
+          class="dock-mini-btn"
+          title="Open Agent Fleet, Tracked Processes &amp; Conversation Reader (Alt+F)"
+        >
+          🤖 Fleet
+        </button>
+        <button
           id="btnDockStackToggle"
           class="dock-mini-btn"
           title="Switch between 1 or 2 stacked live terminals inside the dock"
@@ -425,6 +432,14 @@
             ⌘ Jump
           </button>
           <button
+            id="btnToggleFleetPane"
+            class="toolbar-btn active"
+            title="Toggle Agent Fleet, Tracked Processes &amp; Conversation Reader Right Pane (Alt+F)"
+          >
+            <span>🤖 Fleet</span>
+            <span id="topFleetBadge" class="pill-count hidden">0</span>
+          </button>
+          <button
             id="btnTopTailscale"
             class="toolbar-btn toolbar-ts-btn"
             title="Tailscale Remote Server — Pair phone or remote browser"
@@ -479,16 +494,31 @@
         </div>
       </header>
 
-      <!-- Zoomed Mode Banner -->
-      <div id="zoomBanner" class="zoom-banner hidden">
-        <span id="zoomBannerLabel">Maximized Pane</span>
-        <button id="btnExitZoom" class="zoom-exit-btn">
-          Restore Grid (Ctrl+Shift+Enter)
-        </button>
-      </div>
+      <div id="workspaceSplitWrap" class="workspace-split-wrap">
+        <div class="workspace-grid-col">
+          <!-- Zoomed Mode Banner -->
+          <div id="zoomBanner" class="zoom-banner hidden">
+            <span id="zoomBannerLabel">Maximized Pane</span>
+            <button id="btnExitZoom" class="zoom-exit-btn">
+              Restore Grid (Ctrl+Shift+Enter)
+            </button>
+          </div>
 
-      <!-- Multi-Pane Terminal Grid -->
-      <section id="terminalGrid" class="terminal-grid layout-1x2"></section>
+          <!-- Multi-Pane Terminal Grid -->
+          <section id="terminalGrid" class="terminal-grid layout-1x2"></section>
+        </div>
+
+        <div
+          id="fleetPaneResizer"
+          class="fleet-pane-resizer"
+          title="Drag to resize Agent Fleet &amp; Processes Right Pane"
+        ></div>
+        <aside
+          id="fleetRightPane"
+          class="fleet-right-pane"
+          aria-label="Agent Fleet, Tracked Processes &amp; Conversation Reader"
+        ></aside>
+      </div>
 
       <!-- Hidden Parking Container -->
       <div id="xtermParking" class="xterm-parking" aria-hidden="true"></div>
@@ -723,6 +753,7 @@
             <li><kbd>F2 / Double-Click</kbd> <span>Rename active session</span></li>
             <li><kbd>Ctrl + Shift + Enter</kbd> <span>Zoom / Maximize active pane</span></li>
             <li><kbd>Alt + Shift + ← / →</kbd> <span>Shuffle active pane left / right</span></li>
+            <li><kbd>Alt + F</kbd> <span>Toggle <b>Agent Fleet, Processes &amp; Conversation Reader</b> right pane</span></li>
             <li><kbd>Ctrl + ,</kbd> <span>Open <b>Settings &amp; Accessibility</b></span></li>
           </ul>
         </div>
@@ -759,6 +790,7 @@
   <script src="./rich-transcript.js"></script>
   <script src="./cli-commands.js"></script>
   <script src="./app-settings.js"></script>
+  <script src="./fleet-pane.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

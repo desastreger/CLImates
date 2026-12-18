@@ -2948,6 +2948,374 @@ async function testSameFolderSessionsRenameAndSafeMultilinePaste() {
   console.log('   ✓ Same-folder multi-session isolation, rename REST sync, & artifact pagination passed');
 }
 
+async function testAgentFleetProcessesAndConversationReader() {
+  console.log('2m. Testing Agent Fleet right pane, tracked CLI/OS processes, & Conversation Reader...');
+  const { spawn } = require('child_process');
+  const FleetInspector = require('../src/fleet-inspector');
+  const CliIntel = require('../src/cli-intelligence');
+  const FleetPaneUi = require('../src/renderer/fleet-pane');
+  const { TailscaleRemoteServer } = require('../src/tailscale-remote');
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-fleet-test-'));
+  const coordId = '11111111-2222-4333-8444-555555555555';
+  const subId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const claudeSid = '22222222-3333-4444-8555-666666666666';
+
+  let childProc = null;
+  let srv = null;
+  try {
+    // 1. Seed Antigravity Coordinator + Subagent + Background Task log
+    const coordSys = path.join(
+      tmpHome,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      coordId,
+      '.system_generated'
+    );
+    fs.mkdirSync(path.join(coordSys, 'logs'), { recursive: true });
+    fs.mkdirSync(path.join(coordSys, 'subagents'), { recursive: true });
+    fs.mkdirSync(path.join(coordSys, 'tasks'), { recursive: true });
+
+    const coordLines = [
+      JSON.stringify({
+        step_index: 0,
+        type: 'USER_INPUT',
+        content:
+          'Active Workspaces:\n- /tmp/fleet-demo\n<USER_REQUEST>Coordinate database migration and run test suite</USER_REQUEST>',
+      }),
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        model: 'claude-opus-4-6',
+        content: 'Launching Database Migration Engineer subagent and test suite task.',
+        tool_calls: [
+          {
+            id: 'tc-steps',
+            name: 'update_steps',
+            args: {
+              steps: [
+                { title: 'Audit current schema', status: 'done' },
+                { title: 'Run migration subagent and test suite', status: 'in_progress' },
+                { title: 'Verify rollout', status: 'pending' },
+              ],
+            },
+          },
+          {
+            id: 'tc-sub',
+            name: 'invoke_subagent',
+            args: {
+              TypeName: 'self',
+              Role: 'Database Migration Engineer',
+              Prompt: 'Write schema.sql migration v14 and verify constraints.',
+            },
+          },
+          {
+            id: 'tc-cmd',
+            name: 'run_command',
+            args: {
+              CommandLine: 'npm run test:integration',
+              toolSummary: 'Run integration test suite',
+              WaitMsBeforeAsync: 500,
+            },
+          },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: 'GENERIC',
+        content:
+          `Tool is running as a background task with task id: ${coordId}/task-42\n` +
+          `Task Description: npm run test:integration\n` +
+          `Task logs are available at: file://${path.join(coordSys, 'tasks', 'task-42.log')}`,
+      }),
+    ];
+    fs.writeFileSync(
+      path.join(coordSys, 'logs', 'transcript.jsonl'),
+      coordLines.join('\n') + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(coordSys, 'subagents', `${subId}.json`),
+      JSON.stringify({
+        conversationId: subId,
+        subagentDescriptor: {
+          typeName: 'self',
+          role: 'Database Migration Engineer',
+        },
+        state: 'SUBAGENT_STATE_ALIVE',
+        spawnStepIndex: 1,
+        workspaceUris: ['file:///tmp/fleet-demo'],
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(coordSys, 'tasks', 'task-42.log'),
+      'Starting integration runner...\nCompiling migration v14...\nRunning 18 specs...\n',
+      'utf8'
+    );
+
+    const subSys = path.join(
+      tmpHome,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      subId,
+      '.system_generated',
+      'logs'
+    );
+    fs.mkdirSync(subSys, { recursive: true });
+    const subLines = [
+      JSON.stringify({
+        step_index: 0,
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>Write schema.sql migration v14 and verify constraints.</USER_REQUEST>',
+      }),
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        model: 'claude-sonnet-4-6',
+        thought: 'Adding foreign key index on users_org_id.',
+        content: 'Updating schema.sql with v14 constraints.',
+        tool_calls: [
+          {
+            id: 'sub-edit-1',
+            name: 'edit_file',
+            args: { Path: '/tmp/fleet-demo/db/schema.sql' },
+          },
+        ],
+      }),
+    ];
+    fs.writeFileSync(
+      path.join(subSys, 'transcript.jsonl'),
+      subLines.join('\n') + '\n',
+      'utf8'
+    );
+
+    // Verify Antigravity fleet inspection
+    const agyFleet = FleetInspector.inspectAntigravityFleet(coordId, { homeDir: tmpHome });
+    assert.strictEqual(agyFleet.subagents.length, 1, 'Expected 1 Antigravity subagent');
+    assert.strictEqual(agyFleet.subagents[0].id, subId);
+    assert.strictEqual(agyFleet.subagents[0].role, 'Database Migration Engineer');
+    assert.strictEqual(agyFleet.subagents[0].activityState, 'tool_running');
+    assert(
+      agyFleet.subagents[0].currentAction.includes('schema.sql'),
+      `Expected subagent action to reference schema.sql, got: ${agyFleet.subagents[0].currentAction}`
+    );
+    assert(agyFleet.leadChecklist && agyFleet.leadChecklist.totalCount === 3);
+    assert.strictEqual(agyFleet.leadChecklist.doneCount, 1);
+
+    const task42 = agyFleet.trackedTasks.find(
+      (t) => t.shortId === 'task-42' || t.id === 'task-42'
+    );
+    assert(task42, 'Expected tracked background task-42');
+    assert.strictEqual(task42.status, 'running');
+    assert(
+      task42.logLines.some((l) => l.includes('Compiling migration v14')),
+      'Expected live log tail lines on task-42'
+    );
+
+    const mockSummary = {
+      id: 'ext-test-1',
+      cliBrand: 'antigravity',
+      sessionId: coordId,
+      cwd: '/tmp/fleet-demo',
+    };
+    const logDetail = FleetInspector.readFleetItemDetail(mockSummary, {
+      homeDir: tmpHome,
+      itemType: 'task',
+      itemId: 'task-42',
+    });
+    assert.strictEqual(logDetail.ok, true);
+    assert(logDetail.logText.includes('Running 18 specs...'));
+
+    const blockedTraversal = FleetInspector.readFleetItemDetail(mockSummary, {
+      homeDir: tmpHome,
+      itemType: 'task',
+      itemId: '../../etc/passwd',
+    });
+    assert.strictEqual(blockedTraversal.ok, false, 'Path traversal in taskId must be rejected');
+
+    // 2. Seed Claude Code session + subagent
+    const claudeProj = path.join(tmpHome, '.claude', 'projects', '-tmp-fleet-demo');
+    const claudeSubDir = path.join(claudeProj, claudeSid, 'subagents');
+    fs.mkdirSync(claudeSubDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(claudeProj, `${claudeSid}.jsonl`),
+      JSON.stringify({
+        type: 'user',
+        cwd: '/tmp/fleet-demo',
+        message: { role: 'user', content: 'Audit API performance across services' },
+      }) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(claudeSubDir, 'agent-a9f12b.meta.json'),
+      JSON.stringify({
+        agentType: 'Explore',
+        description: 'Latency Profiler Subagent',
+        model: 'claude-opus-4-6',
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(claudeSubDir, 'agent-a9f12b.jsonl'),
+      [
+        JSON.stringify({
+          type: 'user',
+          message: { role: 'user', content: 'Profile endpoint p99 latencies' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            model: 'claude-opus-4-6',
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Measured /api/orders at 14ms p99.' }],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const cldFleet = FleetInspector.inspectClaudeFleet(claudeSid, {
+      homeDir: tmpHome,
+      cwd: '/tmp/fleet-demo',
+    });
+    assert.strictEqual(cldFleet.subagents.length, 1, 'Expected 1 Claude subagent');
+    assert.strictEqual(cldFleet.subagents[0].role, 'Latency Profiler Subagent');
+
+    // 3. Live OS child process tracking (`inspectTrackedOsProcesses`)
+    if (process.platform === 'linux') {
+      childProc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {
+        stdio: 'ignore',
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      const osProcs = FleetInspector.inspectTrackedOsProcesses({ shellPid: process.pid });
+      assert(
+        osProcs.some((p) => p.pid === childProc.pid),
+        `Expected spawned child PID ${childProc.pid} in tracked OS processes`
+      );
+      childProc.kill('SIGKILL');
+      childProc = null;
+    }
+
+    // 4. Conversations Catalog & Rich Conversation Reader (including Fleet Siblings team switcher!)
+    const catalog = CliIntel.listConversationsCatalog({ homeDir: tmpHome, limit: 50 });
+    assert(
+      catalog.some((c) => c.id === coordId && !c.isSubagent && c.subagentCount === 1),
+      'Catalog must include Antigravity coordinator with subagentCount=1'
+    );
+    assert(
+      catalog.some((c) => c.id === subId && c.isSubagent && c.parentSessionId === coordId),
+      'Catalog must include Antigravity subagent linked to coordinator'
+    );
+    assert(
+      catalog.some((c) => c.id === 'a9f12b' && c.cliBrand === 'claude' && c.isSubagent),
+      'Catalog must include Claude subagent'
+    );
+
+    const subReader = CliIntel.readConversationForReader({
+      homeDir: tmpHome,
+      cliBrand: 'antigravity',
+      conversationId: subId,
+    });
+    assert.strictEqual(subReader.ok, true);
+    assert.strictEqual(subReader.isSubagent, true);
+    assert.strictEqual(subReader.parentSessionId, coordId);
+    assert.strictEqual(subReader.role, 'Database Migration Engineer');
+    assert(subReader.feed.length >= 2, 'Expected parsed user + assistant feed turns in subagent reader');
+    assert.strictEqual(
+      subReader.siblings.length,
+      2,
+      'Expected [Coordinator, Subagent] siblings in Conversation Reader team switcher'
+    );
+
+    // 5. Shared UI totals & Tailscale Remote REST API endpoints
+    const totals = FleetPaneUi.computeWorkspaceFleetTotals([
+      {
+        id: 'ext-test-1',
+        summary: {
+          isMidTurn: true,
+          fleet: {
+            counts: {
+              subagentsTotal: 2,
+              subagentsActive: 1,
+              tasksRunning: 1,
+              osProcesses: 2,
+            },
+          },
+        },
+      },
+    ]);
+    assert.strictEqual(totals.workingAgents, 1);
+    assert.strictEqual(totals.activeSubagents, 1);
+    assert.strictEqual(totals.activeBadgeCount, 4);
+
+    const tmpRemoteCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-fleet-remote-'));
+    try {
+      srv = new TailscaleRemoteServer({
+        configDir: tmpRemoteCfg,
+        homeDir: tmpHome,
+        getNativeTerminals: () => [],
+        getExternalTerminals: () => [mockSummary],
+      });
+      const st = await srv.start({ port: 0, bindLoopbackOnly: true });
+      const port = st.port;
+      const tok = st.accessToken;
+
+      const jsRes = await fetch(`http://127.0.0.1:${port}/fleet-pane.js`);
+      assert.strictEqual(jsRes.status, 200, '/fleet-pane.js static asset must be served');
+
+      const unauthCat = await fetch(`http://127.0.0.1:${port}/api/v1/conversations`);
+      assert.strictEqual(unauthCat.status, 401, '/api/v1/conversations must enforce auth');
+
+      const authHeaders = { Authorization: `Bearer ${tok}` };
+      const catHttp = await fetch(`http://127.0.0.1:${port}/api/v1/conversations?limit=30`, {
+        headers: authHeaders,
+      }).then((r) => r.json());
+      assert.strictEqual(catHttp.ok, true);
+      assert(catHttp.conversations.some((c) => c.id === subId));
+
+      const readHttp = await fetch(
+        `http://127.0.0.1:${port}/api/v1/conversations/read?brand=antigravity&id=${encodeURIComponent(
+          subId
+        )}`,
+        { headers: authHeaders }
+      ).then((r) => r.json());
+      assert.strictEqual(readHttp.ok, true);
+      assert.strictEqual(readHttp.role, 'Database Migration Engineer');
+      assert.strictEqual(readHttp.siblings.length, 2);
+
+      const itemHttp = await fetch(
+        `http://127.0.0.1:${port}/api/v1/sessions/ext-test-1/fleet-item?type=task&itemId=task-42`,
+        { headers: authHeaders }
+      ).then((r) => r.json());
+      assert.strictEqual(itemHttp.ok, true);
+      assert(itemHttp.logText.includes('Compiling migration v14'));
+    } finally {
+      if (srv) {
+        await srv.stop().catch(() => {});
+        srv = null;
+      }
+      fs.rmSync(tmpRemoteCfg, { recursive: true, force: true });
+    }
+
+    console.log('   ✓ Agent Fleet inspector, tracked CLI/OS processes, & Conversation Reader passed');
+  } finally {
+    if (childProc) {
+      try {
+        childProc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+    if (srv) {
+      await srv.stop().catch(() => {});
+    }
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+}
+
 async function testElectronSmoke() {
   console.log('3. Testing full Electron desktop app boot & DOM rendering...');
   const electronBin = path.join(__dirname, '..', 'node_modules', '.bin', 'electron');
@@ -2978,6 +3346,7 @@ async function testElectronSmoke() {
     await testRealtimeWorkingAndUnstuckStateMachine();
     await testParkedSendingClearModelSyncAndIpAutolinks();
     await testSameFolderSessionsRenameAndSafeMultilinePaste();
+    await testAgentFleetProcessesAndConversationReader();
     await testElectronSmoke();
     console.log('\nALL VERIFICATION CHECKS PASSED!');
     process.exit(0);

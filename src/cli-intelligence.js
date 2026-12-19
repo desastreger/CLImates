@@ -1602,6 +1602,9 @@ function parseAntigravityConversation(
     if (lastStep.status === 'ERROR' && lastStep.type !== 'GENERIC') {
       phase = 'error';
       reason = 'AGY: Error';
+    } else if (lastStep.status === 'CANCELED' || lastStep.status === 'CANCELLED') {
+      phase = 'turn_done';
+      reason = 'AGY: Interrupted — waiting for prompt';
     } else if (lastTools.includes('ask_question')) {
       phase = 'question';
       reason = 'AGY: Question waiting';
@@ -2117,7 +2120,16 @@ function analyzeClaudeSession(pid, cwd, activeChildCount = 0, opts = {}) {
               }
             }
           }
-          lastConvEvent = { kind: 'tool_result', idx };
+          const toolInterrupted = Boolean(
+            (rec.toolUseResult && rec.toolUseResult.interrupted === true) ||
+              content.some(
+                (b) =>
+                  b &&
+                  b.type === 'tool_result' &&
+                  /^\[Request interrupted by user\b/i.test(extractClaudeTextContent(b.content).trim())
+              )
+          );
+          lastConvEvent = { kind: toolInterrupted ? 'interrupted' : 'tool_result', idx };
         } else if (rec.isCompactSummary) {
           const sumText = extractClaudeTextContent(content).replace(/\r\n/g, '\n').trim();
           let metaBadge = 'Compacted context';
@@ -2169,16 +2181,22 @@ function analyzeClaudeSession(pid, cwd, activeChildCount = 0, opts = {}) {
           }
           const allAtts = [...inlineImgs, ...attachments];
           if (allAtts.length > 0) referencedMedia.push(...allAtts);
+          const isUserInterruptMsg = Boolean(
+            rec.interruptedMessageId ||
+              /^\[Request interrupted by user\b/i.test(String(text || '').trim())
+          );
           if (text || allAtts.length > 0) {
-            if (text) lastUserPrompt = cleanMarkdownPreview(text).slice(0, 220);
+            if (text && !isUserInterruptMsg) {
+              lastUserPrompt = cleanMarkdownPreview(text).slice(0, 220);
+            }
             feed.push({
               kind: 'user',
-              label: 'You',
+              label: isUserInterruptMsg ? 'System · Interrupted' : 'You',
               text,
               attachments: allAtts.length > 0 ? allAtts : undefined,
               ts: rec.timestamp || undefined,
             });
-            lastConvEvent = { kind: 'user_prompt', idx };
+            lastConvEvent = { kind: isUserInterruptMsg ? 'interrupted' : 'user_prompt', idx };
           }
         }
       } else if (rec.type === 'assistant' && rec.message) {
@@ -2347,6 +2365,9 @@ function analyzeClaudeSession(pid, cwd, activeChildCount = 0, opts = {}) {
   } else if (ev.kind === 'end_turn') {
     phase = 'turn_done';
     reason = 'Claude: Waiting for prompt';
+  } else if (ev.kind === 'interrupted') {
+    phase = 'turn_done';
+    reason = 'Claude: Interrupted — waiting for prompt';
   } else if (ev.kind === 'tool_use') {
     const tName = ev.toolName || 'tool';
     if (/AskUserQuestion|ExitPlanMode|exit_plan_mode/i.test(tName)) {

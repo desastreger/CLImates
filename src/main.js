@@ -1994,6 +1994,9 @@ function registerIpcHandlers() {
           keepReturnOnTop: keepTop,
         });
       }
+      if (key === 'Escape' || key === 'ctrl+c') {
+        setTimeout(() => syncExternalTerminalsOnce(), 180);
+      }
       setTimeout(() => syncExternalTerminalsOnce(), 520);
       return true;
     }
@@ -3186,6 +3189,9 @@ function ensureRemoteServer() {
           submitKey: resolvedSubmitKey,
           keepReturnOnTop: keepTop,
         });
+      }
+      if (key === 'Escape' || key === 'ctrl+c') {
+        setTimeout(() => syncExternalTerminalsOnce(), 180);
       }
       setTimeout(() => syncExternalTerminalsOnce(), 520);
       return true;

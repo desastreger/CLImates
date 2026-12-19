@@ -1214,9 +1214,63 @@ textarea {
   display: none;
 }
 
-.composer-send-btn {
+.composer-interrupt-btn {
   order: 2;
   margin-left: auto;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 0.83rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.composer-interrupt-btn:hover,
+.composer-interrupt-btn.is-active-work,
+.interrupt-pill-btn,
+.q-chip-interrupt.is-active-work {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+  color: var(--err-text);
+  font-weight: 700;
+}
+
+.composer-interrupt-btn.is-active-work:hover,
+.interrupt-pill-btn:hover {
+  background: var(--err);
+  border-color: var(--err);
+  color: #ffffff;
+}
+
+.composer-interrupt-btn.is-sent,
+.interrupt-pill-btn.is-sent,
+.q-chip-interrupt.is-sent {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok-text);
+}
+
+.interrupt-pill-btn {
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 0.74rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.q-chip-interrupt {
+  color: var(--err-text);
+  border-color: var(--err-border);
+}
+
+.composer-send-btn {
+  order: 2;
+  margin-left: 0;
   height: 34px;
   padding: 0 13px;
   white-space: nowrap;
@@ -1603,5 +1657,10 @@ textarea {
   }
   .fleet-toggle-btn .fleet-btn-lbl {
     display: none;
+  }
+  .composer-interrupt-btn {
+    height: 32px;
+    padding: 0 9px;
+    font-size: 0.78rem;
   }
 }

@@ -527,6 +527,31 @@
   color: var(--text-muted);
 }
 
+.rt-working-interrupt-btn {
+  margin-left: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--rt-err-border);
+  background: var(--rt-err-bg);
+  color: var(--rt-err-text);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 1.25;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.rt-working-interrupt-btn:hover:not(:disabled) {
+  background: var(--rt-err);
+  border-color: var(--rt-err);
+  color: #ffffff;
+}
+
+.rt-working-interrupt-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
 /* ================= RICH MARKDOWN TYPOGRAPHY ================= */
 
 .rt-prose {

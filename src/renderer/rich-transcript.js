@@ -3634,7 +3634,29 @@
     return frag;
   }
 
-  function buildLiveWorkingIndicatorDom(summary) {
+  function resolveInterruptAction(summary, { forceSigint = false } = {}) {
+    const s = summary || {};
+    const brand = String(s.cliBrand || '').toLowerCase();
+    const cmd = String(s.fgCommand || '').trim().toLowerCase();
+    const isAiCli =
+      brand === 'antigravity' ||
+      brand === 'claude' ||
+      brand === 'codex' ||
+      /^(?:agy|claude|codex)(?:\s|$)/.test(cmd);
+    const useEsc = isAiCli && !forceSigint;
+    return {
+      isAiCli,
+      key: useEsc ? 'Escape' : 'ctrl+c',
+      ptyData: useEsc ? '\x1b' : '\x03',
+      signal: useEsc ? '' : 'SIGINT',
+      keyLabel: useEsc ? 'Esc' : 'Ctrl+C',
+      title: isAiCli
+        ? 'Interrupt active agent turn (Esc) · Shift+Click to send Ctrl+C'
+        : 'Interrupt running command (Ctrl+C / SIGINT)',
+    };
+  }
+
+  function buildLiveWorkingIndicatorDom(summary, onInterrupt) {
     const row = document.createElement('div');
     row.className = 'rt-live-working';
     row.setAttribute('role', 'status');
@@ -3660,6 +3682,24 @@
     label.textContent = isToolWork ? 'Working' : 'Thinking';
 
     row.append(dots, label);
+
+    if (typeof onInterrupt === 'function') {
+      const action = resolveInterruptAction(summary);
+      const stopBtn = document.createElement('button');
+      stopBtn.type = 'button';
+      stopBtn.className = 'rt-working-interrupt-btn';
+      stopBtn.textContent = '⏹ Interrupt';
+      stopBtn.title = action.title;
+      stopBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        stopBtn.disabled = true;
+        stopBtn.textContent = '⏹ Stopping…';
+        onInterrupt({ forceSigint: Boolean(ev.shiftKey) });
+      });
+      row.appendChild(stopBtn);
+    }
+
     return row;
   }
 
@@ -4023,7 +4063,7 @@
         containerEl.appendChild(buildFeedTurnCardDom(pItem, ctx));
       }
       if (isWorking) {
-        containerEl.appendChild(buildLiveWorkingIndicatorDom(summary));
+        containerEl.appendChild(buildLiveWorkingIndicatorDom(summary, opts.onInterrupt));
       }
       return;
     }
@@ -4062,7 +4102,7 @@
       containerEl.appendChild(card);
     }
     if (isWorking) {
-      containerEl.appendChild(buildLiveWorkingIndicatorDom(summary));
+      containerEl.appendChild(buildLiveWorkingIndicatorDom(summary, opts.onInterrupt));
     }
   }
 
@@ -4072,6 +4112,7 @@
     parseNavigableAddress,
     renderMarkdownInto,
     renderSessionTranscript,
+    resolveInterruptAction,
     computeIsSessionWorking,
     shouldTriggerOptimisticWorking,
     createPendingSendEntry,

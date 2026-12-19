@@ -149,6 +149,7 @@
     btnNextAttentionTop: document.getElementById('btnNextAttentionTop'),
     sessionStatusChip: document.getElementById('sessionStatusChip'),
     btnAckCurrent: document.getElementById('btnAckCurrent'),
+    btnInterruptTop: document.getElementById('btnInterruptTop'),
     tabViewFeed: document.getElementById('tabViewFeed'),
     tabViewTerm: document.getElementById('tabViewTerm'),
     btnRemoteFleet: document.getElementById('btnRemoteFleet'),
@@ -163,6 +164,7 @@
     menuSettings: document.getElementById('menuSettings'),
     menuFitPty: document.getElementById('menuFitPty'),
     menuRename: document.getElementById('menuRename'),
+    menuInterrupt: document.getElementById('menuInterrupt'),
     menuCtrlC: document.getElementById('menuCtrlC'),
     menuKill: document.getElementById('menuKill'),
     menuLogout: document.getElementById('menuLogout'),
@@ -172,6 +174,8 @@
 
     feedView: document.getElementById('feedView'),
     feedScroll: document.getElementById('feedScroll'),
+    btnQuickInterrupt: document.getElementById('btnQuickInterrupt'),
+    btnComposerInterrupt: document.getElementById('btnComposerInterrupt'),
     feedComposerForm: document.getElementById('feedComposerForm'),
     feedComposerInput: document.getElementById('feedComposerInput'),
 
@@ -1064,6 +1068,7 @@
     dom.sessionStatusChip.className = `status-pill status-${s.status || 'idle'}`;
     dom.sessionStatusChip.textContent = `${dot} ${s.statusReason || 'Idle'}`;
     dom.btnAckCurrent.classList.toggle('hidden', !s.needsAttention);
+    syncRemoteInterruptButtons(rec);
 
     dom.menuFitPty.classList.toggle('hidden', rec.isExternal);
     dom.menuKill.classList.remove('hidden');
@@ -1220,9 +1225,133 @@
     rec.optimisticWorkingUntil = 0;
   }
 
+  function resolveRemoteInterruptMeta(rec, { forceSigint = false } = {}) {
+    const s = (rec && rec.summary) || {};
+    if (
+      window.ClimatesRichTranscript &&
+      typeof window.ClimatesRichTranscript.resolveInterruptAction === 'function'
+    ) {
+      return window.ClimatesRichTranscript.resolveInterruptAction(s, { forceSigint });
+    }
+    const isAi = Boolean(s.cliBrand);
+    const useEsc = isAi && !forceSigint;
+    return {
+      isAiCli: isAi,
+      key: useEsc ? 'Escape' : 'ctrl+c',
+      ptyData: useEsc ? '\x1b' : '\x03',
+      signal: useEsc ? '' : 'SIGINT',
+      keyLabel: useEsc ? 'Esc' : 'Ctrl+C',
+      title: isAi
+        ? 'Interrupt active agent turn (Esc) · Shift+Click to send Ctrl+C'
+        : 'Interrupt running command (Ctrl+C / SIGINT)',
+    };
+  }
+
+  function isRemoteRecordWorkingOrRunning(rec) {
+    if (!rec || !rec.summary) return false;
+    const s = rec.summary;
+    const isOpt = Boolean(rec.optimisticWorkingUntil && Date.now() < rec.optimisticWorkingUntil);
+    const suppressed = Boolean(
+      rec.interruptedUntil &&
+        Date.now() < rec.interruptedUntil &&
+        !isOpt &&
+        (s.stepCursor || 0) <= (rec.interruptedBaseStep || 0)
+    );
+    if (suppressed) return false;
+    if (
+      window.ClimatesRichTranscript &&
+      typeof window.ClimatesRichTranscript.computeIsSessionWorking === 'function'
+    ) {
+      if (window.ClimatesRichTranscript.computeIsSessionWorking(s, isOpt)) return true;
+    } else if (isOpt || s.isMidTurn || s.cliPhase === 'thinking' || s.cliPhase === 'tool_running') {
+      return true;
+    }
+    if (Array.isArray(rec.pendingMessages) && rec.pendingMessages.length > 0) return true;
+    if (!rec.isExternal && !s.isAtShellPrompt) return true;
+    if (!s.isAtShellPrompt && s.status === 'running') return true;
+    return false;
+  }
+
+  function syncRemoteInterruptButtons(rec) {
+    const activeWork = Boolean(rec && isRemoteRecordWorkingOrRunning(rec));
+    const sentFeedback = Boolean(
+      rec && rec.interruptFeedbackUntil && Date.now() < rec.interruptFeedbackUntil
+    );
+    const meta = resolveRemoteInterruptMeta(rec);
+
+    if (dom.btnInterruptTop) {
+      dom.btnInterruptTop.classList.toggle('hidden', !rec || (!activeWork && !sentFeedback));
+      dom.btnInterruptTop.classList.toggle('is-sent', sentFeedback);
+      dom.btnInterruptTop.textContent = sentFeedback ? '✓ Interrupted' : '⏹ Interrupt';
+      dom.btnInterruptTop.title = meta.title;
+    }
+    if (dom.btnComposerInterrupt) {
+      dom.btnComposerInterrupt.classList.toggle('is-active-work', Boolean(activeWork && !sentFeedback));
+      dom.btnComposerInterrupt.classList.toggle('is-sent', sentFeedback);
+      dom.btnComposerInterrupt.textContent = sentFeedback ? '✓ Interrupted' : '⏹ Interrupt';
+      dom.btnComposerInterrupt.title = meta.title;
+    }
+    if (dom.btnQuickInterrupt) {
+      dom.btnQuickInterrupt.classList.toggle('is-active-work', Boolean(activeWork && !sentFeedback));
+      dom.btnQuickInterrupt.classList.toggle('is-sent', sentFeedback);
+      dom.btnQuickInterrupt.textContent = sentFeedback ? '✓ Interrupted' : '⏹ Interrupt';
+      dom.btnQuickInterrupt.title = meta.title;
+    }
+    if (dom.menuInterrupt) {
+      dom.menuInterrupt.textContent = `⏹ Interrupt Active Work (${meta.keyLabel})`;
+    }
+  }
+
+  async function interruptRemoteSession(rec, { forceSigint = false } = {}) {
+    if (!rec) return;
+    const action = resolveRemoteInterruptMeta(rec, { forceSigint });
+    clearRemoteOptimisticWorking(rec);
+    rec.interruptedBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+    rec.interruptedUntil = Date.now() + 2500;
+    rec.interruptFeedbackUntil = Date.now() + 900;
+    if (action.key === 'ctrl+c' && Array.isArray(rec.pendingMessages)) {
+      rec.pendingMessages.length = 0;
+    }
+
+    syncRemoteInterruptButtons(rec);
+    if (state.selectedId === rec.id && dom.feedScroll) {
+      dom.feedScroll.dataset.sig = '';
+      renderFeedContent(rec);
+    }
+
+    if (rec.isExternal) {
+      await sendInputToSession(rec, { key: action.key, repeatCount: 1 });
+    } else if (action.signal) {
+      if (!sendWs({ type: 'pty:signal', id: rec.id, signal: action.signal })) {
+        await apiFetch(`/api/v1/terminals/${encodeURIComponent(rec.id)}/signal`, {
+          method: 'POST',
+          body: { signal: action.signal },
+        });
+      }
+    } else {
+      await sendInputToSession(rec, { rawPtyData: action.ptyData });
+    }
+
+    setTimeout(() => pollRemoteStateSnapshot(), 320);
+    setTimeout(() => {
+      if (state.selectedId === rec.id) syncRemoteInterruptButtons(rec);
+    }, 930);
+    setTimeout(() => {
+      if (state.selectedId === rec.id) {
+        syncRemoteInterruptButtons(rec);
+        if (dom.feedScroll) {
+          dom.feedScroll.dataset.sig = '';
+          renderFeedContent(rec);
+        }
+      }
+    }, 2550);
+  }
+
   function armRemoteOptimisticWorking(rec, durationMs = 4200) {
     if (!rec) return;
     clearRemoteOptimisticWorking(rec);
+    rec.interruptedUntil = 0;
+    rec.interruptFeedbackUntil = 0;
     rec.optimisticWorkingUntil = Date.now() + durationMs;
     rec.optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
     rec.optimisticWorkingTimer = setTimeout(() => {
@@ -1274,7 +1403,7 @@
     const isOptimisticWorking = Boolean(
       rec.optimisticWorkingUntil && Date.now() < rec.optimisticWorkingUntil
     );
-    const isWorking =
+    const isWorkingRaw =
       window.ClimatesRichTranscript &&
       typeof window.ClimatesRichTranscript.computeIsSessionWorking === 'function'
         ? window.ClimatesRichTranscript.computeIsSessionWorking(s, isOptimisticWorking)
@@ -1283,6 +1412,18 @@
               s.isMidTurn ||
               (!s.cliBrand && s.status === 'running' && s.category !== 'server')
           );
+
+    const interruptSuppressed = Boolean(
+      rec.interruptedUntil &&
+        Date.now() < rec.interruptedUntil &&
+        !isOptimisticWorking &&
+        (s.stepCursor || 0) <= (rec.interruptedBaseStep || 0)
+    );
+    const isWorking = !interruptSuppressed && isWorkingRaw;
+
+    if (state.selectedId === rec.id) {
+      syncRemoteInterruptButtons(rec);
+    }
 
     if (
       Array.isArray(rec.pendingMessages) &&
@@ -1329,6 +1470,8 @@
         summary: s,
         remoteHost: window.location && window.location.hostname ? window.location.hostname : '',
         isWorking,
+        onInterrupt: ({ forceSigint = false } = {}) =>
+          interruptRemoteSession(rec, { forceSigint }),
         pendingMessages: rec.pendingMessages || [],
         fullFeedOverride: rec.fullHistoryFeed || null,
         artifactsOverride: artifacts,
@@ -1709,10 +1852,13 @@
     if (rec.summary && rec.summary.needsAttention) {
       addBtn('⚡ Dismiss Alert', '', () => acknowledgeSession(rec.id));
     }
-    addBtn('⏹ Send Ctrl+C (SIGINT)', '', async () => {
-      if (rec.isExternal) await sendInputToSession(rec, { key: 'ctrl+c' });
-      else sendWs({ type: 'pty:signal', id: rec.id, signal: 'SIGINT' });
-    });
+    const intAct = resolveRemoteInterruptMeta(rec);
+    addBtn(`⏹ Interrupt Active Work (${intAct.keyLabel})`, '', () =>
+      interruptRemoteSession(rec, { forceSigint: false })
+    );
+    addBtn('⏹ Send Ctrl+C (SIGINT)', '', () =>
+      interruptRemoteSession(rec, { forceSigint: true })
+    );
     addSep();
     addBtn(rec.isExternal ? '✕ Close OS Session' : '✕ Terminate Session', 'item-danger', async () => {
       if (!window.confirm(`Close "${getDisplayTitle(rec)}"?`)) return;
@@ -2445,6 +2591,34 @@
       });
     }
 
+    if (dom.menuInterrupt) {
+      dom.menuInterrupt.addEventListener('click', (e) => {
+        dom.sessionDropdown.classList.add('hidden');
+        const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+        if (rec) interruptRemoteSession(rec, { forceSigint: Boolean(e.shiftKey) });
+      });
+    }
+    if (dom.btnInterruptTop) {
+      dom.btnInterruptTop.addEventListener('click', (e) => {
+        const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+        if (rec) interruptRemoteSession(rec, { forceSigint: Boolean(e.shiftKey) });
+      });
+    }
+    if (dom.btnQuickInterrupt) {
+      dom.btnQuickInterrupt.addEventListener('click', (e) => {
+        const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+        if (rec) interruptRemoteSession(rec, { forceSigint: Boolean(e.shiftKey) });
+      });
+    }
+    if (dom.btnComposerInterrupt) {
+      dom.btnComposerInterrupt.addEventListener('click', (e) => {
+        e.preventDefault();
+        const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
+        if (rec) interruptRemoteSession(rec, { forceSigint: Boolean(e.shiftKey) });
+        if (dom.feedComposerInput) dom.feedComposerInput.focus();
+      });
+    }
+
     dom.menuCtrlC.addEventListener('click', async () => {
       dom.sessionDropdown.classList.add('hidden');
       const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
@@ -2473,7 +2647,7 @@
     });
 
     // Feed Quick Chips & Composer
-    for (const chip of document.querySelectorAll('.q-chip')) {
+    for (const chip of document.querySelectorAll('.q-chip:not(.q-chip-interrupt)')) {
       chip.addEventListener('click', () => {
         const rec = state.selectedId ? state.sessions.get(state.selectedId) : null;
         if (!rec) return;
@@ -2723,6 +2897,8 @@
 
       if (payload.hadAttachments || imagePaths.length > 0 || shouldArmRemoteWorking(text)) {
         armRemoteOptimisticWorking(rec);
+      } else {
+        rec.interruptedUntil = 0;
       }
       dom.feedScroll.dataset.sig = '';
       renderFeedContent(rec);

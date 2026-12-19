@@ -394,16 +394,18 @@ process.on('message', (msg) => {
         const entry = ptys.get(msg.id);
         const sig = ALLOWED_SIGNALS.has(msg.signal) ? msg.signal : 'SIGINT';
         if (entry) {
-          if (process.platform === 'win32') {
-            if (sig === 'SIGINT') {
+          if (sig === 'SIGINT') {
+            try {
+              entry.proc.write('\x03');
+            } catch {
               try {
-                entry.proc.write('\x03');
+                if (process.platform !== 'win32') process.kill(-entry.proc.pid, sig);
               } catch {
                 // ignore
               }
-            } else {
-              killTerminal(msg.id);
             }
+          } else if (process.platform === 'win32') {
+            killTerminal(msg.id);
           } else {
             try {
               process.kill(-entry.proc.pid, sig);

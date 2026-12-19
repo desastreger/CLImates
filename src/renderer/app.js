@@ -1519,6 +1519,7 @@
       </div>
       <form class="ext-send-bar">
         <textarea class="ext-prompt-input" rows="1" placeholder="Send prompt or command… (Enter sends · Shift+Enter newline · ↑/↓ history)" autocomplete="off"></textarea>
+        <button type="button" class="ext-interrupt-btn" title="Interrupt active agent turn (Esc) · Shift+Click to send Ctrl+C">⏹ Interrupt</button>
         <button type="submit" class="btn-primary-sm ext-send-submit-btn" title="Send to terminal (Enter)">Send ↵</button>
         <button type="button" class="ext-quick-key" data-send-text="y" title="Send y + Enter">y</button>
         <button type="button" class="ext-quick-key" data-send-text="n" title="Send n + Enter">n</button>
@@ -1534,6 +1535,15 @@
     const videoEl = host.querySelector('video');
     const form = host.querySelector('.ext-send-bar');
     const input = host.querySelector('.ext-prompt-input');
+    const interruptBtn = host.querySelector('.ext-interrupt-btn');
+
+    if (interruptBtn) {
+      interruptBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        interruptTerminalRecord(rec, { forceSigint: Boolean(e.shiftKey) });
+        input.focus();
+      });
+    }
 
     const applyTab = (mode) => {
       rec.extViewMode = mode;
@@ -1672,6 +1682,8 @@
 
     const armRecOptimisticWorking = (durationMs = 4200) => {
       clearRecOptimisticWorking();
+      rec._interruptedUntil = 0;
+      rec._interruptFeedbackUntil = 0;
       rec._optimisticWorkingUntil = Date.now() + durationMs;
       rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
       rec._optimisticWorkingTimer = setTimeout(() => {
@@ -1772,6 +1784,8 @@
                 return;
               }
               if (autoSubmit && text) {
+                rec._interruptedUntil = 0;
+                rec._interruptFeedbackUntil = 0;
                 if (shouldArmWorkingForText(text)) {
                   armRecOptimisticWorking();
                 }
@@ -1912,6 +1926,8 @@
 
         if (payload.hadAttachments || imagePaths.length > 0 || shouldArmWorkingForText(text)) {
           armRecOptimisticWorking();
+        } else {
+          rec._interruptedUntil = 0;
         }
         rec._lastFeedSig = '';
         updateExternalHostContent(rec);
@@ -2169,7 +2185,7 @@
     const isOptimisticWorking = Boolean(
       rec._optimisticWorkingUntil && Date.now() < rec._optimisticWorkingUntil
     );
-    const isWorking =
+    const isWorkingRaw =
       window.ClimatesRichTranscript &&
       typeof window.ClimatesRichTranscript.computeIsSessionWorking === 'function'
         ? window.ClimatesRichTranscript.computeIsSessionWorking(rec.summary, isOptimisticWorking)
@@ -2180,6 +2196,14 @@
                 rec.summary.status === 'running' &&
                 rec.summary.category !== 'server')
           );
+
+    const interruptSuppressed = Boolean(
+      rec._interruptedUntil &&
+        Date.now() < rec._interruptedUntil &&
+        !isOptimisticWorking &&
+        (rec.summary.stepCursor || 0) <= (rec._interruptedBaseStep || 0)
+    );
+    const isWorking = !interruptSuppressed && isWorkingRaw;
 
     if (
       Array.isArray(rec._pendingMessages) &&
@@ -2192,6 +2216,17 @@
         activeFeed,
         rec.summary
       );
+    }
+
+    const interruptBtn = host.querySelector('.ext-interrupt-btn');
+    if (interruptBtn) {
+      const actMeta = resolveInterruptMetaForRecord(rec);
+      const sentFeedback = Boolean(rec._interruptFeedbackUntil && Date.now() < rec._interruptFeedbackUntil);
+      const activeWork = isWorking || (!rec.summary.isAtShellPrompt && rec.summary.status === 'running');
+      interruptBtn.classList.toggle('is-active-work', Boolean(activeWork && !sentFeedback));
+      interruptBtn.classList.toggle('is-sent', sentFeedback);
+      interruptBtn.textContent = sentFeedback ? '✓ Interrupted' : '⏹ Interrupt';
+      interruptBtn.title = actMeta.title;
     }
 
     const feedSig = JSON.stringify({
@@ -2218,6 +2253,8 @@
         sessionId: rec.id,
         summary: rec.summary,
         isWorking,
+        onInterrupt: ({ forceSigint = false } = {}) =>
+          interruptTerminalRecord(rec, { forceSigint }),
         pendingMessages: rec._pendingMessages || [],
         fullFeedOverride: rec._fullHistoryFeed || null,
         artifactsOverride: activeArtifacts,
@@ -2239,6 +2276,8 @@
             Boolean(submit || (meta && meta.triggersTurnResume));
           if (shouldShowWorking) {
             if (rec._optimisticWorkingTimer) clearTimeout(rec._optimisticWorkingTimer);
+            rec._interruptedUntil = 0;
+            rec._interruptFeedbackUntil = 0;
             rec._optimisticWorkingUntil = Date.now() + 4200;
             rec._optimisticBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
             rec._optimisticWorkingTimer = setTimeout(() => {
@@ -2952,6 +2991,16 @@
     renderPaneStatusChip(statusWrap, rec);
     right.appendChild(statusWrap);
 
+    const btnInterruptPane = document.createElement('button');
+    btnInterruptPane.type = 'button';
+    btnInterruptPane.className = 'pane-btn pane-interrupt-btn hidden';
+    btnInterruptPane.addEventListener('click', (e) => {
+      e.stopPropagation();
+      interruptTerminalRecord(rec, { forceSigint: Boolean(e.shiftKey) });
+    });
+    syncPaneInterruptButton(btnInterruptPane, rec);
+    right.appendChild(btnInterruptPane);
+
     if (state.windowMode === 'window' && (totalVisible > 1 || state.zoomedTermId === rec.id)) {
       const btnZoom = document.createElement('button');
       btnZoom.className = 'pane-btn';
@@ -3053,6 +3102,105 @@
     return dir;
   }
 
+  function resolveInterruptMetaForRecord(rec, { forceSigint = false } = {}) {
+    const s = (rec && rec.summary) || {};
+    if (
+      window.ClimatesRichTranscript &&
+      typeof window.ClimatesRichTranscript.resolveInterruptAction === 'function'
+    ) {
+      return window.ClimatesRichTranscript.resolveInterruptAction(s, { forceSigint });
+    }
+    const isAi = Boolean(s.cliBrand);
+    const useEsc = isAi && !forceSigint;
+    return {
+      isAiCli: isAi,
+      key: useEsc ? 'Escape' : 'ctrl+c',
+      ptyData: useEsc ? '\x1b' : '\x03',
+      signal: useEsc ? '' : 'SIGINT',
+      keyLabel: useEsc ? 'Esc' : 'Ctrl+C',
+      title: isAi
+        ? 'Interrupt active agent turn (Esc) · Shift+Click to send Ctrl+C'
+        : 'Interrupt running command (Ctrl+C / SIGINT)',
+    };
+  }
+
+  function isRecordWorkingOrRunning(rec) {
+    if (!rec || !rec.summary) return false;
+    const s = rec.summary;
+    const isOpt = Boolean(rec._optimisticWorkingUntil && Date.now() < rec._optimisticWorkingUntil);
+    const suppressed = Boolean(
+      rec._interruptedUntil &&
+        Date.now() < rec._interruptedUntil &&
+        !isOpt &&
+        (s.stepCursor || 0) <= (rec._interruptedBaseStep || 0)
+    );
+    if (suppressed) return false;
+    if (
+      window.ClimatesRichTranscript &&
+      typeof window.ClimatesRichTranscript.computeIsSessionWorking === 'function'
+    ) {
+      if (window.ClimatesRichTranscript.computeIsSessionWorking(s, isOpt)) return true;
+    } else if (isOpt || s.isMidTurn || s.cliPhase === 'thinking' || s.cliPhase === 'tool_running') {
+      return true;
+    }
+    if (Array.isArray(rec._pendingMessages) && rec._pendingMessages.length > 0) return true;
+    if (!rec.isExternal && !s.isAtShellPrompt) return true;
+    if (!s.isAtShellPrompt && s.status === 'running') return true;
+    return false;
+  }
+
+  function syncPaneInterruptButton(btn, rec) {
+    if (!btn || !rec) return;
+    const sentFeedback = Boolean(rec._interruptFeedbackUntil && Date.now() < rec._interruptFeedbackUntil);
+    const activeWork = isRecordWorkingOrRunning(rec);
+    const show = activeWork || sentFeedback;
+    btn.classList.toggle('hidden', !show);
+    btn.classList.toggle('is-sent', sentFeedback);
+    const isDock = state.windowMode === 'dock';
+    btn.textContent = sentFeedback ? (isDock ? '✓' : '✓ Stopped') : isDock ? '⏹' : '⏹ Stop';
+    btn.title = resolveInterruptMetaForRecord(rec).title;
+  }
+
+  function interruptTerminalRecord(rec, { forceSigint = false } = {}) {
+    if (!rec) return;
+    const action = resolveInterruptMetaForRecord(rec, { forceSigint });
+    if (rec._optimisticWorkingTimer) {
+      clearTimeout(rec._optimisticWorkingTimer);
+      rec._optimisticWorkingTimer = null;
+    }
+    rec._optimisticWorkingUntil = 0;
+    rec._interruptedBaseStep = (rec.summary && rec.summary.stepCursor) || 0;
+    rec._interruptedUntil = Date.now() + 2500;
+    rec._interruptFeedbackUntil = Date.now() + 900;
+    if (action.key === 'ctrl+c' && Array.isArray(rec._pendingMessages)) {
+      rec._pendingMessages.length = 0;
+    }
+
+    if (rec.isExternal) {
+      window.climates.sendExternalInput(rec.id, { key: action.key, repeatCount: 1 });
+    } else if (action.signal) {
+      window.climates.signalTerminal(rec.id, action.signal);
+    } else {
+      window.climates.writeTerminal(rec.id, action.ptyData);
+    }
+
+    rec._lastFeedSig = '';
+    if (rec.isExternal) updateExternalHostContent(rec);
+    updatePaneHeaderInPlace(rec.id);
+
+    setTimeout(() => {
+      updatePaneHeaderInPlace(rec.id);
+      if (rec.isExternal) updateExternalHostContent(rec);
+    }, 930);
+    setTimeout(() => {
+      updatePaneHeaderInPlace(rec.id);
+      if (rec.isExternal) {
+        rec._lastFeedSig = '';
+        updateExternalHostContent(rec);
+      }
+    }, 2550);
+  }
+
   function renderPaneStatusChip(container, rec) {
     container.innerHTML = '';
     const chip = document.createElement('span');
@@ -3134,6 +3282,11 @@
     const statusWrap = pane.querySelector('.pane-status-wrap');
     if (statusWrap) {
       renderPaneStatusChip(statusWrap, rec);
+    }
+
+    const btnInterruptPane = pane.querySelector('.pane-interrupt-btn');
+    if (btnInterruptPane) {
+      syncPaneInterruptButton(btnInterruptPane, rec);
     }
   }
 
@@ -3485,6 +3638,23 @@
     });
 
     addSep();
+
+    const interruptAct = resolveInterruptMetaForRecord(rec);
+    addItem({
+      icon: '⏹',
+      label: 'Interrupt Active Work',
+      kbd: interruptAct.keyLabel,
+      danger: isRecordWorkingOrRunning(rec),
+      onClick: () => interruptTerminalRecord(rec, { forceSigint: false }),
+    });
+    if (interruptAct.isAiCli) {
+      addItem({
+        icon: '⏹',
+        label: 'Send Ctrl+C (SIGINT)',
+        kbd: 'Shift+Click',
+        onClick: () => interruptTerminalRecord(rec, { forceSigint: true }),
+      });
+    }
 
     // 3. Layout, OS Window, Search, & Path Actions
     if (rec.summary.needsAttention) {

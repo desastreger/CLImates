@@ -3316,6 +3316,221 @@ async function testAgentFleetProcessesAndConversationReader() {
   }
 }
 
+async function testInterruptButtonAndCanceledTurnState() {
+  console.log('2n. Testing CLI-aware Interrupt button, PTY foreground SIGINT, & canceled turn state...');
+  const { spawn } = require('child_process');
+  const RichTranscript = require('../src/renderer/rich-transcript');
+  const CliIntel = require('../src/cli-intelligence');
+  const { inspectTerminalProcess } = require('../src/proc-inspector');
+
+  // 1. CLI-aware interrupt key selection (Esc for AI CLIs, Shift/Ctrl+C for SIGINT or shells)
+  for (const cliBrand of ['antigravity', 'claude', 'codex']) {
+    const act = RichTranscript.resolveInterruptAction({ cliBrand, fgCommand: cliBrand });
+    assert.strictEqual(act.isAiCli, true);
+    assert.strictEqual(act.key, 'Escape');
+    assert.strictEqual(act.ptyData, '\x1b');
+    assert.strictEqual(act.signal, '');
+
+    const forced = RichTranscript.resolveInterruptAction(
+      { cliBrand, fgCommand: cliBrand },
+      { forceSigint: true }
+    );
+    assert.strictEqual(forced.key, 'ctrl+c');
+    assert.strictEqual(forced.signal, 'SIGINT');
+  }
+
+  const shellAct = RichTranscript.resolveInterruptAction({ cliBrand: '', fgCommand: 'npm run dev' });
+  assert.strictEqual(shellAct.isAiCli, false);
+  assert.strictEqual(shellAct.key, 'ctrl+c');
+  assert.strictEqual(shellAct.ptyData, '\x03');
+  assert.strictEqual(shellAct.signal, 'SIGINT');
+
+  // 2. Antigravity CANCELED step must transition to turn_done immediately
+  const tmpAgyConv = '99999999-8888-4777-8666-555555555555';
+  const agyLogsDir = path.join(
+    os.homedir(),
+    '.gemini',
+    'antigravity-cli',
+    'brain',
+    tmpAgyConv,
+    '.system_generated',
+    'logs'
+  );
+  fs.mkdirSync(agyLogsDir, { recursive: true });
+  try {
+    fs.writeFileSync(
+      path.join(agyLogsDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          content: '<USER_REQUEST>Run long task</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          status: 'CANCELED',
+          content: 'Cancelled while preparing command',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: 'sleep 99' } }],
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'GENERIC',
+          status: 'CANCELED',
+          content: 'Step was canceled',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const parsedAgy = CliIntel.parseAntigravityConversation(tmpAgyConv, { useCache: false });
+    assert.strictEqual(parsedAgy.phase, 'turn_done', `Expected turn_done, got ${parsedAgy.phase}`);
+    assert(parsedAgy.reason.includes('Interrupted'), `Unexpected reason: ${parsedAgy.reason}`);
+  } finally {
+    fs.rmSync(path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', tmpAgyConv), {
+      recursive: true,
+      force: true,
+    });
+  }
+
+  // 3. Claude Code "[Request interrupted by user]" must transition to turn_done immediately
+  const tmpClaudeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-claude-int-'));
+  try {
+    const claudeFile = path.join(tmpClaudeDir, '33333333-4444-4555-8666-777777777777.jsonl');
+    fs.writeFileSync(
+      claudeFile,
+      [
+        JSON.stringify({
+          type: 'user',
+          message: { role: 'user', content: 'Refactor the parser' },
+        }),
+        JSON.stringify({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: '[Request interrupted by user]' }],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const parsedClaude = CliIntel.analyzeClaudeSession(0, tmpClaudeDir, 0, {
+      filePathOverride: claudeFile,
+      useCache: false,
+    });
+    assert.strictEqual(
+      parsedClaude.phase,
+      'turn_done',
+      `Expected Claude turn_done on interrupt, got ${parsedClaude.phase}`
+    );
+    assert(
+      parsedClaude.reason.includes('Interrupted'),
+      `Unexpected Claude reason: ${parsedClaude.reason}`
+    );
+  } finally {
+    fs.rmSync(tmpClaudeDir, { recursive: true, force: true });
+  }
+
+  // 4. Live pty-worker.js SIGINT interrupts a foreground job and returns to shell prompt
+  const tmpPtyCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'climates-pty-int-'));
+  const workerPath = path.join(__dirname, '..', 'src', 'pty-worker.js');
+  const worker = spawn(process.execPath, [workerPath], {
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    env: {
+      ...process.env,
+      CLIMATES_CONFIG_DIR: tmpPtyCfg,
+      CLIMATES_OSC_SECRET: 'test-interrupt-sec',
+    },
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('PTY SIGINT interrupt test timed out')), 9000);
+      let shellPid = 0;
+      let buf = '';
+      let sentSig = false;
+
+      worker.on('exit', (code) => {
+        if (!sentSig) {
+          clearTimeout(timeout);
+          reject(new Error(`pty-worker exited unexpectedly (${code})`));
+        }
+      });
+
+      worker.on('message', async (msg) => {
+        try {
+          if (msg.type === 'ready') {
+            worker.send({
+              type: 'spawn',
+              id: 'int1',
+              cwd: '/tmp',
+              initialCommand: `${process.execPath} -e "console.log('FG_READY'); setTimeout(() => {}, 30000)"`,
+            });
+          } else if (msg.type === 'spawned') {
+            shellPid = msg.pid;
+          } else if (msg.type === 'data') {
+            buf += msg.data || '';
+            if (!sentSig && buf.includes('FG_READY') && shellPid > 0) {
+              sentSig = true;
+              await sleep(250);
+              const before = inspectTerminalProcess(shellPid);
+              assert(before && !before.isAtShellPrompt, 'Expected foreground process running before SIGINT');
+              worker.send({ type: 'signal', id: 'int1', signal: 'SIGINT' });
+
+              let returnedToPrompt = false;
+              for (let attempt = 0; attempt < 25; attempt++) {
+                await sleep(120);
+                const after = inspectTerminalProcess(shellPid);
+                if (after && after.isAtShellPrompt) {
+                  returnedToPrompt = true;
+                  break;
+                }
+              }
+              assert(returnedToPrompt, 'Expected shell to return to prompt after PTY SIGINT without dying');
+              clearTimeout(timeout);
+              worker.send({ type: 'shutdown' });
+              resolve();
+            }
+          }
+        } catch (err) {
+          clearTimeout(timeout);
+          try {
+            worker.kill();
+          } catch {
+            // ignore
+          }
+          reject(err);
+        }
+      });
+    });
+  } finally {
+    fs.rmSync(tmpPtyCfg, { recursive: true, force: true });
+  }
+
+  // 5. Verify UI interrupt markup & CSS hooks across Desktop, Shared Live Pill, & Tailscale Remote
+  const desktopAppJs = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'renderer', 'app.js'),
+    'utf8'
+  );
+  const desktopCss = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'renderer', 'styles.css'),
+    'utf8'
+  );
+  const remoteHtml = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'remote-web', 'index.html'),
+    'utf8'
+  );
+  const richCss = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'renderer', 'rich-transcript.css'),
+    'utf8'
+  );
+  assert(desktopAppJs.includes('ext-interrupt-btn'), 'Desktop Studio composer must include interrupt button');
+  assert(desktopCss.includes('.ext-interrupt-btn'), 'Desktop CSS must style .ext-interrupt-btn');
+  assert(remoteHtml.includes('id="btnComposerInterrupt"'), 'Remote composer must include #btnComposerInterrupt');
+  assert(remoteHtml.includes('id="btnInterruptTop"'), 'Remote header must include #btnInterruptTop');
+  assert(richCss.includes('.rt-working-interrupt-btn'), 'Rich transcript CSS must style .rt-working-interrupt-btn');
+
+  console.log('   ✓ Interrupt button, PTY foreground SIGINT, & canceled turn state checks passed');
+}
+
 async function testElectronSmoke() {
   console.log('3. Testing full Electron desktop app boot & DOM rendering...');
   const electronBin = path.join(__dirname, '..', 'node_modules', '.bin', 'electron');
@@ -3347,6 +3562,7 @@ async function testElectronSmoke() {
     await testParkedSendingClearModelSyncAndIpAutolinks();
     await testSameFolderSessionsRenameAndSafeMultilinePaste();
     await testAgentFleetProcessesAndConversationReader();
+    await testInterruptButtonAndCanceledTurnState();
     await testElectronSmoke();
     console.log('\nALL VERIFICATION CHECKS PASSED!');
     process.exit(0);

@@ -186,6 +186,7 @@
                   <button id="menuFleetPane" class="dropdown-item" type="button">🤖 Agent Fleet &amp; Processes</button>
                   <button id="menuSettings" class="dropdown-item" type="button">⚙ Settings &amp; Accessibility</button>
                   <button id="menuFitPty" class="dropdown-item" type="button">⇄ Fit PTY to My Screen: ON</button>
+                  <button id="menuInterrupt" class="dropdown-item" type="button">⏹ Interrupt Active Turn</button>
                   <button id="menuCtrlC" class="dropdown-item" type="button">⏹ Send Ctrl+C (SIGINT)</button>
                   <div class="dropdown-sep"></div>
                   <button id="menuKill" class="dropdown-item item-danger" type="button">✕ Close Session</button>
@@ -199,6 +200,7 @@
             <div class="session-status-cluster">
               <span id="sessionStatusChip" class="status-pill status-idle">Idle</span>
               <button id="btnAckCurrent" class="ack-pill-btn hidden" type="button" title="Dismiss alert">✓</button>
+              <button id="btnInterruptTop" class="interrupt-pill-btn hidden" type="button" title="Interrupt active work">⏹ Interrupt</button>
               <button id="btnNextAttentionTop" class="btn-amber-xs hidden" type="button" title="Jump to next CLI needing action">
                 ⚡ Next
               </button>
@@ -216,6 +218,7 @@
           <div id="feedScroll" class="feed-scroll"></div>
 
           <div class="quick-actions-bar">
+            <button type="button" id="btnQuickInterrupt" class="q-chip q-chip-interrupt" title="Interrupt active turn (Esc) · Shift+Click for Ctrl+C">⏹ Interrupt</button>
             <button type="button" class="q-chip" data-qtext="y" data-qsubmit="true">y ↵</button>
             <button type="button" class="q-chip" data-qtext="n" data-qsubmit="true">n ↵</button>
             <button type="button" class="q-chip" data-qtext="1" data-qsubmit="true">1 ↵</button>
@@ -233,6 +236,7 @@
               autocomplete="off"
               enterkeyhint="send"
             ></textarea>
+            <button type="button" id="btnComposerInterrupt" class="btn-interrupt composer-interrupt-btn" title="Interrupt active turn (Esc) · Shift+Click for Ctrl+C">⏹ Interrupt</button>
             <button type="submit" class="btn-primary composer-send-btn">Send ↵</button>
           </form>
         </section>
